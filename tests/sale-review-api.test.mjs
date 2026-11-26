@@ -24,6 +24,7 @@ class NextResponse extends Response {
 }
 const access = load("lib/access-control.ts");
 const financieras = load("lib/ventas-financieras.ts");
+const productTypes = load("lib/product-types.ts");
 const IMEI = "001234567890123";
 const REVISION = "2026-10-10T02:30:00.000Z";
 const ADMIN = { id: 7, nombre: "Administrador QA", rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", sedeId: 1, sedeNombre: "BODEGA PRINCIPAL" };
@@ -32,9 +33,11 @@ const clone = value => structuredClone(value);
 function matches(row, where = {}) {
   return Object.entries(where).every(([key, value]) => {
     if (key === "OR") return value.some(condition => matches(row, condition));
+    if (key === "AND") return value.every(condition => matches(row, condition));
     if (value && typeof value === "object" && "equals" in value) {
       return String(row[key]).toUpperCase() === String(value.equals).toUpperCase();
     }
+    if (value && typeof value === "object" && "not" in value) return row[key] !== value.not;
     return row[key] === value;
   });
 }
@@ -48,6 +51,7 @@ function databaseProbe() {
     inventory: [{ id: 81, imei: IMEI, sedeId: 2, sede: { nombre: "SEDE 2" }, referencia: "INFINIX QA", color: "Plata",
       costo: 1350000.35, estadoActual: "BODEGA", estadoFinanciero: "DEUDA", origen: "PRESTAMO" }],
     sales: [], movements: [], loans: [], log: [], failMovement: false, onInventoryLock: null, onRecordLock: null,
+    billingEnabled: false, invoiceIds: [],
   };
   let queue = Promise.resolve();
   const models = transactional => {
@@ -61,7 +65,10 @@ function databaseProbe() {
       registroVendedorVenta: {
         findFirst: async args => (await find("records")(args))[0] || null,
         findMany: find("records"),
-        update: async ({ where, data }) => { Object.assign(state.records.find(row => matches(row, where)), clone(data)); },
+        update: async ({ where, data }) => clone(Object.assign(state.records.find(row => matches(row, where)), clone(data))),
+        updateMany: async ({ where, data }) => {
+          for (const row of state.records.filter(row => matches(row, where))) Object.assign(row, clone(data));
+        },
       },
       inventarioSede: {
         findFirst: async args => (await find("inventory")(args))[0] || null,
@@ -86,6 +93,11 @@ function databaseProbe() {
   };
   const db = {
     ...models(false),
+    $executeRaw: async (template, ...values) => {
+      const sql = template.join("?");
+      if (sql.includes('UPDATE "ConfiguracionSistema"')) state.billingEnabled = values[0];
+    },
+    $queryRaw: async () => [{ valor: state.billingEnabled }],
     $transaction: async (callback, options) => {
       assert.ok(options.timeout >= 10000);
       const previous = queue; let release;
@@ -99,6 +111,9 @@ function databaseProbe() {
         } else if (sql.includes('"InventarioSede"')) {
           assert.match(sql, /FOR UPDATE/); assert.match(values[0], /^\d{15}$/); assert.ok(Number.isInteger(values[1]));
           state.onInventoryLock?.(state);
+        } else if (sql.includes('"ConfiguracionSistema"')) {
+          assert.match(sql, /FOR SHARE/);
+          return [{ valor: state.billingEnabled }];
         } else {
           assert.match(sql, /"RegistroVendedorVenta"/); assert.match(sql, /FOR UPDATE/);
           state.onRecordLock?.(state);
@@ -123,20 +138,84 @@ function serverProbe({ user = ADMIN, database = databaseProbe() } = {}) {
       { id: 2, nombre: "ADDI", aplicaIntermediacion: true, porcentajeIntermediacion: 8 },
     ] }) },
     "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: async () => {} },
-    "@/lib/siigo": {}, "@/lib/siigo-attempt": {},
+    "@/lib/siigo": {
+      createSiigoInvoiceForRegistro: async ({ id }) => {
+        database.state.invoiceIds.push(id);
+        return { id: `invoice-${id}`, name: `FV-${id}` };
+      },
+      getSiigoInvoiceLabel: invoice => invoice.name,
+      getSiigoErrorMessage: error => error.message,
+      getSiigoErrorStatus: () => 500,
+    },
+    "@/lib/siigo-attempt": { avanzarIntentoFacturaSiigo: async registro => registro },
+    "@/lib/product-types": productTypes,
   };
+  imports["@/lib/siigo-sales-billing"] = load("lib/siigo-sales-billing.ts", {
+    "@/lib/prisma": imports["@/lib/prisma"],
+    "@/lib/vendor-welcome-message": { ensureSystemConfigSchema: async () => {} },
+  });
   const route = load("app/api/ventas/route.ts", imports);
   const lookup = load("app/api/ventas/buscar-imei/route.ts", imports);
+  const siigo = load("app/api/facturador/siigo/route.ts", imports);
   const payload = { registroVendedorId: 61, serial: IMEI, servicio: "FINANCIERA", descripcion: "INFINIX QA", jalador: "Jalador QA",
     cerrador: "Cerrador QA", ingreso1Base: 100000.25, tipoIngreso1: "EFECTIVO", ingreso2Base: 20000.5, tipoIngreso2: "VOUCHER",
     comision: 10000.1, salida: 5000.2, fin1Nombre: "PAYJOY", fin1Valor: 1450583.5, fin2Nombre: "ADDI", fin2Valor: 100000.25,
     confirmoEfectivoRecibido: true, confirmoTransferenciaValidada: true };
-  const request = async (handler, values) => {
-    const result = await handler(new Request("http://qa.test/api/ventas", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(values) }));
+  const request = async (handler, values, method = "POST") => {
+    const result = await handler(new Request("http://qa.test/api/ventas", { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(values) }));
     return { status: result.status, body: await result.json() };
   };
-  return { ...database, approve: (values = {}) => request(route.POST, { ...payload, ...values }), lookup: (values = {}) => request(lookup.POST, { serial: IMEI, registroVendedorId: 61, ...values }) };
+  return {
+    ...database,
+    approve: (values = {}) => request(route.POST, { ...payload, ...values }),
+    lookup: (values = {}) => request(lookup.POST, { serial: IMEI, registroVendedorId: 61, ...values }),
+    readBilling: siigo.GET,
+    updateBilling: (habilitada) => request(siigo.PATCH, { habilitada }, "PATCH"),
+    emitInvoice: (values) => request(siigo.POST, values),
+  };
 }
+
+test("solo las dos ventas registradas despues de reactivar se envian a Siigo", async () => {
+  const server = serverProbe();
+  const { state } = server;
+  const registro = { ...state.records.pop(), numeroFactura: null, siigoInvoiceId: null, siigoCreditNoteId: null, siigoInvoiceError: null };
+  const equipo = state.inventory.pop();
+  const vender = async (id) => {
+    const serial = String(id).padStart(15, "0");
+    state.records.push({ ...registro, id, serialImei: serial });
+    state.inventory.push({ ...equipo, id, imei: serial });
+    const result = await server.approve({ registroVendedorId: id, serial });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+  };
+
+  assert.equal((await server.updateBilling(true)).status, 200);
+  assert.equal((await server.updateBilling(false)).status, 200);
+  for (let id = 1; id <= 50; id++) await vender(id);
+  assert.deepEqual(state.invoiceIds, []);
+  assert.ok(state.records.every(row => row.siigoOmitidaPorPausa && row.ventaIdRelacionada));
+  assert.equal((await server.emitInvoice({ id: 1 })).status, 409);
+  assert.equal((await server.emitInvoice({ modo: "FACTURAR_PENDIENTES" })).status, 409);
+
+  assert.equal((await server.updateBilling(true)).status, 200);
+  assert.deepEqual(await (await server.readBilling()).json(), { facturacionSiigoHabilitada: true });
+  await vender(51);
+  await vender(52);
+  const lote = await server.emitInvoice({ modo: "FACTURAR_PENDIENTES" });
+  assert.equal(lote.status, 200);
+  assert.equal(lote.body.resumen.procesadas, 0);
+  assert.deepEqual(state.invoiceIds, [51, 52]);
+  assert.equal(state.records.filter(row => row.siigoOmitidaPorPausa && !row.siigoInvoiceId).length, 50);
+  assert.equal(state.sales.length, 52);
+});
+
+test("auditoria puede consultar la pausa y solo el administrador central puede cambiarla", async () => {
+  const auditor = serverProbe({ user: { ...ADMIN, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" } });
+  assert.equal((await auditor.readBilling()).status, 200);
+  assert.equal((await auditor.updateBilling(true)).status, 403);
+  assert.equal(auditor.state.billingEnabled, false);
+  const admin = serverProbe();
+  assert.equal((await admin.updateBilling("true")).status, 400);
+});
 
 test("server recalculates the existing voucher, finance, commission and cash formulas using current inventory cost", async () => {
   const server = serverProbe();

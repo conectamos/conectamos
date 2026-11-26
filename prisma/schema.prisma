@@ -837,6 +837,7 @@ model RegistroVendedorVenta {
   siigoInvoiceError               String?
   siigoInvoiceCreatedAt           DateTime?
   siigoInvoiceAttempt             Int       @default(0)
+  siigoOmitidaPorPausa             Boolean   @default(false)
   siigoCreditNoteId               String?
   siigoCreditNoteName             String?
   siigoCreditNoteStatus           String?

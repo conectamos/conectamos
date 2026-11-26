@@ -38,6 +38,16 @@
 .primary:hover:not(:disabled) { border-color: #c00510; background: #c00510; }
 .graphite { border-color: #252d37; background: #252d37; color: #fff; }
 .graphite:hover:not(:disabled) { border-color: #11161d; background: #11161d; }
+.billingBar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; padding: 8px 16px; border: 1px solid #dce3eb; border-radius: 10px; background: #fff; }
+.billingLabel { margin: 0; font-size: 14px; font-weight: 700; }
+.billingStatus { margin: 3px 0 0; color: #475569; font-size: 13px; }
+.billingStatus[data-active="true"] { color: #047857; }
+.billingSwitch { display: inline-grid; place-items: center; flex: 0 0 52px; width: 52px; height: 44px; border: 0; border-radius: 10px; background: transparent; cursor: pointer; }
+.billingSwitch:hover:not(:disabled) { background: #f1f5f9; }
+.billingSwitch:disabled { opacity: .55; }
+.billingSwitch span { display: flex; align-items: center; width: 42px; height: 24px; padding: 3px; border-radius: 999px; background: #64748b; }
+.billingSwitch span::after { width: 18px; height: 18px; border-radius: 50%; background: #fff; content: ""; }
+.billingSwitch[aria-checked="true"] span { justify-content: flex-end; background: #047857; }
 .summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0 0 20px; padding: 22px 12px; border-radius: 12px; background: #2d343e; color: #fff; box-shadow: 0 5px 18px #0f172a06; }
 .metric { display: flex; align-items: flex-start; gap: 14px; min-width: 0; padding: 0 20px; }
 .metric + .metric { border-left: 1px solid #606975; }

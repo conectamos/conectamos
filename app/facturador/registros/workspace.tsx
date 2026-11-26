@@ -10,6 +10,7 @@ import DashboardIcon, {
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import styles from "./workspace.module.css";
 import {
+  esAdministradorCentral,
   esPerfilAdministrativo,
   esPerfilFacturador,
   esRolAdministrativo,
@@ -107,6 +108,7 @@ type RegistroFacturacion = {
   siigoInvoiceUrl: string | null;
   siigoInvoiceError: string | null;
   siigoInvoiceCreatedAt: string | null;
+  siigoOmitidaPorPausa: boolean;
   siigoCreditNoteId: string | null;
   siigoCreditNoteName: string | null;
   siigoCreditNoteStatus: string | null;
@@ -497,6 +499,7 @@ export default function FacturadorRegistrosWorkspace({
     String(session.perfilTipo || "").trim().toUpperCase() === "AUDITOR" ||
     String(session.perfilNombre || "").trim().toUpperCase().includes("CONTABILIDAD");
   const puedeEliminar = String(session.rolNombre || "").trim().toUpperCase() === "ADMIN";
+  const puedeCambiarFacturacionSiigo = esAdministradorCentral(session);
   const [registros, setRegistros] = useState<RegistroFacturacion[]>([]);
   const [busqueda, setBusqueda] = useState("");
   const [mensaje, setMensaje] = useState("");
@@ -512,6 +515,8 @@ export default function FacturadorRegistrosWorkspace({
   const [filtroActivo, setFiltroActivo] = useState<FiltroRegistro>("TODOS");
   const [paginaActual, setPaginaActual] = useState(1);
   const [facturandoPendientes, setFacturandoPendientes] = useState(false);
+  const [estadoFacturacionSiigo, setEstadoFacturacionSiigo] = useState<boolean | "cargando" | "error">("cargando");
+  const [guardandoFacturacionSiigo, setGuardandoFacturacionSiigo] = useState(false);
   const [reporteSiigoMes, setReporteSiigoMes] = useState(defaultMonthInput);
   const [reporteSiigo, setReporteSiigo] = useState<SiigoReporteMensual | null>(
     null
@@ -569,8 +574,49 @@ export default function FacturadorRegistrosWorkspace({
     }
   };
 
+  const cargarEstadoFacturacionSiigo = async () => {
+    setEstadoFacturacionSiigo("cargando");
+    try {
+      const res = await fetch("/api/facturador/siigo", { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok || typeof data.facturacionSiigoHabilitada !== "boolean") {
+        setEstadoFacturacionSiigo("error");
+        return;
+      }
+      setEstadoFacturacionSiigo(data.facturacionSiigoHabilitada);
+    } catch {
+      setEstadoFacturacionSiigo("error");
+    }
+  };
+
+  const cambiarFacturacionSiigo = async () => {
+    if (typeof estadoFacturacionSiigo !== "boolean" || guardandoFacturacionSiigo) return;
+
+    setGuardandoFacturacionSiigo(true);
+    setMensaje("");
+    try {
+      const res = await fetch("/api/facturador/siigo", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ habilitada: !estadoFacturacionSiigo }),
+      });
+      const data = await res.json();
+      if (!res.ok || typeof data.facturacionSiigoHabilitada !== "boolean") {
+        throw new Error(data.error || "No se pudo cambiar la facturación electrónica.");
+      }
+      setEstadoFacturacionSiigo(data.facturacionSiigoHabilitada);
+    } catch (error) {
+      setMensajeTipo("error");
+      setMensaje(error instanceof Error ? error.message : "No se pudo cambiar la facturación electrónica.");
+      await cargarEstadoFacturacionSiigo();
+    } finally {
+      setGuardandoFacturacionSiigo(false);
+    }
+  };
+
   useEffect(() => {
     void cargarRegistros();
+    void cargarEstadoFacturacionSiigo();
   }, []);
 
   const conteosFiltro = useMemo(() => {
@@ -748,6 +794,7 @@ export default function FacturadorRegistrosWorkspace({
       const data = await res.json();
 
       if (!res.ok) {
+        if (data.facturacionSiigoHabilitada === false) setEstadoFacturacionSiigo(false);
         if (data.registro) {
           const registroConError = data.registro as RegistroFacturacion;
 
@@ -861,6 +908,7 @@ export default function FacturadorRegistrosWorkspace({
       });
 
       const data = await res.json();
+      if (data.facturacionSiigoHabilitada === false) setEstadoFacturacionSiigo(false);
       const registrosActualizados = Array.isArray(data.registros)
         ? (data.registros as RegistroFacturacion[])
         : [];
@@ -1266,6 +1314,18 @@ export default function FacturadorRegistrosWorkspace({
   const secondaryNavigation = navigationItems.filter(item => ["/cierre", "/dashboard/reportes", "/dashboard/sedes"].includes(item.href));
   const primaryNavigation = navigationItems.filter(item => !secondaryNavigation.includes(item));
   const navigationLink = (item: NavigationItem) => <Link key={item.href} href={item.href} className={`${styles.navItem} ${item.href === sidebarActiveHref ? styles.navActive : ""}`} aria-current={item.href === sidebarActiveHref ? "page" : undefined}><DashboardIcon name={item.icon} /><span>{item.label}</span></Link>;
+  const facturacionDisponible = estadoFacturacionSiigo === true && !guardandoFacturacionSiigo;
+  const etiquetaFacturacionSiigo = {
+    activa: "Activa",
+    pausada: "Pausada",
+    cargando: "Consultando…",
+    guardando: "Guardando…",
+    error: "No disponible",
+  }[guardandoFacturacionSiigo
+    ? "guardando"
+    : typeof estadoFacturacionSiigo === "boolean"
+      ? estadoFacturacionSiigo ? "activa" : "pausada"
+      : estadoFacturacionSiigo];
 
   return (
     <div className={styles.page}>
@@ -1298,7 +1358,17 @@ export default function FacturadorRegistrosWorkspace({
 
             <div className={styles.headingActions}>
               <span className={styles.coverage}><DashboardIcon name="store" />{coverageLabel}</span>
-              <button type="button" className={styles.button} onClick={() => void cargarRegistros()} disabled={cargando}><DashboardIcon name="refresh" />{cargando ? "Actualizando…" : "Actualizar"}</button>
+               <button
+                 type="button"
+                 className={styles.button}
+                 onClick={() => {
+                   void cargarRegistros();
+                   void cargarEstadoFacturacionSiigo();
+                 }}
+                 disabled={cargando || guardandoFacturacionSiigo || estadoFacturacionSiigo === "cargando"}
+               >
+                 <DashboardIcon name="refresh" />{cargando ? "Actualizando…" : "Actualizar"}
+               </button>
               {esAdministrativo && (
                 <Link
                   href="/ventas/aprobaciones"
@@ -1310,6 +1380,28 @@ export default function FacturadorRegistrosWorkspace({
               )}
             </div>
           </header>
+
+          <div className={styles.billingBar}>
+            <div>
+              <p className={styles.billingLabel}>Facturación electrónica de ventas</p>
+              <p className={styles.billingStatus} role="status" data-active={estadoFacturacionSiigo === true}>
+                {etiquetaFacturacionSiigo}
+              </p>
+            </div>
+            {puedeCambiarFacturacionSiigo && (
+              <button
+                type="button"
+                role="switch"
+                aria-label="Facturación electrónica de ventas"
+                aria-checked={estadoFacturacionSiigo === true}
+                disabled={typeof estadoFacturacionSiigo !== "boolean" || guardandoFacturacionSiigo}
+                onClick={() => void cambiarFacturacionSiigo()}
+                className={styles.billingSwitch}
+              >
+                <span aria-hidden="true" />
+              </button>
+            )}
+          </div>
 
         {mensaje && (
           <div
@@ -1550,7 +1642,7 @@ export default function FacturadorRegistrosWorkspace({
               <button
                 type="button"
                 onClick={() => void facturarPendientesSiigo()}
-                disabled={facturandoPendientes}
+                 disabled={facturandoPendientes || !facturacionDisponible}
                 className={`${styles.button} ${styles.primary}`}
               >
                 <DashboardIcon name="send" className="h-4 w-4" />
@@ -1654,6 +1746,7 @@ export default function FacturadorRegistrosWorkspace({
                       facturaSiigoEmitida &&
                       !notaCreditoSiigoEmitida;
                     const puedeEmitirSiigo =
+                       facturacionDisponible &&
                       convertido &&
                       !facturaSiigoEmitida &&
                       !notaCreditoSiigoEmitida &&
@@ -1917,9 +2010,11 @@ export default function FacturadorRegistrosWorkspace({
                             >
                               {registro.siigoInvoiceError}
                             </div>
-                          ) : !convertido ? (
+                           ) : registro.siigoOmitidaPorPausa && convertido ? (
+                             <span className="text-sm text-amber-800">Omitida por pausa</span>
+                           ) : !convertido ? (
                             <span className="text-sm text-slate-500">
-                              Se emite al convertir
+                               {estadoFacturacionSiigo === true ? "Se emite al convertir" : "Pendiente de venta"}
                             </span>
                           ) : (
                             <span className="text-sm text-slate-500">Sin emitir</span>
@@ -1952,7 +2047,9 @@ export default function FacturadorRegistrosWorkspace({
                                         ? "Supera tope"
                                       : !convertido
                                         ? "Pendiente venta"
-                                        : registro.siigoInvoiceError
+                                         : estadoFacturacionSiigo === false
+                                           ? "Facturación pausada"
+                                           : registro.siigoInvoiceError
                                           ? "Reintentar Siigo"
                                       : "Enviar a Siigo"}
                                 </button>

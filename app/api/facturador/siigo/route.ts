@@ -11,7 +11,9 @@ import {
   sendSiigoInvoiceEmailForRegistro,
 } from "@/lib/siigo";
 import { avanzarIntentoFacturaSiigo } from "@/lib/siigo-attempt";
+import { guardarFacturacionVentasSiigo, leerFacturacionVentasSiigo } from "@/lib/siigo-sales-billing";
 import {
+  esAdministradorCentral,
   esPerfilAdministrativo,
   esRolAdministrativo,
   puedeAccederPanelFacturador,
@@ -122,6 +124,7 @@ const REGISTRO_FACTURADOR_SELECT = {
   siigoInvoiceError: true,
   siigoInvoiceCreatedAt: true,
   siigoInvoiceAttempt: true,
+  siigoOmitidaPorPausa: true,
   siigoCreditNoteId: true,
   siigoCreditNoteName: true,
   siigoCreditNoteStatus: true,
@@ -335,6 +338,64 @@ async function emitirFacturaParaRegistro(
   };
 }
 
+const PAUSA_SIIGO = "La facturacion electronica de ventas esta pausada.";
+const headersEstado = { "Cache-Control": "no-store" };
+
+function responderFacturacionPausada() {
+  return NextResponse.json(
+    { error: PAUSA_SIIGO, facturacionSiigoHabilitada: false },
+    { status: 409 }
+  );
+}
+
+export async function GET() {
+  try {
+    const access = await requireFacturador();
+    if (!access.ok) return access.response;
+
+    return NextResponse.json(
+      { facturacionSiigoHabilitada: await leerFacturacionVentasSiigo() },
+      { headers: headersEstado }
+    );
+  } catch (error) {
+    console.error("ERROR CONSULTANDO PAUSA SIIGO:", error);
+    return NextResponse.json(
+      { error: "No se pudo consultar el estado de la facturacion electronica." },
+      { status: 500, headers: headersEstado }
+    );
+  }
+}
+
+export async function PATCH(req: Request) {
+  try {
+    const access = await requireFacturador();
+    if (!access.ok) return access.response;
+    if (!esAdministradorCentral(access.session)) {
+      return NextResponse.json(
+        { error: "Solo el administrador central puede cambiar la facturacion electronica." },
+        { status: 403 }
+      );
+    }
+
+    const body: unknown = await req.json().catch(() => null);
+    if (!body || typeof body !== "object" || !("habilitada" in body) || typeof body.habilitada !== "boolean") {
+      return NextResponse.json({ error: "Estado de facturacion invalido." }, { status: 400 });
+    }
+
+    await guardarFacturacionVentasSiigo(body.habilitada, access.session.usuario);
+    return NextResponse.json(
+      { facturacionSiigoHabilitada: body.habilitada },
+      { headers: headersEstado }
+    );
+  } catch (error) {
+    console.error("ERROR ACTUALIZANDO PAUSA SIIGO:", error);
+    return NextResponse.json(
+      { error: "No se pudo cambiar el estado de la facturacion electronica." },
+      { status: 500, headers: headersEstado }
+    );
+  }
+}
+
 export async function POST(req: Request) {
   let registroId: number | null = null;
   let contextoSiigo = "";
@@ -366,6 +427,8 @@ export async function POST(req: Request) {
         );
       }
 
+      if (!(await leerFacturacionVentasSiigo())) return responderFacturacionPausada();
+
       const limit = Math.min(
         Math.max(Number(body.limit) || 20, 1),
         50
@@ -376,6 +439,7 @@ export async function POST(req: Request) {
           numeroFactura: null,
           siigoInvoiceId: null,
           siigoCreditNoteId: null,
+          siigoOmitidaPorPausa: false,
           OR: [
             { siigoInvoiceError: null },
             {
@@ -455,9 +519,17 @@ export async function POST(req: Request) {
       const errores: Array<{ id: number; error: string }> = [];
       let emitidas = 0;
       let omitidasTope = 0;
+      let procesadas = 0;
+      let facturacionPausada = false;
       const maxInvoiceTotal = readSiigoMaxInvoiceTotal();
 
       for (const pendiente of pendientes) {
+        if (!(await leerFacturacionVentasSiigo())) {
+          facturacionPausada = true;
+          break;
+        }
+        procesadas += 1;
+
         try {
           const totalSiigo = calcularTotalFacturableSiigo(pendiente);
 
@@ -510,12 +582,15 @@ export async function POST(req: Request) {
       return NextResponse.json({
         ok: true,
         mensaje:
-          pendientes.length === 0
-            ? "No hay ventas convertidas pendientes para facturar en Siigo"
-            : `Lote Siigo procesado: ${emitidas} factura(s) emitida(s), ${errores.length} con error, ${omitidasTope} sobre tope.`,
+          facturacionPausada
+            ? `${PAUSA_SIIGO} Facturas emitidas antes de la pausa: ${emitidas}.`
+            : pendientes.length === 0
+              ? "No hay ventas convertidas pendientes para facturar en Siigo"
+              : `Lote Siigo procesado: ${emitidas} factura(s) emitida(s), ${errores.length} con error, ${omitidasTope} sobre tope.`,
+        ...(facturacionPausada ? { facturacionSiigoHabilitada: false } : {}),
         registros: registrosActualizados,
         resumen: {
-          procesadas: pendientes.length,
+          procesadas,
           emitidas,
           errores: errores.length,
           omitidasTope,
@@ -667,7 +742,7 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           error:
-            "Este registro aun no esta convertido en venta. Se facturara automaticamente cuando se convierta.",
+            "Este registro aun no esta convertido en venta.",
         },
         { status: 400 }
       );
@@ -675,6 +750,7 @@ export async function POST(req: Request) {
 
     const registroParaSiigo = await aplicarResolucionOnlineParaStands(registro);
     contextoSiigo = describirConfiguracionSiigo(registroParaSiigo.sede);
+    if (!(await leerFacturacionVentasSiigo())) return responderFacturacionPausada();
     const { actualizado, invoice, invoiceLabel } =
       await emitirFacturaParaRegistro(registroParaSiigo);
 

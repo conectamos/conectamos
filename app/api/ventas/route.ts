@@ -25,6 +25,7 @@ import {
   SiigoConfigurationError,
 } from "@/lib/siigo";
 import { avanzarIntentoFacturaSiigo } from "@/lib/siigo-attempt";
+import { ensureSiigoSalesBillingConfig, leerFacturacionVentasSiigo } from "@/lib/siigo-sales-billing";
 
 type VentaInput = {
   confirmoEfectivoRecibido: boolean;
@@ -535,12 +536,6 @@ function esRegistroConvertidoParaFacturar(registro: {
   );
 }
 
-function siigoAutoInvoiceOnSaleEnabled() {
-  return ["1", "true", "si", "yes", "on"].includes(
-    String(process.env.SIIGO_AUTO_INVOICE_ON_SALE || "").trim().toLowerCase()
-  );
-}
-
 function esSedeOnline(sede: { nombre?: string | null; codigo?: string | null }) {
   const nombre = String(sede.nombre || "").trim().toUpperCase();
   const codigo = String(sede.codigo || "").trim().toUpperCase();
@@ -621,13 +616,14 @@ async function aplicarResolucionOnlineParaStands<
   };
 }
 
-async function emitirFacturaSiigoAlConvertir(registroId: number) {
+async function emitirFacturaSiigoAlConvertir(registroId: number, ventaId: number) {
   let contextoSiigo = "";
 
   try {
     const registro = await prisma.registroVendedorVenta.findFirst({
       where: {
         id: registroId,
+        ventaIdRelacionada: ventaId,
         eliminadoEn: null,
       },
       select: REGISTRO_SIIGO_AUTO_SELECT,
@@ -655,12 +651,17 @@ async function emitirFacturaSiigoAlConvertir(registroId: number) {
       };
     }
 
-    const registroConIntento = await avanzarIntentoFacturaSiigo(registro);
-    const registroParaSiigo = await aplicarResolucionOnlineParaStands(
-      registroConIntento
-    );
+    const registroParaSiigo = await aplicarResolucionOnlineParaStands(registro);
     contextoSiigo = describirConfiguracionSiigo(registroParaSiigo.sede);
-    const invoice = await createSiigoInvoiceForRegistro(registroParaSiigo);
+    if (!(await leerFacturacionVentasSiigo())) {
+      await prisma.registroVendedorVenta.updateMany({
+        where: { id: registroId, ventaIdRelacionada: ventaId },
+        data: { siigoOmitidaPorPausa: true },
+      });
+      return null;
+    }
+    const registroConIntento = await avanzarIntentoFacturaSiigo(registroParaSiigo);
+    const invoice = await createSiigoInvoiceForRegistro(registroConIntento);
     const invoiceLabel = getSiigoInvoiceLabel(invoice);
 
     if (!invoice.id || !invoiceLabel) {
@@ -1098,6 +1099,7 @@ export async function POST(req: Request) {
     }
 
     await ensureVendorProfilesSchema();
+    if (input.registroVendedorId) await ensureSiigoSalesBillingConfig();
     const catalogo = await obtenerCatalogoPersonalVenta();
 
     const resultado = await prisma.$transaction(async (tx) => {
@@ -1343,6 +1345,7 @@ export async function POST(req: Request) {
         },
       });
 
+      const facturarEnSiigo = registroVendedor ? await leerFacturacionVentasSiigo(tx) : false;
       if (registroVendedor) {
         await tx.registroVendedorVenta.update({
           where: { id: registroVendedor.id },
@@ -1350,6 +1353,7 @@ export async function POST(req: Request) {
             estadoVentaRegistro: "CONVERTIDO_EN_VENTA",
             ventaIdRelacionada: creada.id,
             convertidoEn: now,
+            siigoOmitidaPorPausa: !facturarEnSiigo,
             convertidoPor: user.nombre,
             jaladorNombre: inputVenta.jalador || null,
             cerradorNombre: inputVenta.cerrador || null,
@@ -1357,18 +1361,18 @@ export async function POST(req: Request) {
         });
       }
 
-      return { venta: creada, registroVendedorId: registroVendedor?.id ?? null };
+      return { venta: creada, registroVendedorId: registroVendedor?.id ?? null, facturarEnSiigo };
     }, { maxWait: 10000, timeout: 20000 });
 
     if (resultado instanceof NextResponse) {
       return resultado;
     }
 
-    const { venta, registroVendedorId } = resultado;
+    const { venta, registroVendedorId, facturarEnSiigo } = resultado;
 
     const siigo =
-      registroVendedorId && siigoAutoInvoiceOnSaleEnabled()
-        ? await emitirFacturaSiigoAlConvertir(registroVendedorId)
+      registroVendedorId && facturarEnSiigo
+        ? await emitirFacturaSiigoAlConvertir(registroVendedorId, venta.id)
         : null;
 
     const mensaje = siigo?.ok

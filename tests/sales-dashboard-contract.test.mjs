@@ -324,7 +324,7 @@ function apiProbe(user, row = { ...sales[3], sedeId: 2, inventarioSede: { id: 12
     "@/app/generated/prisma/client": { Prisma: { JsonNull: null } },
     "@/lib/ventas-financieras": financieras, "@/lib/ventas-personal": {},
     "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: record("ensure-schema", undefined) },
-    "@/lib/siigo": {}, "@/lib/siigo-attempt": {},
+    "@/lib/siigo": {}, "@/lib/siigo-attempt": {}, "@/lib/siigo-sales-billing": {},
   };
   let calculation;
   const ventasApi = loadTypeScript("app/api/ventas/route.ts", imports,

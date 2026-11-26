@@ -345,7 +345,7 @@ test("acciones de fila mantienen restricciones de conversión, facturación, sop
     { ...record, id: 105, creditoAutorizado: 2_500_000, cuotaInicial: 100_000, ventaIdRelacionada: 9 },
   ];
   for (const rolNombre of ["ADMIN", "AUDITOR", "FACTURADOR"]) {
-    const current = probe({ user: { ...session, rolNombre, perfilTipo: rolNombre === "FACTURADOR" ? "FACTURADOR" : "", perfilTipoLabel: rolNombre }, initial: { registros: stock, modoSoporteSiigo: true } });
+    const current = probe({ user: { ...session, rolNombre, perfilTipo: rolNombre === "FACTURADOR" ? "FACTURADOR" : "", perfilTipoLabel: rolNombre }, initial: { registros: stock, modoSoporteSiigo: true, estadoFacturacionSiigo: true } });
     const tree = current.render();
     assert.equal(findButton(rowFor(tree, 101), "Pendiente venta").props.disabled, true);
     assert.equal(findButton(rowFor(tree, 102), "Enviar a Siigo").props.disabled, false);
@@ -360,6 +360,22 @@ test("acciones de fila mantienen restricciones de conversión, facturación, sop
     assert.equal(findButton(rowFor(tree, 104), "Modificar"), undefined);
     assert.equal(current.calls.length, 0);
   }
+});
+
+test("la pausa bloquea las acciones de emision y solo el administrador puede cambiar el interruptor", () => {
+  const stock = [{ ...record, ventaIdRelacionada: 7, siigoOmitidaPorPausa: true }];
+  const paused = probe({ initial: { registros: stock, estadoFacturacionSiigo: false } }).render();
+  const active = probe({ initial: { registros: stock, estadoFacturacionSiigo: true } }).render();
+  const auditor = probe({ user: { ...session, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" }, initial: { estadoFacturacionSiigo: false } }).render();
+  const billingSwitch = (tree) => elements(tree).find((node) => node.props?.role === "switch");
+
+  assert.equal(billingSwitch(paused).props["aria-checked"], false);
+  assert.equal(billingSwitch(active).props["aria-checked"], true);
+  assert.equal(billingSwitch(auditor), undefined);
+  assert.equal(findButton(paused, "Facturar pendientes Siigo").props.disabled, true);
+  assert.equal(findButton(rowFor(paused, 101), "Facturación pausada").props.disabled, true);
+  assert.equal(findButton(rowFor(active, 101), "Enviar a Siigo").props.disabled, false);
+  assert.match(textOf(rowFor(active, 101)), /Omitida por pausa/);
 });
 
 test("consulta de reporte y guardado de número conservan los endpoints; error conserva borrador y confirmación cancelada no envía", async () => {
