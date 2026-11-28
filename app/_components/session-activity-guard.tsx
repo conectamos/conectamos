@@ -12,6 +12,8 @@ export default function SessionActivityGuard() {
   const pathname = usePathname();
 
   useEffect(() => {
+    // Public CRM notices must remain readable without a session.
+    if (["/privacidad", "/eliminacion-de-datos"].includes(pathname.replace(/\/+$/, ""))) return;
     let disposed = false;
     let authState: "unknown" | "active" | "inactive" = "unknown";
     let checkingSession = false;

@@ -91,8 +91,9 @@ function pageProbe(initialState = {}, responses = {}, confirm = true) {
   };
   const Page = loadTypeScript(path, {
     react: hooks, "next/link": nullComponent, "@/lib/ventas-utils": utils,
+    "@/lib/access-control": access,
     "@/lib/use-live-refresh": { useLiveRefresh: (_callback, options) => { calls.push({ name: "refresh", options }); } },
-    "@/app/dashboard/_components/operations-dashboard": { DashboardSidebar: () => null },
+    "@/app/dashboard/_components/operations-dashboard": { DashboardSidebar: props => { calls.push({ name: "sidebar", props }); return null; } },
     "@/app/dashboard/_components/dashboard-icon": nullComponent,
     "@/app/dashboard/_components/logout-button": nullComponent,
     "./_components/sales-dashboard-parts": salesParts,
@@ -128,6 +129,19 @@ function elements(node) {
 function textOf(node) {
   return elements(node).filter((value) => typeof value === "string" || typeof value === "number").join("");
 }
+
+test("la página de ventas conserva CIERRE excluido por rol o perfil restringido usando el permiso real", { skip: baselineMode }, () => {
+  for (const [user, allowed] of [
+    [session, true], [{ ...session, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" }, true],
+    [{ ...session, rolNombre: "SUPERVISOR", perfilTipo: null }, false],
+    [{ ...session, perfilTipo: "SUPERVISOR_TIENDA" }, false],
+    [{ ...session, perfilTipo: "VENDEDOR" }, false], [null, false],
+  ]) {
+    const p = pageProbe({ user });
+    textOf(p.render().tree);
+    assert.equal(p.calls.findLast(call => call.name === "sidebar").props.includeCierre, allowed);
+  }
+});
 
 test("respuesta HTTP o estructura inválida no fabrica ceros y la última carga válida conserva su cobertura", { skip: baselineMode }, async () => {
   for (const invalid of [{ ok: false, data: { error: "Servicio no disponible" } }, { ok: true, data: { inesperado: true } }]) {

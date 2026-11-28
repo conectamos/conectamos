@@ -5,10 +5,11 @@ import {modules} from "./invoice-payments-test-helpers.mjs";
 const id="11111111-1111-4111-8111-111111111111",requestId="22222222-2222-4222-8222-222222222222";
 const admin={id:1,sedeId:1,nombre:"Administración de prueba",activo:true,rolNombre:"ADMIN",perfilTipo:"ADMINISTRADOR",perfilId:11,sessionKey:"private-session"};
 const seller={...admin,id:2,rolNombre:"VENDEDOR",perfilTipo:"VENDEDOR",perfilId:22,nombre:"Asesor de prueba"};
+const auditor={...admin,id:3,rolNombre:"AUDITOR",perfilTipo:"AUDITOR",perfilId:33,nombre:"Auditor de prueba"};
 const context={params:Promise.resolve({id,messageId:requestId})};
 const post=(path,body={},origin="https://conectamos.test")=>new Request(`https://conectamos.test${path}`,{method:"POST",headers:{origin,"sec-fetch-site":"same-origin","content-type":"application/json"},body:JSON.stringify(body)});
 function setup(session=admin,changes={}){
- const calls={inbox:[],detail:[],send:[],cancel:[],presence:[],advisors:[],ingest:[]};let loader;
+ const calls={inbox:[],detail:[],send:[],resume:[],cancel:[],presence:[],advisors:[],ingest:[]};let loader;
  const store={
   async inbox(actor){calls.inbox.push(actor);return {conversations:[],total:0,actor:{userId:actor.userId,profileId:actor.profileId}};},
   async detail(actor,conversationId){calls.detail.push({actor,conversationId});return {conversation:{id:conversationId,version:1,status:"open"},permissions:{manage:true,canSend:true},messaging:{canReply:true}};},
@@ -18,6 +19,7 @@ function setup(session=admin,changes={}){
  };
  const messaging={
   async send(actor,conversationId,input){calls.send.push({actor,conversationId,input});return {message:{id,text:input.text},uncertain:false};},
+  async resume(actor,conversationId,requestId){calls.resume.push({actor,conversationId,requestId});return {message:{id},uncertain:false};},
   async reply(){return {message:null,uncertain:false};},async cancel(actor,conversationId,requestId){calls.cancel.push({actor,conversationId,requestId});return {cancelled:true};},
   async templates(){return {templates:[],canSend:false,reason:"Pendiente",conversationVersion:1};},...changes.messaging,
  };
@@ -30,10 +32,10 @@ test("CRM endpoints reject missing sessions and unsupported roles before loading
   assert.equal(response.status,session===null?401:403);assert.equal(f.calls.inbox.length,0);
  }
 });
-test("advisor and administrator API access uses only the authenticated personal profile",async()=>{
- for(const session of [seller,admin]){
+test("advisor, administrator and auditor API access uses only the authenticated personal profile",async()=>{
+ for(const session of [seller,admin,auditor]){
   const f=setup(session),route=f.loader.load("app/api/crm/route.ts"),response=await route.GET(new Request("https://conectamos.test/api/crm?filter=all"));assert.equal(response.status,200);
-  assert.equal(f.calls.inbox[0].profileId,session.perfilId);assert.equal(f.calls.inbox[0].central,session===admin);
+  assert.equal(f.calls.inbox[0].profileId,session.perfilId);assert.equal(f.calls.inbox[0].central,session!==seller);
   assert.equal((await response.text()).includes("private-session"),false);
  }
 });
@@ -46,9 +48,11 @@ test("availability request cannot override actor, profile or administrative perm
  const invalid=await route.POST(post("/api/crm/presence",{available:true,profileId:11,central:true}));assert.equal(invalid.status,400);assert.equal(f.calls.presence.length,0);
  const valid=await route.POST(post("/api/crm/presence",{available:true}));assert.equal(valid.status,200);assert.equal(f.calls.presence[0].actor.profileId,22);
 });
-test("advisor enablement passes the real actor to backend authorization and blocks advisor writes",async()=>{
- const f=setup(seller),route=f.loader.load("app/api/crm/advisors/route.ts"),response=await route.PATCH(new Request("https://conectamos.test/api/crm/advisors",{method:"PATCH",headers:{origin:"https://conectamos.test","content-type":"application/json"},body:JSON.stringify({profileId:11,enabled:true})}));
- assert.equal(response.status,403);assert.equal(f.calls.advisors[0].actor.central,false);
+test("advisor enablement is administrator only and rejects advisors/auditors before mutation",async()=>{
+ for(const session of [seller,auditor]){
+  const f=setup(session),route=f.loader.load("app/api/crm/advisors/route.ts"),response=await route.PATCH(new Request("https://conectamos.test/api/crm/advisors",{method:"PATCH",headers:{origin:"https://conectamos.test","content-type":"application/json"},body:JSON.stringify({profileId:11,enabled:true})}));
+  assert.equal(response.status,403);assert.equal(f.calls.advisors.length,0);
+ }
 });
 test("unauthorized media upload is rejected before reading the submitted bytes",async()=>{
  const f=setup(seller);f.store.detail=async()=>{throw new (f.loader.load("lib/crm-core.ts").CrmError)("No encontrada",404);};
@@ -66,6 +70,29 @@ test("cancel requires same-origin authenticated UUID body and never accepts acto
  const f=setup(seller),route=f.loader.load("app/api/crm/[id]/messages/route.ts");
  const invalid=await route.DELETE(new Request(`https://conectamos.test/api/crm/${id}/messages`,{method:"DELETE",headers:{origin:"https://conectamos.test","content-type":"application/json"},body:JSON.stringify({requestId,actorKey:"admin:1"})}),context);assert.equal(invalid.status,400);assert.equal(f.calls.cancel.length,0);
  const response=await route.DELETE(new Request(`https://conectamos.test/api/crm/${id}/messages`,{method:"DELETE",headers:{origin:"https://conectamos.test","content-type":"application/json"},body:JSON.stringify({requestId})}),context);assert.equal(response.status,200);assert.equal(f.calls.cancel[0].actor.profileId,22);
+ assert.deepEqual(await response.json(),{cancelled:true,ok:true});
+});
+
+test("resume accepts only the persisted request UUID and never reads a file or accepts actor/content overrides",async()=>{
+ const f=setup(seller),route=f.loader.load("app/api/crm/[id]/messages/route.ts");
+ const response=await route.POST(post(`/api/crm/${id}/messages`,{action:"resume",requestId}),context);
+ assert.equal(response.status,200);assert.equal(f.calls.resume.length,1);assert.equal(f.calls.resume[0].actor.profileId,seller.perfilId);
+ assert.equal(f.calls.resume[0].requestId,requestId);assert.equal(f.calls.send.length,0);
+ for(const body of [{requestId},{action:"send",requestId},{action:"resume",requestId,text:"Alterado"},{action:"resume",requestId,actorKey:"admin:1"},{action:"resume",requestId,version:1},{action:"resume",requestId:"invalid"}]){
+  const invalid=await route.POST(post(`/api/crm/${id}/messages`,body),context);assert.equal(invalid.status,400);
+ }
+ assert.equal(f.calls.resume.length,1);assert.equal(f.calls.send.length,0);
+ f.messaging.resume=async()=>({message:{id},uncertain:true});assert.equal((await route.POST(post(`/api/crm/${id}/messages`,{action:"resume",requestId}),context)).status,202);
+});
+
+test("resume enforces origin, session and conversation access before reading its JSON body",async()=>{
+ const f=setup(seller),route=f.loader.load("app/api/crm/[id]/messages/route.ts");
+ assert.equal((await route.POST(post(`/api/crm/${id}/messages`,{action:"resume",requestId},"https://foreign.test"),context)).status,403);assert.equal(f.calls.resume.length,0);
+ f.store.detail=async()=>{throw new (f.loader.load("lib/crm-core.ts").CrmError)("Reasignada",404);};
+ const request=post(`/api/crm/${id}/messages`,{action:"resume",requestId});let reads=0;
+ Object.defineProperty(request,"body",{get(){reads++;throw new Error("Unauthorized resume body must not be read");}});
+ assert.equal((await route.POST(request,context)).status,404);assert.equal(reads,0);assert.equal(f.calls.resume.length,0);
+ const anonymous=setup(null);assert.equal((await anonymous.loader.load("app/api/crm/[id]/messages/route.ts").POST(post(`/api/crm/${id}/messages`,{action:"resume",requestId}),context)).status,401);assert.equal(anonymous.calls.resume.length,0);
 });
 test("template routes require personal session and explicit valid template confirmation",async()=>{
  const f=setup(null),route=f.loader.load("app/api/crm/[id]/templates/route.ts");assert.equal((await route.GET(new Request("https://conectamos.test"),context)).status,401);

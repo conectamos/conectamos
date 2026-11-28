@@ -29,21 +29,28 @@ export const stages = constantModule.CRM_STAGES;
 const id = "11111111-1111-4111-8111-111111111111";
 const now = Date.parse("2026-11-28T17:00:00Z");
 export const actors = {
-  admin:{userId:1,profileId:1,key:"profile:1",name:"Administración · prueba aislada",central:true,sedeId:1},
-  advisor:{userId:2,profileId:2,key:"profile:2",name:"Asesor · prueba aislada",central:false,sedeId:1},
+  admin:{userId:1,profileId:1,key:"profile:1",name:"Administración · prueba aislada",central:true,sedeId:1,role:"admin",canManageAdvisors:true,canManageQuickReplies:true},
+  advisor:{userId:2,profileId:2,key:"profile:2",name:"Asesor · prueba aislada",central:false,sedeId:1,role:"advisor",canManageAdvisors:false,canManageQuickReplies:false},
+  auditor:{userId:3,profileId:3,key:"profile:3",name:"Auditor · prueba aislada",central:true,sedeId:1,role:"auditor",canManageAdvisors:false,canManageQuickReplies:false},
 };
 const conversation = { id, contactId:"22222222-2222-4222-8222-222222222222",name:"Contacto de prueba aislada con nombre extenso",phone:"573000000000",status:"open",stage:"en_estudio_credito",channel:"whatsapp",assigneeProfileId:2,assigneeName:actors.advisor.name,sedeId:1,version:4,lastInboundAt:"2026-11-28T16:59:00Z",waitingSince:"2026-11-28T16:59:00Z",lastContactAt:"2026-11-28T16:59:00Z",createdAt:"2026-11-26T16:00:00Z",updatedAt:"2026-11-28T16:59:00Z",preview:"Mensaje de prueba para validar líneas extensas y distribución responsive.",tags:["Prueba de presentación"] };
-const team = [{ profileId:2,key:"profile:2",name:actors.advisor.name,active:true,enabled:true,available:true,online:true,sedeIds:[1],assigned:4,attended:3,sales:1,conversion:25,averageResponseSeconds:83 }];
+const team = [{ profileId:2,key:"profile:2",name:actors.advisor.name,active:true,enabled:true,available:true,online:true,sedeIds:[1],assigned:4,attended:5,sales:2,conversion:40,averageResponseSeconds:83,assignmentWeight:2,conversionWindowDays:30,minimumConversionSample:5 }];
 function inbox(actor) { return {schemaReady:true,conversations:[conversation],total:1,page:1,pageSize:40,metrics:{pending:1,open:1,closed:0,mine:1,unassigned:0,unanswered:1,attended:3,sales:1,conversion:25},team,quickReplies:[{id:"33333333-3333-4333-8333-333333333333",title:"Saludo de prueba",text:"Respuesta de prueba para verificar el selector.",approvedBy:"Administración de prueba",approvedAt:"2026-11-28T12:00:00Z"}],actor,integration:{configured:true,canSend:true,canAudio:false,canTemplates:true,message:"Canal configurado en el escenario de prueba aislado."}}; }
 function detail(central=false) { return {conversation,messages:[{id:"44444444-4444-4444-8444-444444444444",direction:"inbound",text:"Mensaje de prueba recibido, con suficiente contenido para revisar el ajuste del texto.",author:null,sentAt:"2026-11-28T16:58:00Z",deliveryStatus:"delivered",deliveryError:null,canReplyTo:true},{id:"55555555-5555-4555-8555-555555555555",direction:"outbound",text:"Respuesta de prueba con estado real de entrega representado por el fixture.",author:actors.advisor.name,sentAt:"2026-11-28T16:59:00Z",deliveryStatus:"delivered",deliveryError:null,canReplyTo:true}],notes:[{id:"66666666-6666-4666-8666-666666666666",text:"Nota de prueba para revisar el panel lateral.",author:actors.advisor.name,createdAt:"2026-11-28T16:50:00Z"}],tasks:[{id:"77777777-7777-4777-8777-777777777777",title:"Tarea de prueba aislada",dueAt:"2026-11-29T16:00:00Z",completedAt:null,author:actors.advisor.name}],permissions:{manage:true,assign:central,canSend:true},messaging:{canReply:true,windowExpiresAt:"2026-11-29T16:59:00Z",reason:null},historyTruncated:false,notesTruncated:false,tasksTruncated:false}; }
 export function renderWorkspace(name) {
-  const actor = name.startsWith("admin") ? actors.admin : actors.advisor;
-  const hasDetail = ["advisor-chat","advisor-contact","advisor-expired","advisor-uncertain","advisor-bogota","admin-chat"].includes(name);
+  const actor = name.startsWith("admin") ? actors.admin : name.startsWith("auditor") ? actors.auditor : actors.advisor;
+  const hasDetail = ["advisor-chat","advisor-contact","advisor-expired","advisor-uncertain","advisor-bogota","advisor-authors","advisor-author-missing","admin-chat","auditor-chat"].includes(name);
   const data = inbox(actor), chat = detail(actor.central);
   if (name === "advisor-empty") { data.conversations=[];data.total=0; }
   if (name === "advisor-expired") { chat.messaging={canReply:false,windowExpiresAt:"2026-11-27T16:00:00Z",reason:"La ventana de respuesta terminó."}; }
   if (name === "advisor-bogota") { chat.messages[0].sentAt="2026-11-28T23:59:00Z";chat.messages[1].sentAt="2026-11-29T00:01:00Z"; }
-  const fixtureStates = {0:data,1:hasDetail?chat:null,2:hasDetail?id:null,4:actor.central?"all":"mine",8:name==="admin-team"?"team":"inbox",9:name==="advisor-contact",10:false,11:false,19:"connected",21:now};
+  if (name === "advisor-author-missing") chat.messages[1].author=null;
+  if (name === "advisor-authors") {
+    chat.messages[1].author="Asesor anterior · prueba";
+    chat.messages.push({...chat.messages[1],id:"99999999-9999-4999-8999-999999999999",author:"Asesora de documentos · prueba",text:"",attachment:{id:"99999999-9999-4999-8999-999999999999",kind:"document",mimeType:"application/pdf",fileName:"documento-prueba.pdf",url:`/api/crm/${id}/messages/99999999-9999-4999-8999-999999999999/media`}});
+    chat.messages.push({...chat.messages[1],id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",author:actors.advisor.name,text:"Otro mensaje de la misma persona."});
+  }
+  const fixtureStates = {0:data,1:hasDetail?chat:null,2:hasDetail?id:null,4:actor.central?"all":"mine",8:name.endsWith("-team")?"team":"inbox",9:name==="advisor-contact",10:false,11:false,19:"connected",21:now};
   if (name === "advisor-uncertain") fixtureStates[16] = {[id]:{text:"Borrador de prueba sin resultado confirmado",file:null,quote:null,requestId:"88888888-8888-4888-8888-888888888888",version:4,locked:true,outcome:"pending",error:"Envío pendiente de confirmación."}};
   let call = 0;
   const mockReact = {...React,useState:init => {const index=call++;return [Object.hasOwn(fixtureStates,index)?fixtureStates[index]:typeof init==="function"?init():init,()=>{}];},useEffect(){},useRef:initial=>({current:initial}),useCallback:callback=>callback};

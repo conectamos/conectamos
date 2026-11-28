@@ -12,8 +12,20 @@ test('CRM permissions use nominal selected profile, never base administrator rol
   assert.throws(()=>core.crmActor({...base,sessionKey:null}),{status:403});
   assert.equal(core.crmActor({...base,perfilTipo:'ADMINISTRADOR'}).central,true);
   assert.equal(core.crmActor({...base,perfilId:null,perfilTipo:null}).central,true);
+  const auditSession={...base,rolNombre:'AUDITOR',perfilTipo:'AUDITOR',perfilId:14};
+  assert.equal(core.canManageCrm(auditSession),true);assert.equal(core.crmActor(auditSession).role,'auditor');
+  assert.equal(core.crmActor({...auditSession,perfilId:null,perfilTipo:null}).central,true);
+  assert.equal(core.crmActor({...auditSession,perfilTipo:'VENDEDOR'}).central,false);
+  assert.equal(core.canAccessCrm({...auditSession,perfilTipo:'SUPERVISOR_TIENDA'}),false);
+  assert.equal(core.canManageCrm({...auditSession,perfilId:null}),false);
+  assert.deepEqual(core.publicCrmActor(core.crmActor(auditSession)),{userId:2,profileId:14,key:'profile:14',name:'Usuario',central:true,sedeId:1,role:'auditor',canManageAdvisors:false,canManageQuickReplies:false});
   assert.equal(Object.hasOwn(core.publicCrmActor(advisor),'sessionKey'),false);
   assert.equal(Object.hasOwn(core.publicCrmActor(admin),'sessionKey'),false);
+});
+test('conversion weights use a minimum real sample and remain bounded with a baseline turn',()=>{
+  assert.equal(core.crmAssignmentWeight(0,0),1);assert.equal(core.crmAssignmentWeight(4,4),1);
+  assert.equal(core.crmAssignmentWeight(10,0),1);assert.equal(core.crmAssignmentWeight(10,5),3);
+  assert.equal(core.crmAssignmentWeight(5,5),5);assert.equal(core.crmAssignmentWeight(5,500),5);
 });
 test('strict filters and versioned mutations reject unknown fields and invalid commercial states',()=>{
   assert.equal(core.parseCrmFilters(new URLSearchParams('stage=venta_realizada&filter=open')).stage,'venta_realizada');

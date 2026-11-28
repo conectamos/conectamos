@@ -1,5 +1,5 @@
 import { getSessionUser } from "@/lib/auth";
-import { esAdministradorCentral } from "@/lib/access-control";
+import { esAdministradorCentral, esPerfilAuditor, esRolAuditor, normalizarPerfilTipo } from "@/lib/access-control";
 import { CRM_STAGES, type CrmActor, type CrmFilters, type CrmMutation, type CrmPublicActor } from "./crm-types";
 
 export class CrmError extends Error {
@@ -7,23 +7,47 @@ export class CrmError extends Error {
 }
 type Session = { id: number; perfilId?: number | null; perfilTipo?: unknown; rolNombre?: unknown; activo?: boolean;
   sedeId: number; sessionKey?: string | null; nombre?: string | null; perfilNombre?: string | null };
+export type CrmAccessRole = "admin" | "auditor" | "advisor";
+export type CrmAccessActor = CrmActor & { role: CrmAccessRole };
+export type CrmPublicAccessActor = CrmPublicActor & { role: CrmAccessRole; canManageAdvisors: boolean; canManageQuickReplies: boolean };
+export const CRM_CONVERSION_WINDOW_DAYS = 30;
+export const CRM_MINIMUM_CONVERSION_SAMPLE = 5;
+/** Each advisor keeps one turn; a reliable conversion sample adds at most four. */
+export function crmAssignmentWeight(attended: number, sales: number): number {
+  if (!Number.isSafeInteger(attended) || attended < CRM_MINIMUM_CONVERSION_SAMPLE || !Number.isSafeInteger(sales) || sales <= 0) return 1;
+  return Math.min(5, 1 + Math.floor(4 * Math.min(sales, attended) / attended));
+}
+/** CRM-only permission: a selected profile always takes precedence over its base login. */
+export function canManageCrm(session: Session | null | undefined): boolean {
+  if (!session || session.activo === false) return false;
+  const profile = normalizarPerfilTipo(session.perfilTipo);
+  if (profile ? !Number.isSafeInteger(session.perfilId) || Number(session.perfilId) < 1 : session.perfilId != null) return false;
+  return esAdministradorCentral(session) || (esRolAuditor(session.rolNombre) && (!profile || esPerfilAuditor(profile)));
+}
 export function canAccessCrm(session: Session | null | undefined): boolean {
   if (!session || session.activo === false) return false;
-  if (esAdministradorCentral(session)) return true;
+  if (canManageCrm(session)) return true;
   return String(session.perfilTipo || "").trim().toUpperCase() === "VENDEDOR" && Number.isSafeInteger(session.perfilId) && Number(session.perfilId) > 0;
 }
-export function crmActor(session: Session | null | undefined): CrmActor {
+export function crmActor(session: Session | null | undefined): CrmAccessActor {
   if (!session) throw new CrmError("No autenticado.", 401, "UNAUTHENTICATED");
   if (!canAccessCrm(session) || !session.sessionKey || !Number.isSafeInteger(session.id) || session.id < 1 || !Number.isSafeInteger(session.sedeId) || session.sedeId < 1) {
     throw new CrmError("Este perfil no tiene acceso al CRM.", 403, "FORBIDDEN");
   }
-  const central = esAdministradorCentral(session), profileId = session.perfilId ?? null;
+  const central = canManageCrm(session), profileId = session.perfilId ?? null;
+  const role: CrmAccessRole = esAdministradorCentral(session) ? "admin" : central ? "auditor" : "advisor";
   return { userId: session.id, profileId, key: profileId ? `profile:${profileId}` : `admin:${session.id}`,
-    name: session.perfilNombre || session.nombre || "Usuario", central, sedeId: session.sedeId, sessionKey: session.sessionKey };
+    name: session.perfilNombre || session.nombre || "Usuario", central, role, sedeId: session.sedeId, sessionKey: session.sessionKey };
 }
-export async function getCrmAccess(): Promise<CrmActor> { return crmActor(await getSessionUser()); }
-export function publicCrmActor(actor: CrmActor): CrmPublicActor {
-  const { userId, profileId, key, name, central, sedeId } = actor; return { userId, profileId, key, name, central, sedeId };
+export async function getCrmAccess(): Promise<CrmAccessActor> { return crmActor(await getSessionUser()); }
+export function assertCrmAdministrator(actor: CrmAccessActor): void {
+  if (actor.role !== "admin") throw new CrmError("Solo el administrador puede realizar esta operación.", 403, "FORBIDDEN");
+}
+export function publicCrmActor(actor: CrmActor, verifiedRole?: CrmAccessRole): CrmPublicAccessActor {
+  const candidate = (actor as Partial<CrmAccessActor>).role;
+  const role = verifiedRole ?? (candidate === "admin" || candidate === "auditor" ? candidate : "advisor");
+  const { userId, profileId, key, name, central, sedeId } = actor;
+  return { userId, profileId, key, name, central, sedeId, role, canManageAdvisors: role === "admin", canManageQuickReplies: role === "admin" };
 }
 export function assertCrmActor(actor: CrmActor) {
   if (!actor || !Number.isSafeInteger(actor.userId) || actor.userId < 1 || !Number.isSafeInteger(actor.sedeId) || actor.sedeId < 1 || !actor.sessionKey ||

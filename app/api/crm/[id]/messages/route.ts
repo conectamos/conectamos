@@ -11,7 +11,12 @@ export async function POST(request: Request, context: Context) {
     assertCrmOrigin(request); const actor = await getCrmAccess(), id = crmUuid((await context.params).id);
     // Deny unauthorized uploads before parsing bytes.
     await crmStore.detail(actor, id);
-    const result = await crmMessaging.send(actor, id, await readCrmReply(request));
+    let result;
+    if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json") {
+      const body = await readCrmJson(request);
+      if (Object.keys(body).length !== 2 || body.action !== "resume" || !Object.hasOwn(body,"requestId")) throw new CrmError("Para retomar un envío usa únicamente su identificador guardado.");
+      result = await crmMessaging.resume(actor, id, crmUuid(body.requestId));
+    } else result = await crmMessaging.send(actor, id, await readCrmReply(request));
     return crmJson(result, result.uncertain ? 202 : 200);
   } catch (error) { return crmHttpError(error); }
 }
@@ -26,7 +31,7 @@ export async function DELETE(request: Request, context: Context) {
   try {
     assertCrmOrigin(request); const actor = await getCrmAccess(), body = await readCrmJson(request);
     if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "requestId")) throw new CrmError("Intento inválido.");
-    await crmMessaging.cancel(actor, crmUuid((await context.params).id), crmUuid(body.requestId));
-    return crmJson({ ok: true });
+    const result = await crmMessaging.cancel(actor, crmUuid((await context.params).id), crmUuid(body.requestId));
+    return crmJson({ ...result, ok: true });
   } catch (error) { return crmHttpError(error); }
 }

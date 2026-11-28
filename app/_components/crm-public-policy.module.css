@@ -1,0 +1,40 @@
+.page { min-height:100dvh; background:#f5f6f8; color:#0f172a; font-family:Arial,Helvetica,sans-serif; }
+.page * { box-sizing:border-box; }
+.skip { position:absolute; z-index:10; left:16px; top:-100px; padding:12px 16px; border-radius:10px; color:white; background:#e30613; font-size:14px; }
+.skip:focus { top:12px; }
+.header { display:flex; align-items:center; justify-content:space-between; gap:20px; min-height:80px; padding:16px max(24px,calc((100vw - 960px) / 2)); color:white; background:#11161d; }
+.brand { display:flex; align-items:center; gap:12px; min-height:44px; text-decoration:none; color:inherit; }
+.brand img { flex-shrink:0; border-radius:50%; }
+.brand strong { font-size:18px; letter-spacing:.05em; font-weight:900; }
+.home { display:inline-flex; align-items:center; gap:8px; min-height:44px; padding:8px 12px; color:#e2e8f0; font-size:14px; text-decoration:none; border:1px solid #ffffff30; border-radius:10px; }
+.home:hover { background:#ffffff12; color:#fff; }
+.page a:focus-visible { outline:3px solid #e30613; outline-offset:4px; }
+.header a:focus-visible { outline-color:white; }
+.main { width:min(100%,960px); margin:auto; padding:40px 24px; }
+.intro { max-width:820px; margin-bottom:24px; }
+.eyebrow { margin:0 0 12px; color:#b91c1c; font-size:12px; line-height:1.5; letter-spacing:.1em; font-weight:800; text-transform:uppercase; }
+.intro h1 { margin:0 0 16px; max-width:800px; color:#11161d; font-size:34px; line-height:1.18; letter-spacing:-.8px; font-weight:900; }
+.intro > p:not(.eyebrow) { color:#475569; font-size:16px; line-height:1.75; margin:0; }
+.draft { padding:16px 20px; border:1px solid #fde68a; border-radius:12px; margin-bottom:24px; background:#fffbeb; color:#92400e; }
+.draft strong { display:block; font-size:14px; line-height:1.5; }
+.draft p { font-size:14px; line-height:1.65; margin:4px 0 0; }
+.document { border:1px solid #e2e8f0; border-radius:16px; padding:8px 28px; background:#fff; box-shadow:0 8px 24px #0f172a08; }
+.document > section { padding:24px 0; border-bottom:1px solid #e2e8f0; }
+.document > section:last-child { border-bottom:0; }
+.document h2 { font-size:21px; line-height:1.35; font-weight:800; letter-spacing:-.2px; color:#11161d; margin:0 0 12px; }
+.document p,.document li { font-size:15px; line-height:1.85; color:#334155; overflow-wrap:anywhere; }
+.document p { margin:0 0 12px; }
+.document p:last-child { margin-bottom:0; }
+.document ul { margin:12px 0 0; padding-left:22px; list-style:disc; }
+.document li + li { margin-top:8px; }
+.document li::marker { color:#e30613; }
+.contact { display:flex; align-items:flex-start; gap:14px; margin-top:24px; padding:20px; border:1px solid #fecaca; border-radius:14px; background:#fef2f2; }
+.contact > svg { color:#e30613; flex-shrink:0; margin-top:2px; }
+.contact > div { min-width:0; }
+.contact strong { display:block; font-size:14px; line-height:1.5; }
+.contact a { display:inline-flex; align-items:center; min-height:44px; font-size:15px; font-weight:700; color:#b91c1c; text-decoration:underline; text-underline-offset:3px; overflow-wrap:anywhere; }
+.footer { display:flex; align-items:flex-start; justify-content:space-between; gap:20px; flex-wrap:wrap; margin-top:24px; padding-top:12px; border-top:1px solid #e2e8f0; }
+.footer nav { display:flex; gap:4px 20px; flex-wrap:wrap; }
+.footer a { display:inline-flex; align-items:center; min-height:44px; color:#475569; font-size:13px; text-decoration:underline; text-underline-offset:3px; }
+.footer p { padding:12px 0; color:#64748b; font-size:12px; line-height:1.65; margin:0; }
+@media(max-width:640px) { .header { min-height:72px; padding:12px 16px; gap:12px; } .brand { gap:10px; } .brand strong { font-size:15px; } .brand img { width:38px; height:38px; } .home { padding:8px 10px; font-size:13px; } .main { padding:28px 16px; } .intro h1 { font-size:28px; line-height:1.2; } .intro > p:not(.eyebrow) { font-size:15px; } .document { padding:4px 18px; } .document > section { padding:22px 0; } .document h2 { font-size:19px; } .document p,.document li { font-size:15px; line-height:1.8; } .draft,.contact { padding:16px; } .footer { display:block; } .footer p { padding:8px 0; } }

@@ -9,6 +9,7 @@ function load(name){if(cache.has(name))return cache.get(name);const exports={};c
   const code=ts.transpileModule(readFileSync(new URL(`../lib/${name}.ts`,import.meta.url),"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
   new Function("require","exports","console",code)(id=>id==="server-only"||id==="@/lib/auth"||id==="@/lib/access-control"?{}:id.startsWith("./crm-")?load(id.slice(2)):nativeRequire(id),exports,{warn(){}});return exports;}
 const {createCrmMessaging}=load("crm-messaging"),{CrmError}=load("crm-core"),{AttentionMetaError}=load("crm-meta");
+const {crmSignedText}=load("crm-signature");
 const requestId="00000000-0000-4000-8000-000000000001",conversationId="00000000-0000-4000-8000-000000000002",scope={phoneNumberId:"100000000001",wabaId:"200000000002"};
 const actor={userId:1,profileId:9,key:"profile:9",name:"Asesor de prueba",central:false,sedeId:1,sessionKey:"private-session-key"};
 const input={requestId,version:1,text:"Respuesta de prueba"},pdf=Buffer.from("%PDF-1.7\nfixture\n%%EOF\n");
@@ -16,7 +17,7 @@ function fixture(){
  const calls={queue:0,claim:0,post:0,upload:0,before:0,accept:0,fail:[],media:0},state={row:null};
  const store={
   async detail(){return {conversation:{version:1,status:"open"},permissions:{manage:true},messaging:{canReply:false}};},
-  async queueReply(_actor,id,value){calls.queue++;state.row??={id:requestId,messageId:"00000000-0000-4000-8000-000000000003",template:value.template??null,conversationId:id,requestId:value.requestId,actorKey:actor.key,authorName:actor.name,conversationVersion:1,...scope,contactId:"12025550101",text:value.text,attachment:value.attachment??null,uploadedMediaId:null,replyToWamid:value.replyToMessageId?"wamid.SOURCE":null,status:"queued",leaseToken:null,leaseUntil:null,sendStartedAt:null,acceptedAt:null,createdAt:"2026-11-28T15:00:00Z",updatedAt:"2026-11-28T15:00:00Z",wamid:null,errorCode:null,attempts:0,userId:1,profileId:9,fingerprint:"private-fingerprint"};return {...state.row};},
+  async queueReply(_actor,id,value){calls.queue++;state.row??={id:requestId,messageId:"00000000-0000-4000-8000-000000000003",template:value.template??null,conversationId:id,requestId:value.requestId,actorKey:actor.key,authorName:actor.name,conversationVersion:1,...scope,contactId:"12025550101",text:value.template?value.text:crmSignedText(_actor.name,value.text,value.attachment?1024:4096),attachment:value.attachment??null,uploadedMediaId:null,replyToWamid:value.replyToMessageId?"wamid.SOURCE":null,status:"queued",leaseToken:null,leaseUntil:null,sendStartedAt:null,acceptedAt:null,createdAt:"2026-11-28T15:00:00Z",updatedAt:"2026-11-28T15:00:00Z",wamid:null,errorCode:null,attempts:0,userId:1,profileId:9,fingerprint:"private-fingerprint"};return {...state.row};},
   async claimReply(){calls.claim++;if(state.row.leaseToken)return {claimed:false,reply:{...state.row},lastInboundAt:"2026-11-28T14:00:00Z"};state.row.leaseToken="private-lease-token";return {claimed:true,reply:{...state.row},lastInboundAt:"2026-11-28T14:00:00Z"};},
   async beforeSend(){calls.before++;},
   async setUploadedMedia(_actor,_id,_token,id){state.row.uploadedMediaId=id;return {...state.row};},
@@ -91,12 +92,12 @@ test("durable media corruption is rejected before returning bytes",async()=>{
 });
 
 const {readMetaManualTemplate}=load("crm-meta-templates");
-const templateDefinition=readMetaManualTemplate({id:"400000000004",name:"contacto_comercial",status:"APPROVED",category:"MARKETING",language:"es",parameter_format:"POSITIONAL",components:[{type:"BODY",text:"Hola {{1}}"}]});
+const templateDefinition=readMetaManualTemplate({id:"400000000004",name:"contacto_comercial",status:"APPROVED",category:"MARKETING",language:"es",parameter_format:"POSITIONAL",components:[{type:"BODY",text:"Hola {{1}}\nAsesor: {{2}}"}]});
 const templateIntent={requestId,version:1,templateKey:templateDefinition.key,revision:templateDefinition.revision,parameters:{"body:1":"Cliente"},confirmed:true};
 test("generic approved template uses durable outbox and sends outside service window",async()=>{
  const f=fixture();f.adapter.listManualTemplates=async()=>[templateDefinition];f.adapter.sendTemplate=async(value,before)=>{assert.equal(value.snapshot.parameters["body:1"],"Cliente");await before();f.calls.post++;return {providerMessageId:"wamid.TEMPLATE",recipient:value.recipient};};
  const original=f.store.claimReply;f.store.claimReply=async(...args)=>({...await original(...args),lastInboundAt:null});
- const service=f.service(),result=await service.sendTemplate(actor,conversationId,templateIntent);assert.equal(result.message.deliveryStatus,"accepted");assert.equal(f.state.row.text,"Hola Cliente");assert.equal(result.message.id,f.state.row.messageId);
+ const service=f.service(),result=await service.sendTemplate(actor,conversationId,templateIntent);assert.equal(result.message.deliveryStatus,"accepted");assert.equal(f.state.row.text,`Hola Cliente\nAsesor: ${actor.name}`);assert.equal(result.message.id,f.state.row.messageId);
  await service.sendTemplate(actor,conversationId,templateIntent);assert.equal(f.calls.post,1);
  await assert.rejects(service.sendTemplate(actor,conversationId,{...templateIntent,parameters:{"body:1":"Otro"}}),{code:"IDEMPOTENCY_CONFLICT"});
 });

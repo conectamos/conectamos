@@ -57,6 +57,9 @@ test('versioned mutations and request ledger preserve notes, tasks, tags and com
   await assert.rejects(f.store.mutate(advisor,c.id,{action:'stage',stage:'venta_realizada',version:c.version,requestId:randomUUID()}),{code:'VERSION_CONFLICT'});
   await f.act(advisor,c.id,'tags',{tags:['Interesado']});await f.act(advisor,c.id,'task',{text:'Llamar mañana',dueAt:'2026-11-29T15:00:00Z'});
   const task=(await f.store.detail(advisor,c.id)).tasks[0];await f.act(advisor,c.id,'complete_task',{taskId:task.id});
+  const version=(await f.store.detail(advisor,c.id)).conversation.version;
+  const reply=await f.store.queueReply(advisor,c.id,{version,requestId:randomUUID(),text:'Respuesta confirmada'}),claim=await f.store.claimReply(advisor,c.id,reply.requestId);
+  await f.store.beforeSend(advisor,reply.id,claim.reply.leaseToken);await f.store.acceptReply(reply.id,claim.reply.leaseToken,'wamid.stage_conversion');
   await f.act(advisor,c.id,'stage',{stage:'venta_realizada'});const inbox=await f.list();assert.equal(inbox.metrics.sales,1);assert.equal(inbox.team[0].conversion,100);
   assert.ok((await f.store.detail(advisor,c.id)).tasks[0].completedAt);assert.equal(JSON.stringify(inbox).includes('advisor-a-session'),false);
   const requestId=randomUUID();await f.store.saveQuickReply(admin,{title:'Saludo',text:'Hola',requestId});await f.store.saveQuickReply(admin,{title:'Saludo',text:'Hola',requestId});assert.equal((await f.list()).quickReplies.length,1);

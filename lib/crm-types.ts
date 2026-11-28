@@ -27,6 +27,7 @@ export type CrmQuickReply = { id: string; title: string; text: string; approvedB
 export type CrmAdvisor = {
   profileId: number; key: string; name: string; active: boolean; enabled: boolean; available: boolean; online: boolean;
   sedeIds: number[]; assigned: number; attended: number; sales: number; conversion: number; averageResponseSeconds: number | null;
+  assignmentWeight: number; conversionWindowDays: number; minimumConversionSample: number;
 };
 export type CrmFilters = { search: string; filter: "all" | "mine" | "pending" | "open" | "closed" | "unassigned" | "unanswered" | "attended";
   page: number; assigneeProfileId?: number; stage?: CrmStage; tag?: string };
@@ -39,7 +40,9 @@ export type CrmDetail = { conversation: CrmConversation; messages: CrmMessage[];
 export type CrmMutation = { action: "assign" | "status" | "stage" | "note" | "tags" | "task" | "complete_task";
   version: number; requestId: string; profileId?: number | null; status?: CrmStatus; stage?: CrmStage;
   text?: string; tags?: string[]; dueAt?: string | null; taskId?: string };
-export type CrmReplyAttachment = { kind: CrmMediaKind; mimeType: string; fileName: string | null; bytes: Uint8Array; sha256: string; size: number };
+export type CrmReplyAttachment = { kind: CrmMediaKind; mimeType: string; fileName: string | null; bytes: Uint8Array; sha256: string; size: number;
+  /** Server-only durable dependency for media types without a caption. Never accept from HTTP. */
+  signatureRequestId?: string };
 export type CrmReplyInput = { requestId: string; version: number; text: string; attachment?: CrmReplyAttachment; replyToMessageId?: string;
   template?: import("./crm-meta-templates").MetaTemplateSnapshot };
 /** Server-only durable send record. Never serialize its bytes or lease/session tokens to the UI. */

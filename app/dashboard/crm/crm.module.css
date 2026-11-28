@@ -88,6 +88,9 @@
 .message { align-self:flex-start; max-width:88%; padding:10px 12px 7px; border:1px solid #e2e8f0; border-radius:0 12px 12px; color:#11161d; background:#fff; box-shadow:0 1px 2px #0f172a08; overflow-wrap:anywhere; }
 .message.outbound { align-self:flex-end; border-color:#f5d3d6; border-radius:12px 0 12px 12px; background:#fef2f2; }
 .message > p { font-size:14px; line-height:1.6; white-space:pre-wrap; margin:0; }
+.messageAuthor { display:flex; flex-wrap:wrap; gap:4px 6px; align-items:baseline; padding:0 0 6px; margin-bottom:5px; border-bottom:1px solid #f5d3d6; font-size:12px; line-height:1.4; }
+.messageAuthor span { color:#64748b; }
+.messageAuthor strong { color:#9f1239; font-size:13px; font-weight:800; overflow-wrap:anywhere; }
 .message footer { display:flex; align-items:center; justify-content:flex-end; gap:6px; flex-wrap:wrap; margin-top:6px; color:#64748b; font-size:12px; }
 .message footer button { color:#b91c1c; min-height:44px; padding:4px; text-decoration:underline; text-underline-offset:3px; font-size:12px; cursor:pointer; }
 .day { align-self:center; color:#64748b; background:#fff; padding:5px 10px; border:1px solid #e2e8f0; border-radius:8px; font-size:12px; margin:4px 0; }
@@ -176,6 +179,10 @@
 .replyForm { display:grid; gap:12px; }
 .replyForm label { display:grid; gap:6px; font-size:13px; font-weight:700; }
 .replyForm input,.replyForm textarea { width:100%; min-width:0; min-height:44px; padding:10px 12px; border:1px solid #e2e8f0; border-radius:10px; background:white; font-size:14px; line-height:1.5; color:#11161d; }
+.assignmentHelp { margin-top:12px; max-width:1000px; }
+.assignmentHelp summary { width:fit-content; min-height:44px; padding:10px 0; color:#b91c1c; font-size:13px; font-weight:700; cursor:pointer; }
+.assignmentHelp summary:focus-visible { outline:3px solid #e30613; outline-offset:3px; border-radius:4px; }
+.assignmentHelp p + p { margin-top:8px; }
 .replyForm textarea { resize:vertical; }
 .templateDialog { width:min(700px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); margin:auto; padding:0; border:1px solid #e2e8f0; border-radius:16px; background:#fff; color:#0f172a; box-shadow:0 20px 80px #0f172a44; }
 .templateDialog::backdrop { background:#0f172a99; }

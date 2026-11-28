@@ -146,6 +146,34 @@ test("al confirmar la sesión renueva la actividad visible sin esperar un minuto
   p.assertReadOnly(); p.unmount();
 });
 
+test("los dos avisos públicos se leen sin consultar sesión, renovar actividad ni redirigir por 401", async () => {
+  for (const pathname of ["/privacidad", "/privacidad/", "/eliminacion-de-datos", "/eliminacion-de-datos/"]) {
+    const p = probe({ pathname, get: [() => Response.json({ error: "No autenticado" }, { status: 401 })] });
+    await flush(); await p.emit("click"); await p.advance(2 * HOUR);
+    assert.equal(p.calls.length, 0, pathname);
+    assert.deepEqual(p.redirects, [], pathname);
+    assert.equal(p.window.listenerCount(), 0);
+    p.unmount();
+  }
+  const protectedPage = probe({ pathname: "/privacidad/otra", get: [() => Response.json({ error: "No autenticado" }, { status: 401 })] });
+  await flush();
+  assert.deepEqual(protectedPage.redirects, ["/"]);
+  protectedPage.unmount();
+});
+
+test("navegar a un aviso público cancela la comprobación anterior e ignora un 401 tardío", async () => {
+  const pendingSession = deferred();
+  const p = probe({ get: [() => pendingSession.promise], ignoreAbort: true });
+  const request = p.sessionCalls()[0];
+  await p.navigate("/privacidad");
+  assert.equal(request.init.signal.aborted, true);
+  pendingSession.resolve(Response.json({ error: "No autenticado" }, { status: 401 }));
+  await flush(); await p.advance(2 * HOUR);
+  assert.deepEqual(p.redirects, []);
+  assert.equal(p.calls.length, 1);
+  p.unmount();
+});
+
 test("una pestaña antigua no cierra la sesión que el servidor mantiene activa en otra pestaña", async () => {
   const p = probe(); await flush();
   const initialHeartbeats = p.heartbeatCalls().length;

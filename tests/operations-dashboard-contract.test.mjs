@@ -141,6 +141,25 @@ function operationsNavigation(props) {
   return { sidebar: sidebar.items, quick: tools.quickActions, catalog: (tools.groups || tools.toolGroups).flatMap(group => group.links) };
 }
 
+test("CRM aparece para administración central y auditores sin herencia de otros perfiles", async () => {
+  for (const identity of [
+    { rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", allowed: true },
+    { rolNombre: "ADMIN", perfilTipo: null, allowed: true },
+    { rolNombre: "AUDITOR", perfilTipo: "AUDITOR", allowed: true },
+    { rolNombre: "AUDITOR", perfilTipo: null, allowed: true },
+    { rolNombre: "AUDITOR", perfilTipo: "SUPERVISOR_TIENDA", allowed: false },
+    { rolNombre: "ADMIN", perfilTipo: "SUPERVISOR_TIENDA", allowed: false },
+    { rolNombre: "CAJA", perfilTipo: "SUPERVISOR_TIENDA", allowed: false },
+  ]) {
+    const result = await runPage({ ...baseSession, ...identity });
+    assert.equal(result.props.canAccessCrm, identity.allowed);
+    const navigation = operationsNavigation(result.props);
+    for (const key of ["sidebar", "catalog"]) {
+      assert.equal(navigation[key].filter(item => item.href === "/dashboard/crm").length, identity.allowed ? 1 : 0);
+    }
+  }
+});
+
 test("CIERRE queda fuera del menú y del catálogo de supervisores, incluso con rol base ADMIN", async () => {
   for (const identity of [
     { rolNombre: "SUPERVISOR", perfilTipo: null },

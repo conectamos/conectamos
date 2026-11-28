@@ -67,7 +67,8 @@ test('signed inbound → persisted RR inbox → real text/document adapter sends
   const textInput={requestId:randomUUID(),version:conversation.version,text:'Hola, te ayudamos con tu solicitud.',replyToMessageId:initial.messages[0].id};
   const sent=await service.send(advisor,conversation.id,textInput);assert.equal(sent.message.deliveryStatus,'accepted');assert.equal(sent.uncertain,false);
   await service.send(advisor,conversation.id,textInput);assert.equal(provider.posts.length,1);
-  assert.equal(provider.posts[0].context.message_id,'wamid.integration_inbound_1');assert.equal(provider.posts[0].text.body,textInput.text);
+  assert.equal(provider.posts[0].context.message_id,'wamid.integration_inbound_1');assert.equal(provider.posts[0].text.body,`${advisor.name}:\n${textInput.text}`);
+  assert.equal(sent.message.author,advisor.name);
   f.advance(1000);await delivery(f,provider.adapter,{wamid:'wamid.integration_sent_1',contact:conversation.contactId,attemptId:provider.posts[0].biz_opaque_callback_data});
   const recovered=await service.reply(advisor,conversation.id,textInput.requestId);assert.equal(recovered.message.deliveryStatus,'read');assert.equal(recovered.message.id,sent.message.id);
   const encoded=JSON.stringify(recovered);for(const secret of ['sessionKey','leaseToken','fingerprint','actorKey','bytes','integration-fixture-private-token'])assert.equal(encoded.includes(secret),false);
@@ -75,6 +76,7 @@ test('signed inbound → persisted RR inbox → real text/document adapter sends
   const documentInput={requestId:randomUUID(),version,text:'Documento de información',attachment:{bytes:pdf,mimeType:'application/pdf',kind:'document',fileName:'informacion.pdf',size:pdf.length,sha256:createHash('sha256').update(pdf).digest('hex')}};
   const document=await service.send(advisor,conversation.id,documentInput);assert.equal(document.message.deliveryStatus,'accepted');assert.equal(provider.uploads.length,1);
   assert.equal(provider.posts.length,2);assert.equal(provider.posts[1].document.id,mediaId);assert.equal(provider.posts[1].document.filename,'informacion.pdf');
+  assert.equal(provider.posts[1].document.caption,`${advisor.name}:\n${documentInput.text}`);
   assert.equal(document.message.attachment.url,`/api/crm/${conversation.id}/messages/${document.message.id}/media`);
   const downloaded=await service.media(advisor,conversation.id,document.message.id);assert.deepEqual(Buffer.from(downloaded.bytes),pdf);assert.equal(downloaded.fileName,'informacion.pdf');
   assert.equal(provider.calls.filter(c=>c.method==='GET'&&c.url.pathname.endsWith(`/${mediaId}`)).length,0,'own durable bytes do not require provider download');
@@ -84,7 +86,7 @@ test('signed inbound → persisted RR inbox → real text/document adapter sends
   await f.act(admin,conversation.id,'assign',{profileId:11});
   await assert.rejects(service.media(advisor,conversation.id,document.message.id),{status:404});
   await assert.rejects(service.send(advisor,conversation.id,{requestId:randomUUID(),version:final.conversation.version,text:'Sin autorización'}),{status:404});
-  assert.equal((await service.reply(advisor,conversation.id,documentInput.requestId)).message,null);
+  await assert.rejects(service.reply(advisor,conversation.id,documentInput.requestId),{status:404});
   assert.deepEqual(Buffer.from((await service.media(other,conversation.id,document.message.id)).bytes),pdf);assert.equal(provider.posts.length,2);
 });
 

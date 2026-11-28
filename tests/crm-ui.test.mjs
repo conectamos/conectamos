@@ -20,6 +20,38 @@ test("administración ve bandejas de asesores, reasignación y resultados reales
   assert.match(chat,/Asesor asignado/);assert.match(chat,/Bandeja de asesor/);assert.match(chat,/Atendidas/);
   for(const label of ["Atendidos","Ventas","Conversión","Respuesta","Ver bandeja","Deshabilitar","Respuestas rápidas"])assert.ok(team.includes(label));
 });
+test("auditor accede a todas las bandejas y asignación sin controles exclusivos de administración",()=>{
+  const chat=renderWorkspace("auditor-chat"),team=renderWorkspace("auditor-team");
+  assert.match(chat,/>Auditor<\/span>/);assert.match(chat,/Asesor asignado/);assert.match(chat,/Bandeja de asesor/);
+  assert.match(chat,/<option value="unassigned">Sin asignar<\/option>/);
+  assert.match(team,/Ver bandeja/);assert.match(team,/Atendidos/);
+  assert.doesNotMatch(team,/>Deshabilitar<\/button>/);assert.doesNotMatch(team,/>Habilitar<\/button>/);
+  assert.doesNotMatch(team,/Crear respuesta|Guardar respuesta|Archivar<\/button>/);
+});
+
+test("gestores consultan el peso real del reparto y distinguen la cohorte de 30 días de la cartera actual",()=>{
+  for(const role of ["admin","auditor"]){
+    const html=renderWorkspace(`${role}-team`);
+    assert.match(html,/<th>Peso de reparto<\/th>/);assert.match(html,/<td>2 \/ 5<\/td>/);
+    assert.match(html,/Atendidos · 30 días/);assert.match(html,/Conversión · 30 días/);
+    assert.match(html,/clientes únicos con una respuesta confirmada del asesor/);
+    assert.match(html,/Sin muestra suficiente, el peso es 1/);
+    assert.match(html,/Asignados muestra los clientes actualmente asignados/);
+    assert.doesNotMatch(html,/Conversión = clientes actualmente/);
+  }
+});
+test("cada mensaje saliente conserva el autor registrado, incluso documentos y tras reasignación",()=>{
+  const html=renderWorkspace("advisor-authors");
+  assert.equal((html.match(/class="crm_messageAuthor"/g)||[]).length,3);
+  assert.match(html,/Enviado por<\/span><strong>Asesor anterior · prueba<\/strong>/);
+  assert.match(html,/Enviado por<\/span><strong>Asesora de documentos · prueba<\/strong>/);
+  assert.match(html,/Enviado por<\/span><strong>Asesor · prueba aislada<\/strong>/);
+});
+test("no inventa la identidad del remitente cuando el mensaje histórico no tiene autor",()=>{
+  const html=renderWorkspace("advisor-author-missing");
+  assert.match(html,/Enviado por<\/span><strong>Autor no disponible<\/strong>/);
+  assert.doesNotMatch(html,/Enviado por<\/span><strong>Asesor · prueba aislada<\/strong>/);
+});
 test("ventana vencida bloquea texto libre pero permite abrir plantilla aprobada",()=>{
   const html=renderWorkspace("advisor-expired");
   assert.match(html,/La ventana de respuesta terminó/);

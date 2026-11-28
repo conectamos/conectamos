@@ -7,6 +7,9 @@ import { puedeConsultarExtensionesPayJoy } from "@/lib/payjoy-extensions-access"
 import prisma from "@/lib/prisma";
 import {
   esAdministradorCentral,
+  esRolAuditor,
+  esPerfilAuditor,
+  normalizarPerfilTipo,
   puedeAccederCierre,
   esPerfilApoyoOperativo,
   esPerfilFacturador,
@@ -951,7 +954,10 @@ export default async function DashboardPage({
           esAdmin={esAdmin}
           canManageInvoices={esAdministradorCentral(session)}
           canAccessCierre={puedeAccederCierre(session)}
-          canAccessCrm={esAdministradorCentral(session)}
+          canAccessCrm={esAdministradorCentral(session) || (
+            esRolAuditor(session.rolNombre) &&
+            (!normalizarPerfilTipo(session.perfilTipo) || esPerfilAuditor(session.perfilTipo))
+          )}
           esStand={esStand}
           esStandSoloInventario={esStandSoloInventario}
           esSupervisor={esSupervisor}

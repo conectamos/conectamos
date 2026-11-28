@@ -1,6 +1,6 @@
 // Public template contracts adapted from the existing Atención CRM.
 /** Public template data: no Meta identifiers, credentials or media URLs. */
-export type CrmTemplateParameter = { key: string; label: string; maxLength: number };
+export type CrmTemplateParameter = { key: string; label: string; maxLength: number; autoFill?: "advisor"; value?: string };
 export type CrmTemplate = {
   key: string; name: string; language: string; category: string; revision: string;
   header: string | null; body: string; footer: string | null;

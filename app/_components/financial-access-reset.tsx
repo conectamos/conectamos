@@ -7,6 +7,8 @@ export default function FinancialAccessReset() {
   const pathname = usePathname();
 
   useEffect(() => {
+    // Reading a public CRM notice does not change financial session cookies.
+    if (["/privacidad", "/eliminacion-de-datos"].includes(pathname.replace(/\/+$/, ""))) return;
     if (
       pathname.startsWith("/dashboard/financiero") ||
       pathname.startsWith("/dashboard/analitico")
