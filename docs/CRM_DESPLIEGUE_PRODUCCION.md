@@ -9,15 +9,17 @@ El CRM de CONECTAMOS está publicado en producción y el canal propio de WhatsAp
 | Publicación | Evidencia |
 | --- | --- |
 | Repositorio | `conectamos/conectamos`, cuenta propietaria `conectamos` |
+| Asignación manual y Equipo seleccionado | [`1175b0e4eb9faab2b9267e1d342b5eb477497f5c`](https://github.com/conectamos/conectamos/commit/1175b0e4eb9faab2b9267e1d342b5eb477497f5c): 22 archivos modificados o añadidos |
+| Despliegue de la actualización manual | `58b5a9af-9136-4b32-bc3c-c412af70d811` — **SUCCESS**, commit `1175b0e4eb9faab2b9267e1d342b5eb477497f5c` |
 | Actualización de código | [`bafa6bd94d293935d668550dd6e83743885ef0f4`](https://github.com/conectamos/conectamos/commit/bafa6bd94d293935d668550dd6e83743885ef0f4): 45 archivos modificados o añadidos |
 | Actualización posterior de informes | [`c58e00466ea7e72fc884c56833b84b29352864a1`](https://github.com/conectamos/conectamos/commit/c58e00466ea7e72fc884c56833b84b29352864a1): sólo los dos informes de implementación y despliegue, sobre el código anterior |
-| Despliegue operativo comprobado | `55e0df63-a1fb-47cd-8e35-8f21d04b9644` — **SUCCESS**, commit `c58e00466ea7e72fc884c56833b84b29352864a1` |
+| Activación de WhatsApp comprobada anteriormente | `55e0df63-a1fb-47cd-8e35-8f21d04b9644` — **SUCCESS**, commit `c58e00466ea7e72fc884c56833b84b29352864a1` |
 | Entorno | Railway, proyecto `talented-harmony`, servicio `conectamos`, `production`, dominio `conectamos.app` |
 | Publicación inicial y migración | Commit `8157080dbbdec6f6cfe9bd99a2430415fada9ac3`; despliegue `f400b3b9-2c64-4973-8b6b-3e04cedac415` — **SUCCESS** |
 
 La base `1916d8eb9372d5bf030dc688fbe2af908f8c9717` y sus restricciones de CIERRE para vendedores y supervisores se conservaron. Se excluyeron el cambio previo de `tests/payjoy-dapta-ui.test.mjs` y los artefactos locales `output/` y `tmp/`. No se modificaron FINSERPAY ni el servicio de la tienda.
 
-La siguiente actualización incorpora la política de asignación manual y la selección del equipo solicitadas por el usuario. La validación y publicación de esa actualización están en curso; el despliegue operativo comprobado de la tabla anterior corresponde a la activación de WhatsApp.
+La asignación manual y la selección del equipo ya están publicadas y desplegadas. La compilación Linux con TypeScript y PDF de proveedores terminó correctamente; el predeploy volvió a verificar doce tablas y tres triggers y la aplicación inició correctamente.
 
 ## Base de datos
 
@@ -139,6 +141,8 @@ La nueva política conserva la mensajería y las firmas que ya funcionan:
 Las suites automatizadas usan fixtures y PGlite aislado; sus resultados no se presentan como una prueba real de reparto, adjuntos o plantillas. Los contadores de otras ejecuciones focales se solapan con las suites y no deben sumarse.
 
 Los avisos de privacidad y eliminación están publicados y registrados en Meta con el contacto aprobado `andres03bk@gmail.com`. Las APIs CRM sin sesión devuelven HTTP 401 y cabeceras `private, no-store`.
+
+Después del despliegue manual se abrió de nuevo el CRM con la sesión real de asesor y se comprobó la conexión de actualización en vivo. `GET /api/crm` confirmó la configuración completa y el envío habilitado; la respuesta incluyó el nuevo catálogo de candidatos vacío para el asesor, sin exponer la selección de personal reservada al administrador. La entrada original de prueba y su respuesta firmada con estado `read` se volvieron a comprobar en la base después del despliegue: autor y datos permanecieron conservados. No se alteraron integrantes reales para simular una prueba de alta o retiro.
 
 ## Operación y comprobaciones pendientes
 

@@ -2,7 +2,7 @@
 
 28 de noviembre de 2026. El CRM está operativo en producción con la aplicación Meta propia publicada, configuración completa y envío habilitado. Se verificó un intercambio real autorizado: entrada persistida, respuesta firmada enviada por el usuario desde una sesión administrativa y confirmación de lectura. La versión operativa de permisos de auditores, identificación de mensajes y avisos públicos corresponde al código `bafa6bd94d293935d668550dd6e83743885ef0f4` (45 archivos), con informes posteriores en `c58e00466ea7e72fc884c56833b84b29352864a1`. El despliegue operativo `55e0df63-a1fb-47cd-8e35-8f21d04b9644`, basado en ese último commit, terminó en SUCCESS.
 
-La nueva actualización solicitada establece **asignación exclusivamente manual y equipo seleccionado del CRM**. Está implementada localmente y en validación; su publicación y nuevo hash/deployment siguen pendientes de registro. La evidencia operativa anterior se conserva y no se presenta como validación de este nuevo flujo. La migración inicial ya se ejecutó; la actualización manual reutiliza el esquema existente y no requiere DDL adicional.
+La actualización de **asignación exclusivamente manual y equipo seleccionado del CRM** está publicada en `1175b0e4eb9faab2b9267e1d342b5eb477497f5c` (22 archivos) y desplegada con éxito en Railway (`58b5a9af-9136-4b32-bc3c-c412af70d811`). La configuración de WhatsApp y la conservación de la entrada y respuesta reales se volvieron a comprobar después del despliegue. La migración inicial ya se ejecutó; esta actualización reutiliza el esquema y no requiere DDL adicional.
 
 ## Revisión y reutilización
 
@@ -53,7 +53,7 @@ Las tablas y conexión son propias de CONECTAMOS. No se copiaron conversaciones,
 
 ## Migración ya ejecutada y actualización
 
-La publicación inicial corresponde al commit `8157080dbbdec6f6cfe9bd99a2430415fada9ac3` y deployment Railway `f400b3b9-2c64-4973-8b6b-3e04cedac415`, confirmado SUCCESS. En ese predeploy se ejecutó la migración aditiva: el log confirmó doce tablas y tres triggers verificados. La versión operativa de firmas y la configuración del canal están desplegadas; su evidencia se detalla en [CRM_DESPLIEGUE_PRODUCCION.md](CRM_DESPLIEGUE_PRODUCCION.md). La actualización posterior de asignación manual/equipo seleccionado sigue pendiente de publicación.
+La publicación inicial corresponde al commit `8157080dbbdec6f6cfe9bd99a2430415fada9ac3` y deployment Railway `f400b3b9-2c64-4973-8b6b-3e04cedac415`, confirmado SUCCESS. En ese predeploy se ejecutó la migración aditiva: el log confirmó doce tablas y tres triggers verificados. La asignación manual y Equipo seleccionado ya están desplegados y volvieron a superar esa verificación; su evidencia se detalla en [CRM_DESPLIEGUE_PRODUCCION.md](CRM_DESPLIEGUE_PRODUCCION.md).
 
 Para una instalación nueva o la verificación repetible del esquema, con la `DATABASE_URL` propia de CONECTAMOS:
 
@@ -146,7 +146,7 @@ Las suites de las versiones publicadas anteriores están aprobadas y se verific�
 | Regresión ampliada de la actualización manual | 163/163 aprobadas, 0 fallos y 0 omitidas |
 | TypeScript independiente y ESLint de la actualización manual | Aprobados; ESLint sin errores ni advertencias |
 | Build local de la actualización manual | Webpack completo aprobado: compilación, TypeScript, 155 páginas, rutas y trazas; PDF de proveedores compilado aprobado |
-| Publicación de la actualización manual | En curso; pendiente registrar nuevo hash/deployment |
+| Publicación de la actualización manual | Commit `1175b0e4eb9faab2b9267e1d342b5eb477497f5c`; deployment `58b5a9af-9136-4b32-bc3c-c412af70d811` SUCCESS; Linux Turbopack, TypeScript, PDF y predeploy aprobados |
 | QA visual de Equipo y modal de retiro | Pendiente de revisión CUA; artefactos HTML SSR disponibles. No se declara verificación visual del flujo nuevo |
 | Publicación inicial en Railway | Build Turbopack/TypeScript y prueba PDF aprobados; deployment `f400b3b9-2c64-4973-8b6b-3e04cedac415` SUCCESS |
 | Instalador y verificador SQL | Aplicación repetida y estructura verificadas en pruebas; migración inicial y verificador completados también en producción |
@@ -165,7 +165,7 @@ Las pruebas SQL usan PostgreSQL embebido PGlite aislado. Las pruebas de proveedo
 
 ## Pendientes y límites
 
-1. Terminar la validación global y publicar la actualización manual/equipo seleccionado, registrando su hash y deployment. Incorporar los asesores elegidos y comprobar con administrador/auditor la asignación/reasignación manual, retorno de clientes y retiro con chats abiertos pendientes e historial cerrado conservado. La conexión WhatsApp y el intercambio real de texto ya están acreditados; el flujo nuevo aún no. No queda una migración adicional pendiente.
+1. Incorporar los asesores elegidos y completar la comprobación operativa con administrador/auditor de asignación/reasignación manual, retorno de clientes y retiro con chats abiertos pendientes e historial cerrado conservado. La actualización está validada y desplegada; sus acciones de personal se comprobaron con pruebas aisladas, sin cambiar integrantes reales para presentar esa cobertura como una prueba de producción. WhatsApp y la conservación del intercambio de texto real quedaron comprobados tras el despliegue. No queda una migración adicional pendiente.
 2. Probar adjuntos, audio/sticker con encabezado durable, recuperación y plantillas en el canal real; la prueba real completada fue de texto. Instalar FFmpeg sólo si se necesita grabación desde navegador. Adjuntar audio compatible no necesita conversor y `canAudio=false` refleja la grabación/conversión deshabilitada.
 3. Crear/aprobar plantillas propias con la variable de identificación del asesor y probarlas en producción. `canTemplates=true` indica capacidad habilitada, no acredita un catálogo propio aprobado y compatible. Autenticación, parámetros nombrados y cabeceras multimedia siguen fuera del catálogo compatible de este alcance.
 4. Funciones auxiliares de la fuente aún no portadas: reenvío entre chats, biblioteca/favoritos de stickers, marcas de no leído/lectura compartida, tablero con secciones, cierre masivo y Push. Envío/recepción de WEBP, citas y etapas sí están implementados. Son límites funcionales; no quedan credenciales del canal pendientes.
