@@ -1,5 +1,7 @@
 "use client";
 
+import { puedeAccederCierre } from "@/lib/access-control";
+
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DashboardIcon, {
@@ -135,6 +137,7 @@ type SessionUser = {
   sedeNombre: string;
   rolId: number;
   rolNombre: string;
+  perfilTipo?: string | null;
 };
 
 type CarteraImportSummary = {
@@ -728,7 +731,7 @@ export function NuovoPayWorkspace({
       }
     >
       {panel === "cartera" && (
-        <DashboardSidebar
+        <DashboardSidebar includeCierre={puedeAccederCierre(sessionUser)}
           activeHref="/dashboard/nuovopay/cartera"
           coverageLabel="Administración"
           items={carteraNavigationItems}

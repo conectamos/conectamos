@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { puedeAccederCierre } from "@/lib/access-control";
 import { CierreInputError } from "@/lib/cierre-domain";
 import { cierreFilters, CierreRequestError } from "@/lib/cierre-report";
 import { canManageCierreAccounting, CierreAccountingError, cierreAccountingTrustedOrigin,
@@ -13,6 +14,7 @@ export async function POST(request: Request) {
   try {
     const session = await getSessionUser();
     if (!session) return NextResponse.json({ error: "No autenticado" }, { status: 401 });
+    if (!puedeAccederCierre(session)) return NextResponse.json({ error: "No tienes acceso al CIERRE financiero." }, { status: 403 });
     if (!canManageCierreAccounting(session)) return NextResponse.json({ error: "Solo un administrador puede ajustar el cierre." }, { status: 403 });
     if (!cierreAccountingTrustedOrigin(request)) return NextResponse.json({ error: "Origen de la solicitud no permitido." }, { status: 403 });
     if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {

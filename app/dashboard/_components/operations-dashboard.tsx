@@ -58,7 +58,7 @@ function SidebarContent({
   panelLabel: string;
 }) {
   const financial = appearance === "financial";
-  const navigationItems = includeCierre ? withCierreNavigation(items) : items;
+  const navigationItems = includeCierre ? withCierreNavigation(items) : items.filter((item) => item.href !== "/cierre");
 
   if (appearance === "white") {
     return (
@@ -210,7 +210,7 @@ export function DashboardSidebar({
   appearance = "default",
   coverageLabel,
   footerMode = "coverage",
-  includeCierre = true,
+  includeCierre = false,
   items,
   panelLabel = "Panel operativo",
 }: {
@@ -840,6 +840,7 @@ export default function OperationsDashboard({
   puedeVerReporteSiigo,
   puedeVerExtensionesPayJoy = false,
   canManageInvoices = false,
+  canAccessCierre = false,
   rolUsuario,
   sedeId,
   sedes,
@@ -867,6 +868,7 @@ export default function OperationsDashboard({
   puedeVerReporteSiigo: boolean;
   puedeVerExtensionesPayJoy?: boolean;
   canManageInvoices?: boolean;
+  canAccessCierre?: boolean;
   rolUsuario: string;
   sedeId: number | null;
   sedes: SedeOption[];
@@ -1100,9 +1102,12 @@ export default function OperationsDashboard({
     : esStand
       ? standToolGroups
       : defaultToolGroups;
-  const toolGroups: OperationsToolGroup[] = (esStand || esStandSoloInventario) && payJoyExtensionLinks.length
+  const unfilteredToolGroups: OperationsToolGroup[] = (esStand || esStandSoloInventario) && payJoyExtensionLinks.length
     ? [...roleToolGroups, { title: "PayJoy", description: "Consulta opciones y gestiona extensiones de dispositivos.", icon: "clock", links: payJoyExtensionLinks }]
     : roleToolGroups;
+  const toolGroups = unfilteredToolGroups.map((group) => ({
+    ...group, links: group.links.filter((link) => canAccessCierre || link.href !== "/cierre"),
+  }));
   const roleQuickActions: NavigationItem[] = esStandSoloInventario
     ? [
         { href: "/inventario", icon: "inventory", label: "Ver inventario" },
@@ -1128,12 +1133,12 @@ export default function OperationsDashboard({
         },
       ];
   const quickActions = [...roleQuickActions, ...payJoyExtensionLinks];
-  const visibleNavigation = [...navigationItems, ...[...payJoyExtensionLinks, ...invoicePaymentLinks].filter(link => !navigationItems.some(item => item.href === link.href))];
+  const visibleNavigation = [...navigationItems, ...[...payJoyExtensionLinks, ...invoicePaymentLinks].filter(link => !navigationItems.some(item => item.href === link.href))].filter((item) => canAccessCierre || item.href !== "/cierre");
 
   const context = `${periodLabel} · ${coverageLabel}`;
   const unavailable = <p className={styles.empty}>Datos comerciales no disponibles. Reintenta la actualización.</p>;
   return <div className={styles.shell}>
-    <DashboardSidebar coverageLabel={coverageLabel} items={visibleNavigation} panelLabel={esStand ? "Panel del stand" : "Panel operativo"} />
+    <DashboardSidebar includeCierre={canAccessCierre} coverageLabel={coverageLabel} items={visibleNavigation} panelLabel={esStand ? "Panel del stand" : "Panel operativo"} />
     <div className={styles.workspace}><main className={styles.main}>
       <header className={styles.header}><h1>Inicio</h1><div className={styles.headerControls}>
         {esStandSoloInventario ? <span>{coverageLabel}</span> : <div className={styles.filters}><DashboardFilters key={`${period}:${sedeId ?? "TODAS"}`} esAdmin={esAdmin} period={period} sedeId={sedeId} sedeLabel={coverageLabel} sedes={sedes} /></div>}

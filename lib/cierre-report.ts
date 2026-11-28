@@ -1,4 +1,5 @@
 import prisma from "@/lib/prisma";
+import { puedeAccederCierre } from "@/lib/access-control";
 import { canonicalFinancialName, resolveCierrePeriod, resolveCierreSede, canViewGlobalCierre, CierreInputError } from "@/lib/cierre-domain";
 import { readCierreLocalCoverage } from "@/lib/cierre-coverage";
 import { aggregateCierreProviderSync, CIERRE_API_READERS, CIERRE_SOURCE_LIMITATIONS, readCierreProviderProgress } from "@/lib/cierre-progress";
@@ -16,12 +17,18 @@ type Session = { rolNombre: string; perfilTipo: string | null; sedeId: number; s
 const PROVIDERS = ["SUMASPAY", "PAYJOY", "ADDI", "SISTECREDITO", "ALO CREDIT", "FINSERPAY"];
 const API_READERS = new Set<string>(CIERRE_API_READERS);
 
-export function cierreScope(session: Session, requested: string | null) {
+export function assertCierreAccess(session: Session | null | undefined): asserts session is Session {
+  if (!session) throw new CierreRequestError("No autenticado", 401);
+  if (!puedeAccederCierre(session)) throw new CierreRequestError("No tienes acceso al CIERRE financiero.", 403);
+}
+
+export function cierreScope(session: Session | null | undefined, requested: string | null) {
   try { return resolveCierreSede(session, requested === "TODAS" ? null : requested); }
   catch (error) { throw new CierreRequestError(error instanceof Error ? error.message : "Sede inválida", error instanceof CierreInputError ? error.status : 400); }
 }
 
-export function cierreFilters(params: URLSearchParams, session: Session) {
+export function cierreFilters(params: URLSearchParams, session: Session | null | undefined) {
+  assertCierreAccess(session);
   const modes = { day: "dia", week: "semana", month: "mes", range: "rango" } as const;
   const mode = params.get("mode") || "day";
   if (!(mode in modes)) throw new CierreRequestError("Periodo inválido");
@@ -33,7 +40,8 @@ export function cierreFilters(params: URLSearchParams, session: Session) {
   return { period, sedeId: cierreScope(session, params.get("sedeId")) };
 }
 
-export async function readCierreReport(params: URLSearchParams, session: Session, detail = false, exporting = false) {
+export async function readCierreReport(params: URLSearchParams, session: Session | null | undefined, detail = false, exporting = false) {
+  assertCierreAccess(session);
   let filters: ReturnType<typeof cierreFilters>;
   try { filters = cierreFilters(params, session); }
   catch (error) { if (error instanceof CierreRequestError) throw error; throw new CierreRequestError(error instanceof Error ? error.message : "Periodo inválido"); }

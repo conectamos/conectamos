@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { esRolAdministrativo } from "@/lib/access-control";
+import { puedeAccederCierre, esRolAdministrativo } from "@/lib/access-control";
 import { requireSessionPage } from "@/lib/page-access";
 import { AuditoriaWorkspace } from "./_components/auditoria-workspace";
 
@@ -11,7 +11,7 @@ export default async function AuditoriaPage() {
   }
 
   return (
-    <AuditoriaWorkspace
+    <AuditoriaWorkspace includeCierre={puedeAccederCierre(session)}
       user={{
         nombre: session.nombre,
         usuario: session.usuario,

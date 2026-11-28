@@ -6,6 +6,7 @@ const root = new URL("../", import.meta.url);
 const nativeRequire = createRequire(import.meta.url);
 const admin = { rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", sedeId: 1, sedeNombre: "Centro" };
 const supervisor = { rolNombre: "SUPERVISOR", perfilTipo: "SUPERVISOR_TIENDA", sedeId: 1, sedeNombre: "Centro" };
+const branchReader = { rolNombre: "AUDITOR", perfilTipo: "AUDITOR", sedeId: 1, sedeNombre: "Centro" };
 
 // Execute the production TypeScript, replacing only external infrastructure.
 function modules(prisma, options = {}) {
@@ -13,7 +14,7 @@ function modules(prisma, options = {}) {
   const imports = [];
   const mocks = {
     "@/lib/prisma": prisma,
-    "@/lib/auth": { getSessionUser: async () => options.session === undefined ? supervisor : options.session },
+    "@/lib/auth": { getSessionUser: async () => options.session === undefined ? branchReader : options.session },
     "next/server": { NextResponse: { json: (body, init = {}) => Response.json(body, init) } },
     "@/lib/cierre-providers": {
       consultarLoteProveedorCierre: options.provider || (() => { throw new Error("Provider I/O forbidden"); }),
@@ -163,4 +164,4 @@ function sale(id, changes = {}) {
 const params = (extra = "") => new URLSearchParams(`mode=month&month=2026-10${extra}`);
 
 
-export { modules, database, credit, sale, admin, supervisor, params };
+export { modules, database, credit, sale, admin, supervisor, branchReader, params };

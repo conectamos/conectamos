@@ -7,6 +7,7 @@ import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_componen
 import type { NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import { useLiveRefresh } from "@/lib/use-live-refresh";
+import { puedeAccederCierre } from "@/lib/access-control";
 import styles from "./debt-payments.module.css";
 
 type DeudaItem = {
@@ -14,7 +15,7 @@ type DeudaItem = {
   sedeOrigenId: number; sedeOrigenNombre: string; sedeDestinoId: number; sedeDestinoNombre: string;
   fechaSolicitudPago: string; estado: string; puedeAprobar: boolean;
 };
-type SessionUser = { id: number; nombre: string; usuario: string; sedeId: number; sedeNombre: string; rolId: number; rolNombre: string };
+type SessionUser = { id: number; nombre: string; usuario: string; sedeId: number; sedeNombre: string; rolId: number; rolNombre: string; perfilTipo?: string | null };
 type Sede = { id: number; nombre: string };
 type PagoPendienteLote = { key: string; origen: string; destino: string; fecha: string; total: number; items: DeudaItem[]; ultimoTiempo: number | null };
 const PAGE_SIZE = 10;
@@ -254,7 +255,7 @@ export default function DeudaSedesPage() {
     { href: "/dashboard", icon: "home", label: "Inicio" }, { href: "/ventas", icon: "sales", label: "Ventas" },
     { href: "/inventario", icon: "inventory", label: "Inventario" }, { href: "/prestamos", icon: "loans", label: "Préstamos" },
     { href: "/dashboard/deuda-sedes", icon: "transfer", label: "Deuda entre sedes" }, { href: "/caja", icon: "cash", label: "Caja" },
-    { href: "/cierre", icon: "reports", label: "CIERRE" }, { href: "/dashboard/aprobaciones", icon: "approvals", label: "Aprobaciones" },
+    ...(puedeAccederCierre(user) ? [{ href: "/cierre", icon: "reports" as const, label: "CIERRE" }] : []), { href: "/dashboard/aprobaciones", icon: "approvals", label: "Aprobaciones" },
     { href: "/dashboard/reportes", icon: "reports", label: "Reportes" },
   ];
   const secundarios = navigationItems.filter(item => ["/cierre", "/dashboard/aprobaciones", "/dashboard/reportes"].includes(item.href));

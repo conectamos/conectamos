@@ -275,7 +275,7 @@ function CheckCard({ check }: { check: AuditCheck }) {
   );
 }
 
-export function AuditoriaWorkspace({ user }: { user: SessionSummary }) {
+export function AuditoriaWorkspace({ user, includeCierre = false }: { user: SessionSummary; includeCierre?: boolean }) {
   const [data, setData] = useState<AuditResponse | null>(null);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState<AuditFilter>("hallazgos");
@@ -322,7 +322,7 @@ export function AuditoriaWorkspace({ user }: { user: SessionSummary }) {
 
   return (
     <div className="min-h-screen bg-[#f5f6f8] font-[Arial,Helvetica,sans-serif] text-slate-950 [&_button]:uppercase">
-      <DashboardSidebar
+      <DashboardSidebar includeCierre={includeCierre}
         activeHref="/dashboard/auditoria"
         coverageLabel={user.sedeNombre || "Todas las sedes"}
         items={navigationItems}

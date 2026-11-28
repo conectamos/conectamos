@@ -5,9 +5,10 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_components/dashboard-icon";
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
+import { puedeAccederCierre } from "@/lib/access-control";
 import styles from "./equipo-comercial.module.css";
 
-type SessionUser = { id: number; nombre: string; usuario: string; sedeId: number; sedeNombre: string; rolId: number; rolNombre: string };
+type SessionUser = { id: number; nombre: string; usuario: string; sedeId: number; sedeNombre: string; rolId: number; rolNombre: string; perfilTipo?: string | null };
 type OpcionCatalogo = { id: number; nombre: string; aplicaIntermediacion?: boolean; porcentajeIntermediacion?: number };
 type CatalogoResponse = { jaladores: OpcionCatalogo[]; cerradores: OpcionCatalogo[]; financieras: OpcionCatalogo[] };
 type TipoCatalogo = "JALADOR" | "CERRADOR" | "FINANCIERA";
@@ -151,7 +152,7 @@ export default function EquipoComercialPage() {
 
   return <div className={styles.page}>
     <header className={styles.topbar}><Link href="/dashboard" className={styles.brand} aria-label="CONECTAMOS, Inicio"><Image src="/branding/conectamos-logo.png" width={42} height={42} alt="" priority /><strong>CONECTAMOS</strong></Link>
-      {esAdmin && <nav className={styles.navigation} aria-label="Navegación principal">{navigationItems.map(item => <Link key={item.href} href={item.href} className={item.href === "/ventas" ? styles.activeNav : ""} aria-current={item.href === "/ventas" ? "page" : undefined}><DashboardIcon name={item.icon} /><span>{item.label}</span></Link>)}<Link href="/cierre"><DashboardIcon name="document" /><span>Cierre</span></Link></nav>}
+      {esAdmin && <nav className={styles.navigation} aria-label="Navegación principal">{navigationItems.map(item => <Link key={item.href} href={item.href} className={item.href === "/ventas" ? styles.activeNav : ""} aria-current={item.href === "/ventas" ? "page" : undefined}><DashboardIcon name={item.icon} /><span>{item.label}</span></Link>)}{puedeAccederCierre(user) && <Link href="/cierre"><DashboardIcon name="document" /><span>Cierre</span></Link>}</nav>}
       {user && <div className={styles.profileSlot}><SalesProfile name={user.nombre || user.usuario} role={user.rolNombre} /></div>}
     </header>
     <main className={styles.main}><div className={styles.breadcrumb}><Link href="/ventas">Ventas</Link><DashboardIcon name="chevron" /><span>Equipo comercial</span></div>

@@ -1,5 +1,7 @@
 "use client";
 
+import { puedeAccederCierre } from "@/lib/access-control";
+
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { esDeudaEntreSedes } from "@/lib/prestamos";
@@ -64,6 +66,7 @@ type SessionUser = {
   rolId: number;
   rolNombre: string;
   puedeIngresarInventario: boolean;
+  perfilTipo?: string | null;
 };
 
 type Sede = {
@@ -1651,7 +1654,7 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
 
   return (
     <div className={styles.shell}>
-      <DashboardSidebar appearance="white" activeHref="/inventario" coverageLabel={coberturaActual} items={navigationItems} />
+      <DashboardSidebar includeCierre={puedeAccederCierre(user)} appearance="white" activeHref="/inventario" coverageLabel={coberturaActual} items={navigationItems} />
       <div className={styles.workspace}>
         <main className={styles.main}>
           <header className={styles.header}>

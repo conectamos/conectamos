@@ -1,5 +1,7 @@
 "use client";
 
+import { puedeAccederCierre } from "@/lib/access-control";
+
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
@@ -25,6 +27,7 @@ type SessionUser = {
   sedeNombre: string;
   rolId: number;
   rolNombre: string;
+  perfilTipo?: string | null;
 };
 
 type Sede = {
@@ -374,7 +377,7 @@ export default function CajaArqueoPage() {
 
   return (
     <div className="min-h-screen bg-[#f5f6f8] font-[Arial,Helvetica,sans-serif] text-slate-950 [&_button]:uppercase">
-      <DashboardSidebar
+      <DashboardSidebar includeCierre={puedeAccederCierre(user)}
         activeHref="/caja/arqueo"
         coverageLabel={sedeActualNombre}
         items={navigationItems}

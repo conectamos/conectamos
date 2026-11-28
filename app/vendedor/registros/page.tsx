@@ -1,3 +1,5 @@
+
+import { puedeAccederCierre } from "@/lib/access-control";
 import { requireVendorPage } from "@/lib/page-access";
 import VendedorRegistroWorkspace from "./workspace";
 
@@ -5,7 +7,7 @@ export default async function VendedorRegistrosPage() {
   const session = await requireVendorPage();
 
   return (
-    <VendedorRegistroWorkspace
+    <VendedorRegistroWorkspace includeCierre={puedeAccederCierre(session)}
       session={{
         nombre: session.nombre,
         sedeNombre: session.sedeNombre ?? "Tu sede",

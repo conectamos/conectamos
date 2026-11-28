@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { modules, database, credit, admin, supervisor } from "./cierre-test-helpers.mjs";
+import { modules, database, credit, admin, branchReader } from "./cierre-test-helpers.mjs";
 
 const effectiveAt = new Date("2026-09-15T18:00:00Z");
 const reviewedAt = new Date("2026-10-01T08:00:00Z");
@@ -88,14 +88,14 @@ test("sede sólo ve API vinculada autorizada; global incluye órdenes sin sede",
   const global = await read(db, params(), admin, false, true);
   assert.equal(global.financiers.find((row) => row.name === "PAYJOY").units, 4);
   assert.equal(global.items.filter((item) => item.sedeName === "Sede sin vincular").length, 1);
-  const branch = await read(db, params("&financier=PAYJOY"), supervisor, true);
+  const branch = await read(db, params("&financier=PAYJOY"), branchReader, true);
   assert.equal(branch.total, 1);
   assert.equal(branch.items[0].id, "1");
   assert.deepEqual(branch.financiers[0].reconciliation.unlinkedApi, { units: 0, amount: 0 });
-  const exported = await read(db, params(), supervisor, false, true);
+  const exported = await read(db, params(), branchReader, false, true);
   assert.equal(exported.items.length, 1);
   assert.deepEqual(exported.unmatchedLocalItems, []);
-  await assert.rejects(read(db, params("&sedeId=2"), supervisor, false, true), (error) => error.status === 403);
+  await assert.rejects(read(db, params("&sedeId=2"), branchReader, false, true), (error) => error.status === 403);
 });
 
 test("API usa capital y fecha de evidencia, sin depender de importe o fecha legacy", async () => {

@@ -189,9 +189,11 @@ function NumericColumnFields({ column, value, onChange }: { column: NumericColum
 
 export default function PayJoyFortySixtyWorkspace({
   puedeEliminar,
+  puedeVerCierre,
   user,
 }: {
   puedeEliminar: boolean;
+  puedeVerCierre: boolean;
   user: {
     id: number;
     perfilId: number | null;
@@ -274,7 +276,7 @@ export default function PayJoyFortySixtyWorkspace({
     { href: "/inventario", icon: "inventory", label: "Inventario" },
     { href: "/prestamos", icon: "loans", label: "Préstamos" },
     { href: "/caja", icon: "cash", label: "Caja" },
-    { href: "/cierre", icon: "reports", label: "CIERRE" },
+    ...(puedeVerCierre ? [{ href: "/cierre", icon: "reports" as const, label: "CIERRE" }] : []),
     {
       href: "/dashboard/aprobaciones",
       icon: "approvals",

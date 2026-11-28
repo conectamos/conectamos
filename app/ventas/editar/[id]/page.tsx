@@ -1,5 +1,7 @@
 "use client";
 
+import { puedeAccederCierre } from "@/lib/access-control";
+
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
@@ -34,6 +36,7 @@ type SessionResponse = {
   rolNombre?: string | null;
   perfilNombre?: string | null;
   perfilTipoLabel?: string | null;
+  perfilTipo?: string | null;
 };
 
 type VentaDetalle = {
@@ -488,7 +491,7 @@ export default function EditarVentaPage() {
   if (cargando) {
     return (
       <div className="min-h-screen bg-[#f5f6f8] font-[Arial,Helvetica,sans-serif] text-slate-950">
-        <DashboardSidebar
+        <DashboardSidebar includeCierre={puedeAccederCierre(sessionActual)}
           activeHref="/ventas"
           coverageLabel="Todas las sedes"
           items={navigationItems}
@@ -513,7 +516,7 @@ export default function EditarVentaPage() {
   if (!puedeEditar) {
     return (
       <div className="min-h-screen bg-[#f5f6f8] font-[Arial,Helvetica,sans-serif] text-slate-950">
-        <DashboardSidebar
+        <DashboardSidebar includeCierre={puedeAccederCierre(sessionActual)}
           activeHref="/ventas"
           coverageLabel={coberturaActual}
           items={navigationItems}
@@ -543,7 +546,7 @@ export default function EditarVentaPage() {
 
   return (
     <div className="min-h-screen bg-[#f5f6f8] font-[Arial,Helvetica,sans-serif] text-slate-950">
-      <DashboardSidebar
+      <DashboardSidebar includeCierre={puedeAccederCierre(sessionActual)}
         activeHref="/ventas"
         coverageLabel="Todas las sedes"
         items={navigationItems}

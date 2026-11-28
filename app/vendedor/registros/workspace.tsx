@@ -1099,8 +1099,10 @@ function SignaturePad({
 
 export default function VendedorRegistroWorkspace({
   session,
+  includeCierre = false,
 }: {
   session: SessionProps;
+  includeCierre?: boolean;
 }) {
   const puedeBuscarRegistros =
     !["VENDEDOR", "APOYO_OPERATIVO"].includes(
@@ -3660,7 +3662,7 @@ export default function VendedorRegistroWorkspace({
 
   return (
     <div className="min-h-screen bg-[#f4f5f7] text-slate-950">
-      <DashboardSidebar
+      <DashboardSidebar includeCierre={includeCierre}
         activeHref="/vendedor/registros"
         coverageLabel={session.sedeNombre}
         footerMode="logout"

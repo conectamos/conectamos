@@ -18,7 +18,6 @@ const STATUS_LABELS: Record<string, string> = {
 };
 const NAVIGATION: NavigationItem[] = [
   { href: "/dashboard", icon: "home", label: "Inicio" },
-  { href: "/cierre", icon: "reports", label: "CIERRE" },
   { href: "/vendedor/registros", icon: "sales", label: "Registrar venta" },
   { href: "/vendedor/payjoy/extensiones", icon: "clock", label: "Extensiones PayJoy" },
 ];
@@ -65,10 +64,11 @@ async function post<T>(body: Record<string, unknown>): Promise<T> {
   return data as T;
 }
 
-export default function PayJoyExtensionsWorkspace({ canManage, session, navigation = NAVIGATION, initialDeviceTag = "" }: {
+export default function PayJoyExtensionsWorkspace({ canManage, session, navigation = NAVIGATION, includeCierre = false, initialDeviceTag = "" }: {
   canManage: boolean;
   session: { nombre: string; sedeNombre: string; roleLabel?: string };
   navigation?: NavigationItem[];
+  includeCierre?: boolean;
   initialDeviceTag?: string;
 }) {
   const [cedula, setCedula] = useState("");
@@ -141,8 +141,9 @@ export default function PayJoyExtensionsWorkspace({ canManage, session, navigati
   const historyPages = Math.max(1, Math.ceil(filteredHistory.length / 10));
   const currentHistoryPage = Math.min(historyPage, historyPages);
   const visibleHistory = filteredHistory.slice((currentHistoryPage - 1) * 10, currentHistoryPage * 10);
-  const otherNavigation = navigation.filter(item => item.href !== "/vendedor/payjoy/extensiones");
-  const mainNavigation = [...otherNavigation.slice(0, 5), navigation.find(item => item.href === "/vendedor/payjoy/extensiones") || NAVIGATION[NAVIGATION.length - 1]];
+  const visibleNavigation = navigation.filter(item => includeCierre || item.href !== "/cierre");
+  const otherNavigation = visibleNavigation.filter(item => item.href !== "/vendedor/payjoy/extensiones");
+  const mainNavigation = [...otherNavigation.slice(0, 5), visibleNavigation.find(item => item.href === "/vendedor/payjoy/extensiones") || NAVIGATION[NAVIGATION.length - 1]];
   const moreNavigation = otherNavigation.slice(5);
 
   function showOperation(item: Operation) {

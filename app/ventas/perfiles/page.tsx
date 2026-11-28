@@ -10,7 +10,7 @@ import {
 } from "@/app/dashboard/_components/operations-dashboard";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import LogoutButton from "@/app/dashboard/_components/logout-button";
-import { esRolAdmin, esSedeBodegaPrincipal } from "@/lib/access-control";
+import { puedeAccederCierre, esRolAdmin, esSedeBodegaPrincipal } from "@/lib/access-control";
 import {
   type AvatarPerfilKey,
   obtenerAvatarDefaultPorTipo,
@@ -646,7 +646,7 @@ export default function PerfilesVendedorPage() {
 
   return (
     <div className="min-h-screen bg-[#f5f6f8] font-[Arial,Helvetica,sans-serif] text-slate-950">
-      <DashboardSidebar
+      <DashboardSidebar includeCierre={puedeAccederCierre(user)}
         activeHref="/ventas"
         coverageLabel="Todas las sedes"
         items={navigationItems}

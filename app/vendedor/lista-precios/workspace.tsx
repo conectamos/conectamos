@@ -50,8 +50,10 @@ function formatoFecha(value: string | undefined) {
 
 export default function ListaPreciosVendedorWorkspace({
   session,
+  includeCierre = false,
 }: {
   session: SessionProps;
+  includeCierre?: boolean;
 }) {
   const [items, setItems] = useState<PriceListItem[]>([]);
   const [busqueda, setBusqueda] = useState("");
@@ -135,7 +137,7 @@ export default function ListaPreciosVendedorWorkspace({
 
   return (
     <div className="min-h-screen bg-[#f5f6f8] font-[Arial,Helvetica,sans-serif] text-slate-950 [&_button]:uppercase">
-      <DashboardSidebar
+      <DashboardSidebar includeCierre={includeCierre}
         activeHref="/vendedor/lista-precios"
         coverageLabel={session.sedeNombre}
         items={navigationItems}

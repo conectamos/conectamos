@@ -1,5 +1,7 @@
 "use client";
 
+import { puedeAccederCierre } from "@/lib/access-control";
+
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLiveRefresh } from "@/lib/use-live-refresh";
@@ -33,6 +35,7 @@ type SessionUser = {
   sedeNombre: string;
   rolId: number;
   rolNombre: string;
+  perfilTipo?: string | null;
 };
 
 type Sede = {
@@ -344,7 +347,7 @@ export default function VentasPage() {
 
   return (
     <div className={styles.shell}>
-      <DashboardSidebar activeHref="/ventas" coverageLabel={coberturaActual} items={navigationItems} appearance="white" />
+      <DashboardSidebar includeCierre={puedeAccederCierre(user)} activeHref="/ventas" coverageLabel={coberturaActual} items={navigationItems} appearance="white" />
       <div className={styles.workspace}>
         <main className={styles.main}>
           <header className={styles.header}>

@@ -92,21 +92,26 @@ function metrics(html) {
   });
 }
 
-test("vendedor conserva todos sus destinos, incluido CIERRE, sin abrir módulos administrativos o Radar", () => {
+test("vendedor conserva sus destinos comerciales sin acceso a CIERRE ni módulos administrativos o Radar", () => {
   const html = render();
-  assert.deepEqual(links(html, "Navegación principal"), ["/dashboard", "/cierre", "/vendedor/registros", "/vendedor/lista-negra", "/vendedor/lista-precios"]);
+  assert.deepEqual(links(html, "Navegación principal"), ["/dashboard", "/vendedor/registros", "/vendedor/lista-negra", "/vendedor/lista-precios"]);
   assert.deepEqual(links(html, "Accesos comerciales"), ["/vendedor/registros", "/vendedor/lista-negra", "/vendedor/lista-precios"]);
   assert.match(html, /href="\/dashboard"[^>]*aria-current="page"/);
   assert.doesNotMatch(html, /href="\/(?:inventario-principal|dashboard\/(?:radar|financiero|sedes))"/);
 });
 
 test("apoyo conserva Radar y su flujo, sin heredar accesos de administrador", () => {
-  const html = render({ role: "APOYO_OPERATIVO", roleLabel: "Apoyo operativo" });
+  const html = render({ role: "APOYO_OPERATIVO", roleLabel: "Apoyo operativo", canAccessCierre: true });
   assert.deepEqual(links(html, "Navegación principal"), ["/dashboard", "/cierre", "/vendedor/registros", "/dashboard/radar", "/vendedor/lista-negra", "/vendedor/lista-precios"]);
   assert.deepEqual(links(html, "Accesos comerciales"), ["/vendedor/registros", "/dashboard/radar", "/vendedor/lista-negra", "/vendedor/lista-precios"]);
   assert.ok(text(html).includes("Flujo operativo"));
   assert.equal((html.match(/id="sales-role-earnings"/g) || []).length, 1);
   assert.doesNotMatch(html, /href="\/(?:inventario-principal|dashboard\/(?:financiero|sedes))"/);
+});
+
+test("CIERRE se oculta por defecto y un vendedor tampoco lo recibe por un permiso mal propagado", () => {
+  assert.doesNotMatch(render({ canAccessCierre: true }), /href="\/cierre"/);
+  assert.doesNotMatch(render({ role: "APOYO_OPERATIVO" }), /href="\/cierre"/);
 });
 
 test("indicadores vendedor usan ganancias del perfil, sin sustituirlas por actividad o cantidades de la captura", () => {

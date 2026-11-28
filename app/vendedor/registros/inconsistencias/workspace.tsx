@@ -176,10 +176,12 @@ function resumirResultados(resultados: ResultadoRevision[]) {
 }
 
 export default function InconsistenciasCreditosWorkspace({
+  includeCierre = false,
   fechaHoy,
   mesActual,
   session,
 }: {
+  includeCierre?: boolean;
   fechaHoy: string;
   mesActual: string;
   session: SessionProps;
@@ -213,7 +215,7 @@ export default function InconsistenciasCreditosWorkspace({
     { href: "/inventario", icon: "inventory", label: "Inventario" },
     { href: "/prestamos", icon: "loans", label: "Préstamos" },
     { href: "/caja", icon: "cash", label: "Caja" },
-    { href: "/cierre", icon: "reports", label: "CIERRE" },
+    ...(includeCierre ? [{ href: "/cierre", icon: "reports", label: "CIERRE" } satisfies NavigationItem] : []),
     {
       href: "/dashboard/aprobaciones",
       icon: "approvals",

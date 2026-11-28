@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { modules, database, credit, admin, supervisor } from "./cierre-test-helpers.mjs";
+import { modules, database, credit, admin, branchReader } from "./cierre-test-helpers.mjs";
 
 const date = new Date("2026-09-15T18:00:00Z");
 const params = (extra = "") => new URLSearchParams(`mode=month&month=2026-09${extra}`);
@@ -51,7 +51,7 @@ test("progreso SUMASPAY cuenta referencias vigentes del periodo y sede, sin inve
   const credits = states.map((_, index) => local(index + 1, index === 5 ? { status: "ANULADO" } : {}));
   const jobs = states.map((state, index) => ({ key: `j${index}`, financial: "SUMASPAY", localKey: credits[index].localKey, state, lastSuccess: new Date("2026-10-01T08:00:00Z") }));
   const db = database({ cierreCredito: [...credits, local(20, { sedeId: 2 }), local(21, { effectiveAt: new Date("2026-10-12T18:00:00Z") })], cierreSyncTrabajo: jobs });
-  const report = await read(db, params("&financier=SUMASPAY"), supervisor, true);
+  const report = await read(db, params("&financier=SUMASPAY"), branchReader, true);
   const progress = report.financiers[0].reconciliation;
   assert.equal(progress.totalReferences, 5);
   assert.equal(progress.referencesReviewed, 2);
@@ -81,13 +81,13 @@ test("sede no ve API sin vincular ni datos y conteos de otras sedes", async () =
   const db = database({ cierreCredito: [linked(1, 1), linked(2, 2), observation(3), observation(4, { sedeId: 1 }), local(5, { sedeId: 2 })] });
   const global = await read(db, params("&financier=SUMASPAY"), admin, true);
   assert.equal(global.units, 4);
-  const branch = await read(db, params("&financier=SUMASPAY"), supervisor, true);
+  const branch = await read(db, params("&financier=SUMASPAY"), branchReader, true);
   assert.equal(branch.units, 1); assert.equal(branch.items[0].id, "1");
   assert.equal(branch.financiers[0].reconciliation.unlinkedApi.units, 0);
-  const exported = await read(db, params(), supervisor, false, true);
+  const exported = await read(db, params(), branchReader, false, true);
   assert.deepEqual(exported.items.map((row) => row.id), ["1"]);
   assert.equal(exported.unmatchedLocalItems.length, 0);
-  await assert.rejects(read(db, params("&sedeId=2"), supervisor, false, true), (error) => error.status === 403);
+  await assert.rejects(read(db, params("&sedeId=2"), branchReader, false, true), (error) => error.status === 403);
 });
 
 test("capital y fecha API determinan día, semana, mes y rango históricos en Bogotá", async () => {

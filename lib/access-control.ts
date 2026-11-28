@@ -6,6 +6,15 @@ export function normalizarPerfilTipo(valor: unknown) {
   return String(valor || "").trim().toUpperCase();
 }
 
+/** Financial CIERRE access is independent of the daily cash closing. A selected
+ * restricted profile never inherits access from an underlying ADMIN account. */
+export function puedeAccederCierre(user: { rolNombre?: unknown; perfilTipo?: unknown } | null | undefined) {
+  if (!user) return false;
+  const restricted = ["VENDEDOR", "SUPERVISOR", "SUPERVISOR_TIENDA"];
+  return !restricted.includes(normalizarRolNombre(user.rolNombre))
+    && !restricted.includes(normalizarPerfilTipo(user.perfilTipo));
+}
+
 export function esRolAdmin(rolNombre: unknown) {
   return normalizarRolNombre(rolNombre) === "ADMIN";
 }

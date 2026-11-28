@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { requireVendorPage } from "@/lib/page-access";
-import { esPerfilRegistroVenta } from "@/lib/access-control";
+import { puedeAccederCierre, esPerfilRegistroVenta } from "@/lib/access-control";
 import {
   getCurrentBogotaMonthInput,
   getTodayBogotaDateKey,
@@ -17,7 +17,7 @@ export default async function InconsistenciasCreditosPage() {
   const fechaHoy = getTodayBogotaDateKey();
 
   return (
-    <InconsistenciasCreditosWorkspace
+    <InconsistenciasCreditosWorkspace includeCierre={puedeAccederCierre(session)}
       fechaHoy={fechaHoy}
       mesActual={getCurrentBogotaMonthInput()}
       session={{

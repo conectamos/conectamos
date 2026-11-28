@@ -28,7 +28,7 @@ function SummaryMetric({ icon, label, value }: { icon: DashboardIconName; label:
   return <article className={styles.metric}><span className={styles.metricIcon}><DashboardIcon name={icon} /></span><div style={{ "--value-length": value.length } as CSSProperties}><p>{label}</p><strong>{value}</strong></div></article>;
 }
 
-export default function ListaNegraWorkspace({ puedeAdministrar, session }: { puedeAdministrar: boolean; session: SessionProps }) {
+export default function ListaNegraWorkspace({ puedeAdministrar, session, includeCierre = false }: { puedeAdministrar: boolean; session: SessionProps; includeCierre?: boolean }) {
   const [documentoNumero, setDocumentoNumero] = useState("");
   const [motivo, setMotivo] = useState("");
   const [busqueda, setBusqueda] = useState("");
@@ -123,7 +123,7 @@ export default function ListaNegraWorkspace({ puedeAdministrar, session }: { pue
     { href: "/vendedor/lista-negra", icon: "warning", label: "Lista negra" },
     { href: "/vendedor/lista-precios", icon: "reports", label: "Lista de precios" },
     { href: "/dashboard/radar", icon: "inventory", label: "Radar" },
-    { href: "/cierre", icon: "reports", label: "CIERRE" },
+    ...(includeCierre ? [{ href: "/cierre", icon: "reports", label: "CIERRE" } satisfies NavigationItem] : []),
   ];
   const secundarios = navigationItems.filter(item => ["/vendedor/lista-precios", "/dashboard/radar", "/cierre"].includes(item.href));
   const principales = navigationItems.filter(item => !secundarios.includes(item));

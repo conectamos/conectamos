@@ -515,7 +515,7 @@ export default function CierreWorkspace({ today, user }: {
   </section>;
 
   return <div className={styles.shell}>
-    <DashboardSidebar activeHref="/cierre" coverageLabel={report?.scope.label || (user.isAdmin ? "Todas las sedes" : user.sedeName)} items={navigation} />
+    <DashboardSidebar includeCierre={true} activeHref="/cierre" coverageLabel={report?.scope.label || (user.isAdmin ? "Todas las sedes" : user.sedeName)} items={navigation} />
     <div className={styles.workspace}><main className={styles.main}>
       <header className={styles.header}>
         <div><nav className={styles.breadcrumb} aria-label="Ruta de navegación"><Link href="/dashboard">Inicio</Link><DashboardIcon name="chevron" className="h-3 w-3 -rotate-90" /><span>CIERRE</span></nav><div className={styles.titleBlock}><span className={styles.titleIcon}><DashboardIcon name="reports" className="h-6 w-6" /></span><div><h1>CIERRE</h1><p>Créditos efectivos por financiera</p></div></div></div>

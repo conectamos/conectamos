@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import ExcelJS from "exceljs";
-import { modules, database, credit, sale, admin, supervisor, params } from "./cierre-test-helpers.mjs";
+import { modules, database, credit, sale, admin, branchReader, params } from "./cierre-test-helpers.mjs";
 
 function apiCredit(id, changes = {}) {
   const row = credit(id, changes);
@@ -15,7 +15,7 @@ test("servidor filtra sede, estado y fecha efectiva antes de totalizar y pagina 
     apiCredit(91, { status: "REVERSADO" }), apiCredit(92, { status: "ANULADO" }), apiCredit(93, { status: "RECHAZADO" }),
     apiCredit(94, { effectiveAt: new Date("2026-11-01T05:00:00Z") }), apiCredit(95, { amount: null }),
   ] });
-  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params("&financier=PAYJOY&page=2"), supervisor, true);
+  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params("&financier=PAYJOY&page=2"), branchReader, true);
   assert.equal(report.total, 23);
   assert.equal(report.items.length, 10);
   assert.equal(report.totals.amount, 23000000);
@@ -25,11 +25,11 @@ test("servidor filtra sede, estado y fecha efectiva antes de totalizar y pagina 
   assert.equal(db.calls.find((c) => c.table === "$transaction").options.isolationLevel, "RepeatableRead");
 });
 
-test("administrador consolida global; supervisor y auditor no consultan otra sede", async () => {
+test("administrador consolida global; lectores autorizados de sede no consultan otra sede", async () => {
   const db = database({ cierreCredito: [apiCredit(1), apiCredit(2, { sedeId: 2 })] });
   const { readCierreReport } = modules(db.prisma).load("lib/cierre-report.ts");
   assert.equal((await readCierreReport(params(), admin)).totals.units, 2);
-  for (const session of [supervisor, { ...supervisor, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" }]) {
+  for (const session of [branchReader, { ...branchReader, rolNombre: "BODEGA", perfilTipo: "BODEGA" }]) {
     const previousCount = db.calls.length;
     await assert.rejects(readCierreReport(params("&sedeId=2"), session), (error) => error.status === 403);
     assert.equal(db.calls.length, previousCount, "Deniega antes de leer datos");
@@ -40,11 +40,11 @@ test("administrador consolida global; supervisor y auditor no consultan otra sed
 test("pendientes no se presentan como ceros confirmados y fuentes locales sin API sí completan", async () => {
   const db = database({ cierreCredito: [credit(1, { financial: "CELYA" })], cierreVentaPendiente: [{ ventaId: 99 }] });
   const { readCierreReport } = modules(db.prisma).load("lib/cierre-report.ts");
-  let report = await readCierreReport(params(), supervisor);
+  let report = await readCierreReport(params(), branchReader);
   assert.equal(report.financiers.find((r) => r.name === "SISTECREDITO").units, null);
   assert.equal(report.financiers.find((r) => r.name === "CELYA").complete, false);
   db.tables.cierreVentaPendiente.length = 0;
-  report = await readCierreReport(params(), supervisor);
+  report = await readCierreReport(params(), branchReader);
   assert.equal(report.financiers.find((r) => r.name === "CELYA").complete, true);
   assert.equal(report.financiers.find((r) => r.name === "SISTECREDITO").units, 0);
   assert.equal(report.financiers.find((r) => r.name === "PAYJOY").units, null);
@@ -59,13 +59,13 @@ test("septiembre local se completa aunque queden otros meses o sedes en la carga
   });
   const { readCierreReport } = modules(db.prisma).load("lib/cierre-report.ts");
   const september = new URLSearchParams("mode=month&month=2026-09");
-  const report = await readCierreReport(september, supervisor);
+  const report = await readCierreReport(september, branchReader);
   assert.deepEqual(report.localSync, { pending: 0, complete: true, lastUpdatedAt: "2026-10-13T12:00:00.000Z" });
   assert.equal(report.financiers.find((row) => row.name === "SISTECREDITO").units, 0);
   assert.equal(report.financiers.find((row) => row.name === "PAYJOY").complete, false);
   assert.equal(report.complete, false, "La cobertura local no acredita una API exhaustiva");
   assert.equal((await readCierreReport(september, admin)).localSync.pending, 1);
-  assert.equal((await readCierreReport(new URLSearchParams("mode=month&month=2026-08"), supervisor)).localSync.pending, 1);
+  assert.equal((await readCierreReport(new URLSearchParams("mode=month&month=2026-08"), branchReader)).localSync.pending, 1);
 });
 
 test("una eliminación pendiente conserva el periodo y sede del snapshot sin filtrar por financiera", async () => {
@@ -74,7 +74,7 @@ test("una eliminación pendiente conserva el periodo y sede del snapshot sin fil
     { ventaId: 2, snapshot: { sedeId: 2, fecha: "2026-09-30T23:30:00" } },
   ] });
   const { readCierreReport } = modules(db.prisma).load("lib/cierre-report.ts");
-  const report = await readCierreReport(new URLSearchParams("mode=month&month=2026-09&financier=SISTECREDITO"), supervisor, true);
+  const report = await readCierreReport(new URLSearchParams("mode=month&month=2026-09&financier=SISTECREDITO"), branchReader, true);
   assert.deepEqual(report.localSync, { pending: 1, complete: false, lastUpdatedAt: "2026-10-13T12:00:00.000Z" });
   assert.equal(report.totals.units, null);
   assert.equal(report.complete, false);
@@ -88,11 +88,11 @@ test("editar fecha y sede mantiene pendientes el ledger anterior, snapshot y ven
   });
   const { readCierreReport } = modules(db.prisma).load("lib/cierre-report.ts");
   for (const month of ["2026-08", "2026-09"]) {
-    assert.equal((await readCierreReport(new URLSearchParams(`mode=month&month=${month}`), supervisor)).localSync.pending, 1);
+    assert.equal((await readCierreReport(new URLSearchParams(`mode=month&month=${month}`), branchReader)).localSync.pending, 1);
   }
   assert.equal((await readCierreReport(params("&sedeId=2"), admin)).localSync.pending, 1);
-  assert.equal((await readCierreReport(params(), supervisor)).localSync.pending, 0);
-  assert.equal((await readCierreReport(params(), supervisor)).localSync.complete, true);
+  assert.equal((await readCierreReport(params(), branchReader)).localSync.pending, 0);
+  assert.equal((await readCierreReport(params(), branchReader)).localSync.complete, true);
 });
 
 test("snapshot inválido no falla ni certifica cero y datos sin sede no exponen conteos", async () => {
@@ -102,13 +102,13 @@ test("snapshot inválido no falla ni certifica cero y datos sin sede no exponen 
   ] });
   const { readCierreReport } = modules(db.prisma).load("lib/cierre-report.ts");
   const september = new URLSearchParams("mode=month&month=2026-09");
-  let report = await readCierreReport(september, supervisor);
+  let report = await readCierreReport(september, branchReader);
   assert.equal(report.localSync.pending, 0, "Ningún conteo de sede ajena o desconocida sale al usuario de sede");
   assert.equal(report.localSync.complete, false);
   assert.equal(report.financiers.find((row) => row.name === "SISTECREDITO").units, null);
   for (const date of ["no-es-fecha", "2026-02-30T12:00:00Z", "2026-09-15T25:00:00Z", { unexpected: true }]) {
     db.tables.cierreVentaPendiente[1].snapshot = { sedeId: 1, fecha: date };
-    report = await readCierreReport(september, supervisor);
+    report = await readCierreReport(september, branchReader);
     assert.equal(report.localSync.pending, 1);
     assert.equal(report.localSync.complete, false);
   }
@@ -117,15 +117,15 @@ test("snapshot inválido no falla ni certifica cero y datos sin sede no exponen 
 test("snapshot PostgreSQL sin offset conserva el instante UTC al aplicar límites Bogotá", async () => {
   const db = database({ cierreVentaPendiente: [{ ventaId: 1, snapshot: { sedeId: 1, fecha: "2026-09-01T04:30:00" } }] });
   const { readCierreReport } = modules(db.prisma).load("lib/cierre-report.ts");
-  assert.equal((await readCierreReport(new URLSearchParams("mode=month&month=2026-09"), supervisor)).localSync.pending, 0);
-  assert.equal((await readCierreReport(new URLSearchParams("mode=day&date=2026-08-31"), supervisor)).localSync.pending, 1);
+  assert.equal((await readCierreReport(new URLSearchParams("mode=month&month=2026-09"), branchReader)).localSync.pending, 0);
+  assert.equal((await readCierreReport(new URLSearchParams("mode=day&date=2026-08-31"), branchReader)).localSync.pending, 1);
   db.tables.cierreVentaPendiente[0].snapshot.fecha = "2026-09-01T00:30:00-05:00";
-  assert.equal((await readCierreReport(new URLSearchParams("mode=month&month=2026-09"), supervisor)).localSync.pending, 1);
+  assert.equal((await readCierreReport(new URLSearchParams("mode=month&month=2026-09"), branchReader)).localSync.pending, 1);
 });
 
 test("sin marcador transaccional de seed no se declara completo un periodo vacío", async () => {
   const db = database({ cierreSyncEstado: [] });
-  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params(), supervisor);
+  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params(), branchReader);
   assert.deepEqual(report.localSync, { pending: 0, complete: false, lastUpdatedAt: null });
   assert.ok(report.financiers.every((row) => !row.complete && row.units === null && row.amount === null));
   assert.equal(report.totals.units, null);
@@ -135,7 +135,7 @@ test("cobertura pagina la cola sin perder el último lote ni inflar cantidades p
   const rows = Array.from({ length: 501 }, (_, index) => ({ ventaId: index + 1,
     snapshot: { sedeId: index === 500 ? 1 : 2, fecha: "2026-09-15T18:00:00Z" } }));
   const db = database({ cierreVentaPendiente: rows });
-  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(new URLSearchParams("mode=month&month=2026-09"), supervisor);
+  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(new URLSearchParams("mode=month&month=2026-09"), branchReader);
   assert.equal(report.localSync.pending, 1);
   const reads = db.calls.filter((call) => call.table === "cierreVentaPendiente" && call.method === "findMany");
   assert.equal(reads.length, 2);
@@ -152,7 +152,7 @@ test("progreso de proveedores une referencias del periodo y sede sin exponer tra
   const db = database({ cierreCredito: [make(1), make(2), make(3), make(4, { documentNumber: null }), make(5),
     make(6, { sedeId: 2 }), make(7, { effectiveAt: new Date("2026-09-10T15:00:00Z") })], cierreSyncTrabajo: jobs });
   const { readCierreReport } = modules(db.prisma).load("lib/cierre-report.ts");
-  let report = await readCierreReport(params(), supervisor);
+  let report = await readCierreReport(params(), branchReader);
   let source = report.financiers.find((row) => row.name === "SUMASPAY");
   assert.deepEqual(Object.fromEntries(["enabled", "status", "total", "queued", "reviewed", "errors", "withoutReference", "lastSuccessAt"].map((key) => [key, source.providerSync[key]])), {
     enabled: true, status: "ERROR", total: 4, queued: 1, reviewed: 1, errors: 1, withoutReference: 1,
@@ -165,7 +165,7 @@ test("progreso de proveedores une referencias del periodo y sede sin exponer tra
     job.state = "REVISADO";
     job.lastSuccess = new Date("2026-10-13T14:00:00Z");
   }
-  report = await readCierreReport(params(), supervisor);
+  report = await readCierreReport(params(), branchReader);
   source = report.financiers.find((row) => row.name === "SUMASPAY");
   assert.equal(source.providerSync.status, "REVISADA_LIMITADA");
   assert.equal(source.providerSync.reviewed, 4);
@@ -174,7 +174,7 @@ test("progreso de proveedores une referencias del periodo y sede sin exponer tra
   assert.equal(report.complete, false);
   assert.equal(report.coverageLabel, "Cobertura parcial");
   db.tables.cierreSyncTrabajo[0].state = "PENDIENTE";
-  report = await readCierreReport(params(), supervisor);
+  report = await readCierreReport(params(), branchReader);
   source = report.financiers.find((row) => row.name === "SUMASPAY");
   assert.equal(source.providerSync.status, "EN_COLA", "Una edición requiere otra consulta aunque exista éxito anterior");
   assert.equal(source.providerSync.queued, 1);
@@ -186,7 +186,7 @@ test("consultar una referencia no la vincula: aprobaciones observadas no son cr�
   const db = database({ cierreCredito: [credit(1, { providerCreditId: "p-1", source: "CONECTAMOS + API PAYJOY" }),
     credit(2, { providerCreditId: "approval-2", source: "CONECTAMOS" })],
     cierreSyncTrabajo: [1, 2].map((id) => ({ key: `j-${id}`, localKey: `VENTA:${id}:PAYJOY`, financial: "PAYJOY", state: "REVISADO", lastSuccess: new Date() })) });
-  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params(), supervisor);
+  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params(), branchReader);
   const progress = report.financiers.find((row) => row.name === "PAYJOY").providerSync;
   assert.equal(progress.consulted, 2);
   assert.equal(progress.linked, 1);
@@ -218,7 +218,7 @@ test("actividad, pausas y motivos se restringen al periodo y sede del reporte", 
     ] });
   const { readCierreReport } = modules(db.prisma).load("lib/cierre-report.ts");
   const september = new URLSearchParams("mode=month&month=2026-09");
-  let report = await readCierreReport(september, supervisor);
+  let report = await readCierreReport(september, branchReader);
   let progress = report.financiers.find((row) => row.name === "ADDI").providerSync;
   assert.equal(progress.total, 1);
   assert.equal(progress.active, null, "No mostrar consulta de otra sede");
@@ -229,15 +229,15 @@ test("actividad, pausas y motivos se restringen al periodo y sede del reporte", 
   assert.deepEqual(progress.priority, { from: "2026-09-01", to: "2026-09-30", applies: true });
   const activity = db.tables.cierreSyncEstado.find((row) => row.key === "PROVIDER_ACTIVITY");
   activity.lockToken = JSON.stringify({ financial: "ADDI", localKey: "VENTA:1:PAYJOY", day: "2026-09-15", startedAt: now.toISOString() });
-  report = await readCierreReport(september, supervisor);
+  report = await readCierreReport(september, branchReader);
   assert.equal(report.providerSync.status, "CONSULTANDO");
   assert.deepEqual(report.providerSync.active, { financial: "ADDI", day: "2026-09-15" });
-  const october = await readCierreReport(params(), supervisor);
+  const october = await readCierreReport(params(), branchReader);
   assert.equal(october.providerSync.active, null, "No mostrar consulta de otro periodo");
   assert.equal(october.providerSync.priority.applies, false);
   activity.lockedUntil = new Date(0);
   db.tables.cierreSyncEstado.find((row) => row.key === "WORKER").updatedAt = new Date(now.getTime() - 300000);
-  progress = (await readCierreReport(september, supervisor)).providerSync;
+  progress = (await readCierreReport(september, branchReader)).providerSync;
   assert.equal(progress.status, "DETENIDA");
   assert.equal(progress.workerActive, false);
   assert.equal(progress.active, null);
@@ -246,7 +246,7 @@ test("actividad, pausas y motivos se restringen al periodo y sede del reporte", 
 test("número de préstamo no sustituye un documento válido en progreso SUMASPAY", async () => withProviderEnabled(async () => {
   const db = database({ cierreCredito: [credit(1, { financial: "SUMASPAY", localKey: "VENTA:1:SUMASPAY", providerCreditId: "p-1", documentNumber: "12" })],
     cierreSyncTrabajo: [{ key: "job", localKey: "VENTA:1:SUMASPAY", financial: "SUMASPAY", state: "PENDIENTE" }] });
-  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params(), supervisor);
+  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params(), branchReader);
   const progress = report.financiers.find((row) => row.name === "SUMASPAY").providerSync;
   assert.equal(progress.status, "SIN_REFERENCIA");
   assert.equal(progress.queued, 0);
@@ -258,7 +258,7 @@ test("sin referencias conocidas nunca se inventa un cero remoto; PAYJOY por peri
     credit(1, { financial: "ADDI", localKey: "VENTA:1:ADDI", documentNumber: null }),
     credit(2, { imei: null }),
   ], cierreSyncTrabajo: [{ key: "PERIODO:PAYJOY:2026-10-12", localKey: "PERIODO:PAYJOY:2026-10-12", financial: "PAYJOY", state: "REVISADO", lastSuccess: new Date() }] });
-  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params(), supervisor);
+  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params(), branchReader);
   assert.equal(report.financiers.find((row) => row.name === "ADDI").providerSync.status, "SIN_REFERENCIA");
   assert.equal(report.financiers.find((row) => row.name === "ADDI").providerSync.withoutReference, 1);
   assert.equal(report.financiers.find((row) => row.name === "PAYJOY").providerSync.status, "EN_COLA");
@@ -278,7 +278,7 @@ test("flag desactivado informa el estado real y conserva revisiones previas sin 
     const db = database({ cierreCredito: [credit(1)], cierreSyncTrabajo: [{
       key: "job", localKey: "VENTA:1:PAYJOY", financial: "PAYJOY", state: "REVISADO", lastSuccess: new Date("2026-10-13T14:00:00Z"),
     }] });
-    const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params(), supervisor);
+    const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params(), branchReader);
     const source = report.financiers.find((row) => row.name === "PAYJOY");
     assert.equal(source.providerSync.enabled, false);
     assert.equal(source.providerSync.status, "DESACTIVADA");
@@ -296,7 +296,7 @@ test("flag desactivado informa el estado real y conserva revisiones previas sin 
 test("progreso pagina referencias y el detalle conserva su financiera autorizada", async () => withProviderEnabled(async () => {
   const db = database({ cierreCredito: [...Array.from({ length: 501 }, (_, index) => apiCredit(index + 1)),
     credit(900, { financial: "ADDI", localKey: "VENTA:900:ADDI" })] });
-  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params("&financier=PAYJOY"), supervisor, true);
+  const report = await modules(db.prisma).load("lib/cierre-report.ts").readCierreReport(params("&financier=PAYJOY"), branchReader, true);
   assert.equal(report.providerSync.total, 501);
   assert.equal(report.providerSync.queued, 501);
   assert.equal(report.providerSync.status, "EN_COLA");
@@ -314,7 +314,7 @@ test("día, semana, mes y rango históricos del servidor no importan ni llaman p
   globalThis.fetch = () => { throw new Error("Unexpected provider network request"); };
   try {
     for (const query of ["mode=day&date=2024-02-29", "mode=week&date=2024-03-03", "mode=month&month=2024-02", "mode=range&from=2024-02-28&to=2024-02-29"]) {
-      assert.equal((await readCierreReport(new URLSearchParams(query), supervisor)).total, 1);
+      assert.equal((await readCierreReport(new URLSearchParams(query), branchReader)).total, 1);
     }
     assert.ok(!fixture.imports.some((id) => /cierre-providers|payjoy-retail|consulta|cierre-sync|cierre-store/.test(id)));
   } finally { globalThis.fetch = original; }

@@ -35,16 +35,16 @@ function SupportWorkflow({ activity }: { activity: SalesRoleActivitySummary }) {
   ];
   return <section className={styles.workflowPanel} aria-labelledby="sales-role-workflow"><div className={styles.sectionHeading}><span className={styles.sectionIcon}><DashboardIcon name="document" /></span><div><h2 id="sales-role-workflow">Flujo operativo</h2><p>Registro y disponibilidad</p></div></div><div className={styles.workflowRows}>{steps.map(step => <div key={step.href} className={styles.workflowRow}><span className={styles.actionIcon}><DashboardIcon name={step.icon} /></span><div><h3>{step.label}</h3><p>{step.description}</p><span>{step.value}</span></div><Link href={step.href} className={styles.button} aria-label={`Abrir ${step.label}`}>Abrir<DashboardIcon name="arrow" /></Link></div>)}</div></section>;
 }
-export default function SalesRoleDashboard({ activity, coverageLabel, earnings, perfilNombre, role, roleLabel, usuario, puedeVerExtensionesPayJoy = false }: {
+export default function SalesRoleDashboard({ activity, coverageLabel, earnings, perfilNombre, role, roleLabel, usuario, puedeVerExtensionesPayJoy = false, canAccessCierre = false }: {
   activity: SalesRoleActivitySummary; coverageLabel: string; earnings: VendorEarningsSummary;
   perfilNombre?: string | null; role: SalesRole; roleLabel: string; usuario: string;
   puedeVerExtensionesPayJoy?: boolean;
+  canAccessCierre?: boolean;
 }) {
   const esApoyo = role === "APOYO_OPERATIVO";
-  // Preserve the former sidebar destinations, including its implicit CIERRE entry.
   const navigationItems: NavigationItem[] = [
     { href: "/dashboard", icon: "home", label: "Inicio" },
-    { href: "/cierre", icon: "reports", label: "CIERRE" },
+    ...(esApoyo && canAccessCierre ? [{ href: "/cierre", icon: "reports", label: "CIERRE" } satisfies NavigationItem] : []),
     { href: "/vendedor/registros", icon: "sales", label: esApoyo ? "Registrar ventas" : "Registrar venta" },
     ...(esApoyo ? [{ href: "/dashboard/radar", icon: "radar", label: "Radar" } satisfies NavigationItem] : []),
     { href: "/vendedor/lista-negra", icon: "warning", label: "Lista negra" },

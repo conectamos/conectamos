@@ -43,7 +43,7 @@ function BalanceRows({ title, icon, rows }: { title: string; icon: DashboardIcon
   </section>;
 }
 
-export default function ReportsDashboard({ view }: { view: MonthlyReportsView }) {
+export default function ReportsDashboard({ view, includeCierre = false }: { view: MonthlyReportsView; includeCierre?: boolean }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const userMenu = useRef<HTMLDetailsElement>(null);
@@ -80,7 +80,7 @@ export default function ReportsDashboard({ view }: { view: MonthlyReportsView })
   }
 
   return <div className={styles.page}>
-    <DashboardSidebar activeHref="/dashboard/reportes" items={navigationItems} coverageLabel={consulta.cobertura} />
+    <DashboardSidebar includeCierre={includeCierre} activeHref="/dashboard/reportes" items={navigationItems} coverageLabel={consulta.cobertura} />
     <div className={styles.workspace}>
       <header className={styles.utilityBar}>
         <details className={styles.userMenu} ref={userMenu}>

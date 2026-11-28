@@ -1,4 +1,6 @@
 /** Pure closing-report rules. This module must never contact a provider. */
+import { puedeAccederCierre } from "@/lib/access-control";
+
 export const CIERRE_TIME_ZONE = "America/Bogota";
 export const CIERRE_PAGE_SIZE = 10;
 const dayFormatter = new Intl.DateTimeFormat("en-CA", {
@@ -317,12 +319,15 @@ export function aggregateCredits(credits: CreditProjection[], filter: { period: 
     totalUnits: detail.length, totalAmount: Math.round(detail.reduce((sum, item) => sum + item.amount, 0) * 100) / 100 };
 }
 
-export function canViewGlobalCierre(user: { rolNombre?: unknown; perfilTipo?: unknown }) {
-  return text(user.rolNombre).toUpperCase() === "ADMIN" || text(user.perfilTipo).toUpperCase() === "ADMINISTRADOR";
+export function canViewGlobalCierre(user: { rolNombre?: unknown; perfilTipo?: unknown } | null | undefined) {
+  return Boolean(user && puedeAccederCierre(user)
+    && (text(user.rolNombre).toUpperCase() === "ADMIN" || text(user.perfilTipo).toUpperCase() === "ADMINISTRADOR"));
 }
 
 /** Use this same scope for summaries, detail and export; never trust the client. */
-export function resolveCierreSede(user: { rolNombre?: unknown; perfilTipo?: unknown; sedeId?: number | null }, requested?: unknown): number | null {
+export function resolveCierreSede(user: { rolNombre?: unknown; perfilTipo?: unknown; sedeId?: number | null } | null | undefined, requested?: unknown): number | null {
+  if (!user) throw new CierreInputError("No autenticado", 401);
+  if (!puedeAccederCierre(user)) throw new CierreInputError("No tienes acceso al CIERRE financiero.", 403);
   const hasRequested = requested !== undefined && requested !== null && requested !== "";
   const requestedNumber = hasRequested ? Number(requested) : null;
   if (hasRequested && (!Number.isSafeInteger(requestedNumber) || (requestedNumber as number) <= 0)) {

@@ -1,3 +1,5 @@
+
+import { puedeAccederCierre } from "@/lib/access-control";
 import { redirect } from "next/navigation";
 import { requireVendorPage } from "@/lib/page-access";
 import { puedeConsultarExtensionesPayJoy, puedeGestionarExtensionesPayJoy } from "@/lib/payjoy-extensions-access";
@@ -12,6 +14,7 @@ export default async function PayJoyExtensionsPage({ searchParams }: { searchPar
   const initialDeviceTag = /^D[A-Z0-9]{5,31}$/.test(tag) ? tag : "";
 
   return <PayJoyExtensionsWorkspace
+    includeCierre={puedeAccederCierre(session)}
     key={initialDeviceTag}
     initialDeviceTag={initialDeviceTag}
     canManage={puedeGestionarExtensionesPayJoy(session)}

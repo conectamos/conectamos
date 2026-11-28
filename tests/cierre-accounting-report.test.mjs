@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import ExcelJS from "exceljs";
-import { modules, database, credit, admin, supervisor, params } from "./cierre-test-helpers.mjs";
+import { modules, database, credit, admin, branchReader, params } from "./cierre-test-helpers.mjs";
 
 const actor = { ...admin, id: 7, nombre: "Administrador QA" };
 const october = { from: "2026-10-01", to: "2026-10-31", sedeId: null };
@@ -78,13 +78,13 @@ test("mes y rango equivalente comparten ajuste; otros periodos y sedes conservan
     assert.equal(row.accounting.updatedBy, null);
   }
   await save({ correctedAmount: 999, collectedAmount: 100, note: "Solo Centro" }, { ...october, sedeId: 1 });
-  const own = await read(query("&sedeId=TODAS"), supervisor);
+  const own = await read(query("&sedeId=TODAS"), branchReader);
   assert.equal(own.scope.sedeId, 1);
   assert.equal(financier(own).amount, 999);
   assert.equal(financier(own).balance, 899);
   assert.equal(own.options.canEditAccounting, false);
   assert.equal(financier(await read()).amount, 178027733);
-  await assert.rejects(read(query("&sedeId=2"), supervisor), (error) => error.status === 403);
+  await assert.rejects(read(query("&sedeId=2"), branchReader), (error) => error.status === 403);
 });
 
 test("cero explícito, recaudo mayor al cierre y retorno al valor sincronizado se distinguen de datos ausentes", async () => {
@@ -180,7 +180,7 @@ test("Excel distingue ajuste, capital sincronizado y recaudo manteniendo todos l
 test("Excel de sede no expone ajustes ni ocultamientos del consolidado global", async () => {
   const { db, save } = setup();
   await save({ correctedAmount: 178027733, collectedAmount: 150000000, hidden: true, note: "Nota exclusiva global" });
-  const loader = modules(db.prisma, { session: supervisor });
+  const loader = modules(db.prisma, { session: branchReader });
   const book = await exportBook(loader);
   const row = sheetRow(book, "Cierre", "SUMASPAY");
   assert.equal(row[3], 168787733);
@@ -206,7 +206,7 @@ test("varios abonos conservan su fecha e importe; el saldo parcial y Excel usan 
   assert.deepEqual(row.accounting.payments, payments);
   assert.equal(row.collectedAmount, 30000000.75);
   assert.equal(row.balance, 138787732.25);
-  assert.equal(financier(await read(params("&sedeId=1"), supervisor)).collectedAmount, null);
+  assert.equal(financier(await read(params("&sedeId=1"), branchReader)).collectedAmount, null);
   assert.equal(financier(await read(new URLSearchParams("mode=month&month=2026-11"))).collectedAmount, null);
   const book = await exportBook(loader);
   assert.deepEqual(book.getWorksheet("Pagos recibidos").getSheetValues().slice(2).map((line) => line.slice(1)), [
@@ -214,7 +214,7 @@ test("varios abonos conservan su fecha e importe; el saldo parcial y Excel usan 
     ["SUMASPAY", "04/11/2026", 20000000.5, "Segundo abono"],
   ]);
   assert.equal(sheetRow(book, "Cierre", "TOTAL REGISTRADO")[7], 138787732.25);
-  const sedeBook = await exportBook(modules(db.prisma, { session: supervisor }), params("&sedeId=1"));
+  const sedeBook = await exportBook(modules(db.prisma, { session: branchReader }), params("&sedeId=1"));
   assert.equal(sedeBook.getWorksheet("Pagos recibidos").rowCount, 1);
   await save({ version: 1, hidden: true });
   const hiddenBook = await exportBook(loader);

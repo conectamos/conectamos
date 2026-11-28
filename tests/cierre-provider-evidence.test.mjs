@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { modules, database, credit, sale, admin, supervisor, params } from "./cierre-test-helpers.mjs";
+import { modules, database, credit, sale, admin, branchReader, params } from "./cierre-test-helpers.mjs";
 
 const effectiveAt = new Date("2026-10-12T18:00:00.000Z");
 const later = new Date("2026-10-13T18:00:00.000Z");
@@ -122,10 +122,10 @@ for (const financial of providers) {
     assert.deepEqual(run.fact(run.row()), { amount: 1000000, effectiveAt });
     assert.equal(run.row().evidence.providerObservation.raw.localTombstone, undefined);
     const read = run.loader.load("lib/cierre-report.ts").readCierreReport;
-    const own = await read(params(`&financier=${financial}`), supervisor, true, true);
+    const own = await read(params(`&financier=${financial}`), branchReader, true, true);
     assert.deepEqual({ units: own.totals.units, amount: own.totals.amount }, { units: 1, amount: 1000000 });
     assert.equal(own.items[0].status, "EFECTIVO");
-    const other = await read(params(`&financier=${financial}`), { ...supervisor, sedeId: 2 }, true, true);
+    const other = await read(params(`&financier=${financial}`), { ...branchReader, sedeId: 2 }, true, true);
     assert.equal(other.items.length, 0);
     const global = await read(params(`&financier=${financial}`), admin, true, true);
     assert.equal(global.items.length, 1);

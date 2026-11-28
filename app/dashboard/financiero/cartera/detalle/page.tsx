@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_components/dashboard-icon";
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import { triggerLiveRefresh, useLiveRefresh } from "@/lib/use-live-refresh";
+import { puedeAccederCierre } from "@/lib/access-control";
 import {
   carteraColombiaDate, carteraDateRangeError, carteraHistoryExportRows,
   carteraHistoryPageNumbers, carteraHistorySummary, filterCarteraHistory,
@@ -14,7 +15,7 @@ import {
 import styles from "./cartera-history.module.css";
 
 type Sede = { id: number; nombre: string };
-type SessionUser = { id: number; nombre: string; usuario: string; sedeId: number; sedeNombre: string; rolNombre: string };
+type SessionUser = { id: number; nombre: string; usuario: string; sedeId: number; sedeNombre: string; rolNombre: string; perfilTipo?: string | null };
 type Notice = { text: string; error: boolean } | null;
 type NavItem = { href: string; icon: DashboardIconName; label: string };
 
@@ -162,7 +163,7 @@ export default function DetalleCarteraPage() {
     { href: "/inventario", icon: "inventory", label: "Inventario" },
     { href: "/prestamos", icon: "loans", label: "Préstamos" },
     { href: "/caja", icon: "cash", label: "Caja" },
-    { href: "/cierre", icon: "reports", label: "Cierre" },
+    ...(puedeAccederCierre(user) ? [{ href: "/cierre", icon: "reports" as const, label: "Cierre" }] : []),
     { href: esAdmin ? "/dashboard/reportes" : "/dashboard/analitico", icon: "reports", label: "Reportes" },
   ];
   const extraNavigation: NavItem[] = [

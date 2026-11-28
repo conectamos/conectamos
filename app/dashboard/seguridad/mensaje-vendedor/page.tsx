@@ -6,7 +6,7 @@ import {
   DashboardSidebar,
   type NavigationItem,
 } from "@/app/dashboard/_components/operations-dashboard";
-import { esRolAdmin } from "@/lib/access-control";
+import { puedeAccederCierre, esRolAdmin } from "@/lib/access-control";
 import { requireSessionPage } from "@/lib/page-access";
 import { getVendorWelcomeMessage } from "@/lib/vendor-welcome-message";
 import MensajeVendedorWorkspace from "./workspace";
@@ -45,7 +45,7 @@ export default async function MensajeVendedorPage() {
 
   return (
     <div className="min-h-screen bg-[#f5f6f8] font-[Arial,Helvetica,sans-serif] text-slate-950">
-      <DashboardSidebar
+      <DashboardSidebar includeCierre={puedeAccederCierre(session)}
         activeHref="/dashboard/sedes"
         coverageLabel="Administración"
         items={navigationItems}

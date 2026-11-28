@@ -28,7 +28,7 @@ const button = (tree, name) => control(tree, node => node.type === "button" && (
 const search = tree => control(tree, node => node.type === "input" && node.props.type === "search");
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 function load(path, imports, extra = {}, transform = value => value) { const loadedModule = { exports: {} }; new Function("require", "module", "exports", ...Object.keys(extra), compile(transform(read(path))))(name => { assert.ok(name in imports, `Import sin mock: ${name}`); return imports[name]; }, loadedModule, loadedModule.exports, ...Object.values(extra)); return loadedModule.exports; }
-function probe({ admin = true, responses, confirm = true } = {}) {
+function probe({ admin = true, responses, confirm = true, includeCierre = false } = {}) {
   const path = "app/vendedor/lista-negra/workspace.tsx", source = read(path), ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const component = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "ListaNegraWorkspace");
   const stateNames = component.body.statements.flatMap(node => ts.isVariableStatement(node) ? [...node.declarationList.declarations] : []).filter(node => ts.isArrayBindingPattern(node.name) && node.initializer?.expression?.getText(ast) === "useState").map(node => node.name.elements[0].name.text);
@@ -44,15 +44,21 @@ function probe({ admin = true, responses, confirm = true } = {}) {
   const calls = [], confirmations = [];
   const fetch = async (url, options = {}) => { calls.push({ url, options }); const configured = responses ? await responses(url, options) : undefined; if (configured instanceof Error) throw configured; return configured ?? { ok: true, json: async () => options.method ? { ok: true, mensaje: "Operación QA correcta" } : pageData(url) }; };
   const mod = load(path, { react, "react/jsx-runtime": jsx, "next/link": { __esModule: true, default: ({ children, ...props }) => jsx.jsx("a", { ...props, children }) }, "next/image": { __esModule: true, default: props => jsx.jsx("img", props) }, "@/app/dashboard/_components/dashboard-icon": { __esModule: true, default: () => null }, "@/app/ventas/_components/sales-dashboard-parts": { SalesProfile: props => jsx.jsx("div", { "data-profile": true, children: [props.name, props.role, jsx.jsx("button", { children: "Cerrar sesión" })] }) }, "./blacklist.module.css": css }, { fetch, window: { confirm(value) { confirmations.push(value); return confirm; } }, capture: value => { captured = value; } }, value => value.slice(0, returnNode.getStart(ast)) + "capture({guardar,iniciarEdicion,guardarEdicion,eliminarRegistro,cargarLista,disponible});\n" + value.slice(returnNode.getStart(ast)));
-  const p = { states, calls, confirmations, get view() { return captured; }, render() { cursor = refCursor = memoCursor = effectCursor = 0; return resolve(mod.default({ puedeAdministrar: admin, session: { perfilNombre: "Perfil QA", sedeNombre: "SEDE QA 1" } })); }, async settle() { for (let count = 0; count < 8; count++) { this.render(); while (pending.length) pending.shift()(); for (let i = 0; i < 14; i++) await Promise.resolve(); } return this.render(); }, unmount() { effects.forEach(effect => effect?.cleanup?.()); } }; p.render(); return p;
+  const p = { states, calls, confirmations, get view() { return captured; }, render() { cursor = refCursor = memoCursor = effectCursor = 0; return resolve(mod.default({ puedeAdministrar: admin, includeCierre, session: { perfilNombre: "Perfil QA", sedeNombre: "SEDE QA 1" } })); }, async settle() { for (let count = 0; count < 8; count++) { this.render(); while (pending.length) pending.shift()(); for (let i = 0; i < 14; i++) await Promise.resolve(); } return this.render(); }, unmount() { effects.forEach(effect => effect?.cleanup?.()); } }; p.render(); return p;
 }
 
 test("navegación blanca conserva accesos, cierre, perfil y Lista negra activa", async () => {
-  const p = probe(); const tree = await p.settle();
+  const p = probe({ includeCierre: true }); const tree = await p.settle();
   const links = nodes(tree).filter(node => node.type === "a").map(node => node.props.href);
   for (const path of ["/dashboard", "/vendedor/registros", "/vendedor/registros/buscar", "/vendedor/lista-negra", "/vendedor/lista-precios", "/dashboard/radar", "/cierre"]) assert.ok(links.includes(path));
   assert.equal(control(tree, node => node.type === "a" && node.props["aria-current"] === "page").props.href, "/vendedor/lista-negra");
   assert.ok(normalizedText(tree).includes("Perfil QA")); assert.ok(normalizedText(tree).includes("Cerrar sesión"));
+});
+test("sin permiso de CIERRE conserva Lista negra y los demás accesos sin enlazar el reporte", async () => {
+  const p = probe(); const tree = await p.settle();
+  const links = nodes(tree).filter(node => node.type === "a").map(node => node.props.href);
+  assert.ok(!links.includes("/cierre")); assert.ok(links.includes("/vendedor/lista-negra"));
+  assert.ok(links.includes("/vendedor/registros")); p.unmount();
 });
 test("paginación consulta servidor, limita10 y KPI conserva el alcance completo", async () => {
   const p = probe(); let tree = await p.settle(); assert.equal(p.states.registros.length, 10); assert.equal(p.states.summary.totalRegistros, 31);

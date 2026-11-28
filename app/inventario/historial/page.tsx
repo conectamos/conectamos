@@ -10,7 +10,7 @@ import styles from "./history.module.css";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { etiquetaEstadoInventario } from "@/lib/prestamos";
-import { esRolBodega } from "@/lib/access-control";
+import { puedeAccederCierre, esRolBodega } from "@/lib/access-control";
 import BodegaHistory from "./bodega-history";
 
 type SearchParams = Promise<{ imei?: string }>;
@@ -873,7 +873,7 @@ export default async function HistorialInventarioPage(props: {
     { href: "/inventario", icon: "inventory", label: "Inventario" },
     { href: "/prestamos", icon: "loans", label: "Préstamos" },
     { href: "/caja", icon: "cash", label: "Caja" },
-    { href: "/cierre", icon: "reports", label: "CIERRE" },
+    ...(puedeAccederCierre(user) ? [{ href: "/cierre", icon: "reports", label: "CIERRE" } satisfies NavigationItem] : []),
     {
       href: "/dashboard/aprobaciones",
       icon: "approvals",

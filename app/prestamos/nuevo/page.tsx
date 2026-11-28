@@ -1,5 +1,7 @@
 "use client";
 
+import { puedeAccederCierre } from "@/lib/access-control";
+
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { getBodegaNavigation } from "@/lib/bodega-navigation";
@@ -22,6 +24,7 @@ type SessionUser = {
   sedeNombre: string;
   rolId: number;
   rolNombre: string;
+  perfilTipo?: string | null;
 };
 
 type Sede = {
@@ -330,7 +333,7 @@ export default function NuevoPrestamoPage() {
     <div className="min-h-screen bg-[#f5f6f8] font-[Arial,Helvetica,sans-serif] text-slate-950">
       <DashboardSidebar
         activeHref="/prestamos"
-        includeCierre={!esBodega}
+        includeCierre={!esBodega && puedeAccederCierre(user)}
         coverageLabel={cobertura}
         items={navigationItems}
       />

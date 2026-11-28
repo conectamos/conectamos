@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { esRolAdministrativo } from "@/lib/access-control";
+import { esRolAdministrativo, puedeAccederCierre } from "@/lib/access-control";
 import { BrandSalesReportError, getBrandSalesReport } from "@/lib/brand-sales-report";
 import { requireSessionPage } from "@/lib/page-access";
 import BrandsReport from "./brands-report";
@@ -17,6 +17,7 @@ export default async function TopMarcasVendidasPage({ searchParams }: {
   });
   const sedeId = coberturaAplicada.sedeId === null ? "TODAS" : String(coberturaAplicada.sedeId);
   return <BrandsReport key={`${resumen.periodo.key}:${sedeId}`}
+    puedeVerCierre={puedeAccederCierre(session)}
     usuario={{ nombre: session.nombre || session.usuario || "Administrador", rolNombre: session.rolNombre }}
     consulta={{ period: resumen.periodo.key, periodLabel: resumen.periodo.label, sedeId, cobertura: coberturaAplicada.nombre }}
     sedes={coberturas} ventas={resumen.ventas} marcas={resumen.topMarcasVendidas}

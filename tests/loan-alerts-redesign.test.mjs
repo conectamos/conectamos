@@ -218,13 +218,14 @@ test("el fallo de lectura devuelve error en lugar de un conjunto vacío de alert
   assert.equal(p.calls.length, 1);
 });
 
-test("la interfaz conserva Préstamos activo, navegación autorizada, CIERRE y el usuario con cierre de sesión", async () => {
+test("la interfaz conserva Préstamos y usuario, y limita CIERRE a perfiles autorizados", async () => {
   for (const user of [administrator, auditor, supervisor]) {
     const p = pageProbe({ user }); const tree = await p.ready(); const nodes = flatten(tree), links = nodes.filter(node => node.type === "a");
     assert.ok(!nodes.some(node => node.props?.["data-old-sidebar"]));
     assert.ok(nodes.some(node => node.type === "nav" && node.props["aria-label"] === "Navegación principal"));
     assert.ok(links.some(node => node.props.href === "/prestamos" && node.props["aria-current"] === "page"));
-    for (const href of ["/dashboard", "/ventas", "/inventario", "/prestamos", "/caja", "/cierre", "/dashboard/aprobaciones"]) assert.ok(links.some(node => node.props.href === href), `Falta ${href}`);
+    for (const href of ["/dashboard", "/ventas", "/inventario", "/prestamos", "/caja", "/dashboard/aprobaciones"]) assert.ok(links.some(node => node.props.href === href), `Falta ${href}`);
+    assert.equal(links.some(node => node.props.href === "/cierre"), user !== supervisor);
     assert.equal(links.some(node => node.props.href === "/dashboard/sedes"), user !== supervisor);
     assert.ok(links.some(node => node.props.href === (user === supervisor ? "/dashboard/analitico" : "/dashboard/reportes")));
     assert.ok(text(tree).includes(user.nombre)); assert.ok(namedButton(tree, "Cerrar sesión"));

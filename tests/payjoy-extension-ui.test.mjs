@@ -42,7 +42,7 @@ function getButton(tree, label) {
   assert.ok(button, `No se encontró el botón ${label}`);
   return button;
 }
-function probe({ initial = {}, initialDeviceTag, canManage = true, fetchImpl, navigation, session } = {}) {
+function probe({ initial = {}, initialDeviceTag, canManage = true, fetchImpl, navigation, session, includeCierre = false } = {}) {
   const state = { ...initial }; const refs = []; const effects = []; const calls = [];
   let stateIndex = 0; let refIndex = 0; let collectEffects = true;
   const imports = {
@@ -71,7 +71,7 @@ function probe({ initial = {}, initialDeviceTag, canManage = true, fetchImpl, na
   }, { randomUUID }, () => 0);
   const render = () => {
     stateIndex = 0; refIndex = 0;
-    const tree = resolve(loaded.exports.default({ canManage, navigation, initialDeviceTag, session: { nombre: "Asesor QA", sedeNombre: "Sede QA", ...session } }));
+    const tree = resolve(loaded.exports.default({ canManage, navigation, includeCierre, initialDeviceTag, session: { nombre: "Asesor QA", sedeNombre: "Sede QA", ...session } }));
     collectEffects = false; return tree;
   };
   return { state, calls, render, mount: async () => { render(); effects.forEach(fn => fn()); await settle(); return render(); } };
@@ -305,7 +305,7 @@ test("la navegación administrativa conserva todos sus destinos y mantiene PayJo
     { href: "/dashboard/sedes", icon: "settings", label: "Configuración" },
     { href: "/vendedor/payjoy/extensiones", icon: "clock", label: "Extensiones PayJoy" },
   ];
-  const ui = probe({ navigation, session: { roleLabel: "Administrador" } });
+  const ui = probe({ navigation, includeCierre: true, session: { roleLabel: "Administrador" } });
   const tree = await ui.mount();
   const nav = elements(tree).find(node => node.type === "nav" && node.props["aria-label"] === "Navegación principal");
   const links = elements(nav).filter(node => node.type === "a");

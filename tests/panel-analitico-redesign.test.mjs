@@ -223,7 +223,8 @@ test("la navegación conserva Reportes activo, accesos autorizados y cierre de s
     assert.ok(nodes.some(node => node.type === "nav" && node.props["aria-label"] === "Navegación principal"));
     const reportHref = user === supervisor ? "/dashboard/analitico" : "/dashboard/reportes";
     assert.ok(links.some(node => node.props.href === reportHref && node.props["aria-current"] === "page"));
-    for (const href of ["/dashboard", "/ventas", "/inventario", "/prestamos", "/caja", "/cierre", "/dashboard/aprobaciones"]) assert.ok(links.some(node => node.props.href === href), `Falta ${href}`);
+    for (const href of ["/dashboard", "/ventas", "/inventario", "/prestamos", "/caja", "/dashboard/aprobaciones"]) assert.ok(links.some(node => node.props.href === href), `Falta ${href}`);
+    assert.equal(links.some(node => node.props.href === "/cierre"), user !== supervisor);
     assert.equal(links.some(node => node.props.href === "/dashboard/sedes"), user !== supervisor);
     assert.ok(text(tree).includes(user.nombre)); assert.ok(text(tree).includes(user.rolNombre)); assert.ok(namedButton(tree, "Cerrar sesión")); p.unmount();
   }

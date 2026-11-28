@@ -13,6 +13,7 @@ import styles from "./brands.module.css";
 export type BrandRankingItem = { nombre: string; total: number; porcentaje: number };
 export type BrandSedeItem = BrandRankingItem & { sedeId: number };
 export type BrandsReportProps = {
+  puedeVerCierre: boolean;
   usuario: { nombre: string; rolNombre: string };
   consulta: { period: string; periodLabel: string; sedeId: string; cobertura: string };
   sedes: { id: number; nombre: string }[];
@@ -26,7 +27,7 @@ export type BrandsReportProps = {
 const numero = (valor: number) => Number(valor || 0).toLocaleString("es-CO");
 const porcentaje = (valor: number) => `${Number(valor || 0).toLocaleString("es-CO", { maximumFractionDigits: 1 })}%`;
 const capitalize = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
-const navigationItems: { href: string; icon: DashboardIconName; label: string }[] = [
+const baseNavigationItems: { href: string; icon: DashboardIconName; label: string }[] = [
   { href: "/dashboard", icon: "home", label: "Inicio" },
   { href: "/ventas", icon: "sales", label: "Ventas" },
   { href: "/inventario", icon: "inventory", label: "Inventario" },
@@ -51,7 +52,8 @@ function Participation({ value }: { value: number }) {
   return <div className={styles.participation}><span className={styles.barTrack} aria-hidden="true"><span className={styles.barFill} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} /></span><span>{porcentaje(value)}</span></div>;
 }
 
-export default function BrandsReport({ usuario, consulta, sedes, ventas, marcas, referencias, detalles, referenciasPorMarca = {} }: BrandsReportProps) {
+export default function BrandsReport({ puedeVerCierre, usuario, consulta, sedes, ventas, marcas, referencias, detalles, referenciasPorMarca = {} }: BrandsReportProps) {
+  const navigationItems = baseNavigationItems.filter(item => item.href !== "/cierre" || puedeVerCierre);
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [marcaActiva, setMarcaActiva] = useState<BrandRankingItem | null>(null);

@@ -1,5 +1,7 @@
 "use client";
 
+import { puedeAccederCierre } from "@/lib/access-control";
+
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import FinancialPasswordSettings from "./_components/financial-password-settings";
@@ -24,6 +26,7 @@ type SessionUser = {
   sedeNombre: string;
   rolId: number;
   rolNombre: string;
+  perfilTipo?: string | null;
 };
 type Sede = { id: number; nombre: string };
 type CorteFinanciero = {
@@ -197,7 +200,7 @@ export default function PanelFinancieroPage() {
 
   return (
     <div className={styles.page}>
-      <DashboardSidebar activeHref="/caja" coverageLabel={coberturaActual} items={navigationItems} appearance="financial" />
+      <DashboardSidebar includeCierre={puedeAccederCierre(user)} activeHref="/caja" coverageLabel={coberturaActual} items={navigationItems} appearance="financial" />
       <div className={styles.content}>
         <main className={styles.main}>
           <header className={styles.header}>

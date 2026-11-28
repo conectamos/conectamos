@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { esRolAdministrativo } from "@/lib/access-control";
+import { puedeAccederCierre, esRolAdministrativo } from "@/lib/access-control";
 import { requireSessionPage } from "@/lib/page-access";
 import {
   DashboardSidebar,
@@ -45,7 +45,7 @@ export default async function SumasPayBatchPage() {
 
   return (
     <div className="min-h-screen bg-[#f5f6f8] font-[Arial,Helvetica,sans-serif] text-slate-950">
-      <DashboardSidebar
+      <DashboardSidebar includeCierre={puedeAccederCierre(session)}
         activeHref="/caja"
         coverageLabel="Todas las sedes"
         items={navigationItems}

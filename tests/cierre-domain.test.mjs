@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
+import { modules } from "./cierre-test-helpers.mjs";
+const {
   aggregateCredits, bogotaDayKey, canonicalFinancialName, deduplicateCredits,
   normalizeCreditStatus, projectLocalSaleCredits, resolveCierrePeriod, resolveCierreSede,
-} from "../lib/cierre-domain.ts";
+} = modules({}).load("lib/cierre-domain.ts");
 
 const today = new Date("2026-10-13T03:30:00Z"); // Still Oct 12 in Colombia.
 const sale = (overrides = {}) => ({ id: 1, idVenta: "VTA-1", sedeId: 2,
@@ -171,7 +172,7 @@ test("detalle, resumen y totales comparten filtro; paginar diez no recorta el to
 test("solo administrador obtiene global; sede autenticada también rige exportaciones", () => {
   assert.equal(resolveCierreSede({ rolNombre: "ADMIN", sedeId: 2 }), null);
   assert.equal(resolveCierreSede({ perfilTipo: "ADMINISTRADOR", sedeId: 2 }, "5"), 5);
-  for (const role of ["SUPERVISOR", "AUDITOR", "VENDEDOR"]) {
+  for (const role of ["AUDITOR", "BODEGA", "FACTURADOR", "APOYO_OPERATIVO"]) {
     assert.equal(resolveCierreSede({ rolNombre: role, sedeId: 2 }), 2);
     assert.equal(resolveCierreSede({ rolNombre: role, sedeId: 2 }, "2"), 2);
     assert.throws(() => resolveCierreSede({ rolNombre: role, sedeId: 2 }, "3"), (error) => error.status === 403);

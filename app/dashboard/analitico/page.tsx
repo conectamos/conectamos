@@ -7,6 +7,7 @@ import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_componen
 import type { NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import { useLiveRefresh } from "@/lib/use-live-refresh";
+import { puedeAccederCierre } from "@/lib/access-control";
 import styles from "./analytics.module.css";
 
 type Metric = { actual: number; anterior: number; diferencia: number; porcentaje: number | null };
@@ -192,7 +193,7 @@ export default function PanelAnaliticoPage() {
     { href: "/inventario", icon: "inventory", label: "Inventario" },
     { href: "/prestamos", icon: "loans", label: "Préstamos" },
     { href: "/caja", icon: "cash", label: "Caja" },
-    { href: "/cierre", icon: "reports", label: "CIERRE" },
+    ...(puedeAccederCierre(user) ? [{ href: "/cierre", icon: "reports" as const, label: "CIERRE" }] : []),
     { href: "/dashboard/aprobaciones", icon: "approvals", label: "Aprobaciones" },
     { href: reportHref, icon: "reports", label: "Reportes" },
     ...(esAdmin ? [{ href: "/dashboard/sedes", icon: "settings", label: "Configuración" } satisfies NavigationItem] : []),

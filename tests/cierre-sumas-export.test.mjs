@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import ExcelJS from "exceljs";
-import { modules, database, credit, admin, supervisor } from "./cierre-test-helpers.mjs";
+import { modules, database, credit, admin, branchReader } from "./cierre-test-helpers.mjs";
 
 const date = new Date("2026-09-12T05:00:00Z");
 function sumas(id, changes = {}) {
@@ -54,7 +54,7 @@ test("Excel SUMASPAY totaliza sólo API efectiva sin comparaciones locales", asy
 });
 
 test("Excel SUMASPAY de sede no expone los créditos sin sede o pendientes ajenos", async () => {
-  const book = await workbook(supervisor);
+  const book = await workbook(branchReader);
   assert.equal(book.getWorksheet("Créditos").rowCount, 2);
   const summary = book.getWorksheet("Cierre").getSheetValues().find((row) => row?.[1] === "SUMASPAY");
   assert.equal(summary[2], 1);

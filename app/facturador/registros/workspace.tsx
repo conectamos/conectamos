@@ -10,6 +10,7 @@ import DashboardIcon, {
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import styles from "./workspace.module.css";
 import {
+  puedeAccederCierre,
   esAdministradorCentral,
   esPerfilAdministrativo,
   esPerfilFacturador,
@@ -1286,7 +1287,7 @@ export default function FacturadorRegistrosWorkspace({
         { href: "/inventario", icon: "inventory", label: "Inventario" },
         { href: "/prestamos", icon: "loans", label: "Préstamos" },
         { href: "/caja", icon: "cash", label: "Caja" },
-        { href: "/cierre", icon: "reports", label: "CIERRE" },
+        ...(puedeAccederCierre(session) ? [{ href: "/cierre", icon: "reports", label: "CIERRE" } satisfies NavigationItem] : []),
         {
           href: "/dashboard/aprobaciones",
           icon: "approvals",
@@ -1301,7 +1302,7 @@ export default function FacturadorRegistrosWorkspace({
       ]
     : [
         { href: "/dashboard", icon: "home", label: "Inicio" },
-        { href: "/cierre", icon: "reports", label: "CIERRE" },
+        ...(puedeAccederCierre(session) ? [{ href: "/cierre", icon: "reports", label: "CIERRE" } satisfies NavigationItem] : []),
         {
           href: "/facturador/registros",
           icon: "document",

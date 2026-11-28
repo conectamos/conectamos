@@ -55,18 +55,20 @@ test("ADMIN y AUDITOR conservan sus módulos operativos y el acceso PayJoy sin d
     const element = await pageFor({ ...baseSession, rolNombre, perfilTipo: null, perfilId: null, perfilNombre: null, perfilTipoLabel: null });
     assert.deepEqual(hrefs(element), expected);
     assert.equal(element.props.canManage, true);
+    assert.equal(element.props.includeCierre, true);
     assert.equal(element.props.session.nombre, baseSession.nombre);
     assert.equal(element.props.session.roleLabel, rolNombre);
   }
 });
 
 test("el perfil vendedor prevalece sobre ADMIN y no recibe enlaces operativos ni búsqueda de registros ajenos", async () => {
-  const expected = ["/dashboard", "/cierre", "/vendedor/registros", "/vendedor/lista-negra", "/vendedor/lista-precios", EXTENSIONS];
+  const expected = ["/dashboard", "/vendedor/registros", "/vendedor/lista-negra", "/vendedor/lista-precios", EXTENSIONS];
   for (const rolNombre of ["ADMIN", "AUDITOR", "SEDE"]) {
     const element = await pageFor({ ...baseSession, rolNombre, perfilTipo: "VENDEDOR", perfilTipoLabel: "Vendedora" });
     assert.deepEqual(hrefs(element), expected);
     assert.equal(element.props.canManage, true);
     assert.equal(element.props.session.roleLabel, "Vendedora");
+    assert.equal(element.props.includeCierre, false);
   }
 });
 
@@ -76,16 +78,16 @@ test("apoyo operativo conserva Radar y sus herramientas comerciales sin heredar 
   assert.equal(element.props.navigation.find(item => item.href === "/vendedor/registros").label, "Registrar ventas");
 });
 
-test("supervisor conserva módulos de su sede y Panel analítico, sin Configuración administrativa", async () => {
+test("supervisor conserva módulos de su sede y Panel analítico, sin CIERRE ni Configuración administrativa", async () => {
   const element = await pageFor(baseSession);
-  assert.deepEqual(hrefs(element), ["/dashboard", "/ventas", "/inventario", "/prestamos", "/caja", "/cierre", "/dashboard/aprobaciones", "/dashboard/analitico", EXTENSIONS]);
+  assert.deepEqual(hrefs(element), ["/dashboard", "/ventas", "/inventario", "/prestamos", "/caja", "/dashboard/aprobaciones", "/dashboard/analitico", EXTENSIONS]);
   assert.equal(element.props.canManage, true);
 });
 
 test("sedes de solo inventario conservan su menú restringido, incluidos stands, sin alterar el acceso administrativo", async () => {
   for (const sedeNombre of ["Stand QA", "SEDE QA"]) {
     const element = await pageFor({ ...baseSession, sedeNombre, sedeSoloInventarioPorCobrar: true });
-    assert.deepEqual(hrefs(element), ["/dashboard", "/inventario", "/prestamos", "/cierre", EXTENSIONS]);
+    assert.deepEqual(hrefs(element), ["/dashboard", "/inventario", "/prestamos", EXTENSIONS]);
     assert.equal(element.props.session.sedeNombre, sedeNombre);
   }
   const admin = await pageFor({ ...baseSession, rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", sedeSoloInventarioPorCobrar: true });

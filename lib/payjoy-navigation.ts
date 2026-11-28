@@ -1,10 +1,10 @@
 import type { requireVendorPage } from "@/lib/page-access";
-import { esPerfilApoyoOperativo, esPerfilRegistroVenta, esRolAdministrativo } from "@/lib/access-control";
+import { puedeAccederCierre, esPerfilApoyoOperativo, esPerfilRegistroVenta, esRolAdministrativo } from "@/lib/access-control";
 import type { NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
 
 export function payJoyNavigationFor(session: Awaited<ReturnType<typeof requireVendorPage>>): NavigationItem[] {
   const home: NavigationItem = { href: "/dashboard", icon: "home", label: "Inicio" };
-  const cierre: NavigationItem = { href: "/cierre", icon: "reports", label: "CIERRE" };
+  const cierre: NavigationItem[] = puedeAccederCierre(session) ? [{ href: "/cierre", icon: "reports", label: "CIERRE" }] : [];
   const payjoy: NavigationItem = { href: "/vendedor/payjoy/extensiones", icon: "clock", label: "Extensiones PayJoy" };
 
   // The selected sales profile keeps its commercial menu even when the base
@@ -12,7 +12,7 @@ export function payJoyNavigationFor(session: Awaited<ReturnType<typeof requireVe
   if (esPerfilRegistroVenta(session.perfilTipo)) {
     return [
       home,
-      cierre,
+      ...cierre,
       { href: "/vendedor/registros", icon: "sales", label: esPerfilApoyoOperativo(session.perfilTipo) ? "Registrar ventas" : "Registrar venta" },
       ...(esPerfilApoyoOperativo(session.perfilTipo)
         ? [{ href: "/dashboard/radar", icon: "radar", label: "Radar" } satisfies NavigationItem]
@@ -29,7 +29,7 @@ export function payJoyNavigationFor(session: Awaited<ReturnType<typeof requireVe
       home,
       { href: "/inventario", icon: "inventory", label: "Inventario" },
       { href: "/prestamos", icon: "loans", label: "Préstamos" },
-      cierre,
+      ...cierre,
       payjoy,
     ];
   }
@@ -40,7 +40,7 @@ export function payJoyNavigationFor(session: Awaited<ReturnType<typeof requireVe
     { href: "/inventario", icon: "inventory", label: "Inventario" },
     { href: "/prestamos", icon: "loans", label: "Préstamos" },
     { href: "/caja", icon: "cash", label: "Caja" },
-    cierre,
+    ...cierre,
     { href: "/dashboard/aprobaciones", icon: "approvals", label: "Aprobaciones" },
     { href: administrative ? "/dashboard/reportes" : "/dashboard/analitico", icon: "reports", label: administrative ? "Reportes" : "Panel analítico" },
     ...(administrative

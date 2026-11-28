@@ -141,6 +141,25 @@ function operationsNavigation(props) {
   return { sidebar: sidebar.items, quick: tools.quickActions, catalog: (tools.groups || tools.toolGroups).flatMap(group => group.links) };
 }
 
+test("CIERRE queda fuera del menú y del catálogo de supervisores, incluso con rol base ADMIN", async () => {
+  for (const identity of [
+    { rolNombre: "SUPERVISOR", perfilTipo: null },
+    { rolNombre: "CAJA", perfilTipo: "SUPERVISOR_TIENDA" },
+    { rolNombre: "ADMIN", perfilTipo: "SUPERVISOR_TIENDA" },
+    { rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", allowed: true },
+    { rolNombre: "AUDITOR", perfilTipo: "AUDITOR", allowed: true },
+  ]) {
+    const result = await runPage({ ...baseSession, ...identity });
+    assert.equal(result.props.canAccessCierre, Boolean(identity.allowed));
+    const navigation = operationsNavigation(result.props);
+    assert.equal(navigation.catalog.some(item => item.href === "/cierre"), Boolean(identity.allowed));
+    if (!identity.allowed) {
+      for (const links of Object.values(navigation)) assert.ok(links.every(item => item.href !== "/cierre"));
+    }
+    assert.ok(navigation.catalog.some(item => item.href === "/caja/cierre-dia"), "Conserva el cierre de caja independiente");
+  }
+});
+
 test("Pago de facturas aparece únicamente para administrador central en menú y herramientas", async () => {
   for (const identity of [
     { rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", allowed: true },

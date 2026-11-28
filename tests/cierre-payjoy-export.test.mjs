@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import ExcelJS from "exceljs";
-import { modules, database, credit, admin, supervisor } from "./cierre-test-helpers.mjs";
+import { modules, database, credit, admin, branchReader } from "./cierre-test-helpers.mjs";
 
 function fixture() {
   const date = new Date("2026-09-15T18:00:00Z");
@@ -60,7 +60,7 @@ test("Excel PAYJOY incluye todos los créditos API sin agregar ventas locales ni
 });
 
 test("Excel PAYJOY de sede no expone datos globales sin sede ni pendientes de otras sedes", async () => {
-  const book = await exportBook(supervisor);
+  const book = await exportBook(branchReader);
   const credits = book.getWorksheet("Créditos");
   assert.equal(credits.rowCount, 3);
   assert.equal(book.getWorksheet("Pendientes PAYJOY"), undefined);

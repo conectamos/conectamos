@@ -1,5 +1,7 @@
 "use client";
 
+import { puedeAccederCierre } from "@/lib/access-control";
+
 import type { FormEvent } from "react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -33,6 +35,7 @@ type SessionUser = {
   usuario: string;
   sedeNombre: string;
   rolNombre: string;
+  perfilTipo?: string | null;
 };
 
 type SummaryMetric = readonly [
@@ -282,7 +285,7 @@ export default function ListaPreciosAdminWorkspace() {
 
   return (
     <div className="min-h-screen bg-[#f5f6f8] font-[Arial,Helvetica,sans-serif] text-slate-950">
-      <DashboardSidebar
+      <DashboardSidebar includeCierre={puedeAccederCierre(user)}
         activeHref="/dashboard/sedes"
         coverageLabel={user?.sedeNombre || "Administración"}
         items={navigationItems}
