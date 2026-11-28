@@ -44,6 +44,7 @@ export default function SalesRoleDashboard({ activity, coverageLabel, earnings, 
   const esApoyo = role === "APOYO_OPERATIVO";
   const navigationItems: NavigationItem[] = [
     { href: "/dashboard", icon: "home", label: "Inicio" },
+    ...(!esApoyo ? [{ href: "/dashboard/crm", icon: "send", label: "CRM" } satisfies NavigationItem] : []),
     ...(esApoyo && canAccessCierre ? [{ href: "/cierre", icon: "reports", label: "CIERRE" } satisfies NavigationItem] : []),
     { href: "/vendedor/registros", icon: "sales", label: esApoyo ? "Registrar ventas" : "Registrar venta" },
     ...(esApoyo ? [{ href: "/dashboard/radar", icon: "radar", label: "Radar" } satisfies NavigationItem] : []),
@@ -52,6 +53,7 @@ export default function SalesRoleDashboard({ activity, coverageLabel, earnings, 
     ...(puedeVerExtensionesPayJoy ? [{ href: "/vendedor/payjoy/extensiones", icon: "clock", label: "Extensiones PayJoy" } satisfies NavigationItem] : []),
   ];
   const quickActions: QuickAction[] = [
+    ...(!esApoyo ? [{ description: "Atender tus clientes y conversaciones", href: "/dashboard/crm", icon: "send", label: "CRM" } satisfies QuickAction] : []),
     { description: esApoyo ? "Iniciar un registro comercial" : "Registrar una venta nueva", href: "/vendedor/registros", icon: "document-add", label: esApoyo ? "Registrar venta" : "Nueva venta", primary: true },
     ...(esApoyo ? [{ description: "Consultar disponibilidad", href: "/dashboard/radar", icon: "radar", label: "Abrir radar" } satisfies QuickAction] : []),
     { description: "Validar información del cliente", href: "/vendedor/lista-negra", icon: "warning", label: "Consultar lista negra" },

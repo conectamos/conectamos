@@ -951,6 +951,7 @@ export default async function DashboardPage({
           esAdmin={esAdmin}
           canManageInvoices={esAdministradorCentral(session)}
           canAccessCierre={puedeAccederCierre(session)}
+          canAccessCrm={esAdministradorCentral(session)}
           esStand={esStand}
           esStandSoloInventario={esStandSoloInventario}
           esSupervisor={esSupervisor}

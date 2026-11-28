@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "test:crm": "node --test tests/crm-*.test.mjs",
+    "db:apply-crm": "prisma db execute --file scripts/apply-crm-schema.sql && node scripts/verify-crm-schema.mjs",
     "dev": "next dev",
     "build": "npm run prisma:generate && next build && npm run test:proveedores:build",
     "start": "next start",
@@ -71,6 +73,7 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.4.1",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19",
@@ -78,6 +81,7 @@
     "@types/web-push": "^3.6.4",
     "eslint": "^9",
     "eslint-config-next": "16.2.3",
+    "jiti": "2.6.1",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

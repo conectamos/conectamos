@@ -1,5 +1,11 @@
 # Publicacion de Conectamos en Railway
 
+## CRM independiente
+
+Antes de habilitar el nuevo CRM, ejecutar `npm run db:apply-crm` con la base propia de CONECTAMOS y realizar el build habitual. La configuración de Meta, el webhook, las variables exclusivas `CRM_WHATSAPP_*`, FFmpeg opcional y las pruebas de activación están en [docs/CRM_IMPLEMENTACION.md](docs/CRM_IMPLEMENTACION.md). Usar número, cuenta y secretos propios de CONECTAMOS.
+
+## Guía general de publicación
+
 Esta guia esta pensada para alguien que no sabe de servidores y quiere publicar la app de la forma mas simple posible.
 
 ## Lo que vas a usar

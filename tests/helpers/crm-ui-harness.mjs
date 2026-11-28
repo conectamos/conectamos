@@ -1,0 +1,69 @@
+// Isolated SSR fixtures for UI verification; never imported by the application.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import ts from "typescript";
+const require = createRequire(import.meta.url);
+const React = require("react"), jsx = require("react/jsx-runtime");
+const { renderToStaticMarkup } = require("react-dom/server");
+export const ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const uiRoot = "app/dashboard/crm/";
+function cssPrefix(name) { return name.split(/[\\/]/).at(-1).replace(".module.css", "").replace(/[^a-z0-9_]/gi,"_"); }
+function compile(path, imports) {
+  const output = ts.transpileModule(readFileSync(join(ROOT, path), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
+  const testModule = { exports: {} };
+  new Function("require", "module", "exports", output)(name => {
+    if (name.endsWith(".module.css")) return { __esModule:true, default:new Proxy({}, { get:(_target,key)=>`${cssPrefix(name)}_${String(key)}` }) };
+    if (!(name in imports)) throw new Error(`Unexpected UI test import: ${name} in ${path}`);
+    return imports[name];
+  }, testModule, testModule.exports);
+  return testModule.exports;
+}
+const Link = { __esModule:true, default:({ children,...props }) => React.createElement("a", props, children) };
+const Image = { __esModule:true, default:props => { const safe={...props}; delete safe.priority;delete safe.unoptimized;return React.createElement("img",safe); } };
+const Icon = { __esModule:true, default:() => React.createElement("svg", {"aria-hidden":"true",width:20,height:20,viewBox:"0 0 24 24"},React.createElement("path",{d:"M4 12h16M12 4v16",stroke:"currentColor",fill:"none"})) };
+const modules = () => ({ "react/jsx-runtime":jsx, "next/link":Link, "next/image":Image, "../_components/dashboard-icon":Icon });
+const constantModule = compile("lib/crm-types.ts", {});
+export const stages = constantModule.CRM_STAGES;
+const id = "11111111-1111-4111-8111-111111111111";
+const now = Date.parse("2026-11-28T17:00:00Z");
+export const actors = {
+  admin:{userId:1,profileId:1,key:"profile:1",name:"Administración · prueba aislada",central:true,sedeId:1},
+  advisor:{userId:2,profileId:2,key:"profile:2",name:"Asesor · prueba aislada",central:false,sedeId:1},
+};
+const conversation = { id, contactId:"22222222-2222-4222-8222-222222222222",name:"Contacto de prueba aislada con nombre extenso",phone:"573000000000",status:"open",stage:"en_estudio_credito",channel:"whatsapp",assigneeProfileId:2,assigneeName:actors.advisor.name,sedeId:1,version:4,lastInboundAt:"2026-11-28T16:59:00Z",waitingSince:"2026-11-28T16:59:00Z",lastContactAt:"2026-11-28T16:59:00Z",createdAt:"2026-11-26T16:00:00Z",updatedAt:"2026-11-28T16:59:00Z",preview:"Mensaje de prueba para validar líneas extensas y distribución responsive.",tags:["Prueba de presentación"] };
+const team = [{ profileId:2,key:"profile:2",name:actors.advisor.name,active:true,enabled:true,available:true,online:true,sedeIds:[1],assigned:4,attended:3,sales:1,conversion:25,averageResponseSeconds:83 }];
+function inbox(actor) { return {schemaReady:true,conversations:[conversation],total:1,page:1,pageSize:40,metrics:{pending:1,open:1,closed:0,mine:1,unassigned:0,unanswered:1,attended:3,sales:1,conversion:25},team,quickReplies:[{id:"33333333-3333-4333-8333-333333333333",title:"Saludo de prueba",text:"Respuesta de prueba para verificar el selector.",approvedBy:"Administración de prueba",approvedAt:"2026-11-28T12:00:00Z"}],actor,integration:{configured:true,canSend:true,canAudio:false,canTemplates:true,message:"Canal configurado en el escenario de prueba aislado."}}; }
+function detail(central=false) { return {conversation,messages:[{id:"44444444-4444-4444-8444-444444444444",direction:"inbound",text:"Mensaje de prueba recibido, con suficiente contenido para revisar el ajuste del texto.",author:null,sentAt:"2026-11-28T16:58:00Z",deliveryStatus:"delivered",deliveryError:null,canReplyTo:true},{id:"55555555-5555-4555-8555-555555555555",direction:"outbound",text:"Respuesta de prueba con estado real de entrega representado por el fixture.",author:actors.advisor.name,sentAt:"2026-11-28T16:59:00Z",deliveryStatus:"delivered",deliveryError:null,canReplyTo:true}],notes:[{id:"66666666-6666-4666-8666-666666666666",text:"Nota de prueba para revisar el panel lateral.",author:actors.advisor.name,createdAt:"2026-11-28T16:50:00Z"}],tasks:[{id:"77777777-7777-4777-8777-777777777777",title:"Tarea de prueba aislada",dueAt:"2026-11-29T16:00:00Z",completedAt:null,author:actors.advisor.name}],permissions:{manage:true,assign:central,canSend:true},messaging:{canReply:true,windowExpiresAt:"2026-11-29T16:59:00Z",reason:null},historyTruncated:false,notesTruncated:false,tasksTruncated:false}; }
+export function renderWorkspace(name) {
+  const actor = name.startsWith("admin") ? actors.admin : actors.advisor;
+  const hasDetail = ["advisor-chat","advisor-contact","advisor-expired","advisor-uncertain","advisor-bogota","admin-chat"].includes(name);
+  const data = inbox(actor), chat = detail(actor.central);
+  if (name === "advisor-empty") { data.conversations=[];data.total=0; }
+  if (name === "advisor-expired") { chat.messaging={canReply:false,windowExpiresAt:"2026-11-27T16:00:00Z",reason:"La ventana de respuesta terminó."}; }
+  if (name === "advisor-bogota") { chat.messages[0].sentAt="2026-11-28T23:59:00Z";chat.messages[1].sentAt="2026-11-29T00:01:00Z"; }
+  const fixtureStates = {0:data,1:hasDetail?chat:null,2:hasDetail?id:null,4:actor.central?"all":"mine",8:name==="admin-team"?"team":"inbox",9:name==="advisor-contact",10:false,11:false,19:"connected",21:now};
+  if (name === "advisor-uncertain") fixtureStates[16] = {[id]:{text:"Borrador de prueba sin resultado confirmado",file:null,quote:null,requestId:"88888888-8888-4888-8888-888888888888",version:4,locked:true,outcome:"pending",error:"Envío pendiente de confirmación."}};
+  let call = 0;
+  const mockReact = {...React,useState:init => {const index=call++;return [Object.hasOwn(fixtureStates,index)?fixtureStates[index]:typeof init==="function"?init():init,()=>{}];},useEffect(){},useRef:initial=>({current:initial}),useCallback:callback=>callback};
+  const common={...modules(),react:mockReact};
+  const ui = compile(`${uiRoot}crm-ui.tsx`,common);
+  const imports={...common,"./crm-ui":ui,"@/lib/crm-types":constantModule};
+  imports["./image-viewer"] = compile(`${uiRoot}image-viewer.tsx`,imports);
+  imports["./composer-tools"] = compile(`${uiRoot}composer-tools.tsx`,imports);
+  imports["./quick-replies"] = compile(`${uiRoot}quick-replies.tsx`,imports);
+  imports["@/lib/crm-template-types"] = compile("lib/crm-template-types.ts",{});
+  imports["./template-composer"] = compile(`${uiRoot}template-composer.tsx`,imports);
+  const Component = compile(`${uiRoot}workspace.tsx`,imports).default;
+  return renderToStaticMarkup(React.createElement(Component,{actor}));
+}
+export function renderSalesRole(role) {
+  const imports={...modules(),react:React,"./dashboard-icon":Icon,"@/app/ventas/_components/sales-dashboard-parts":{SalesProfile:()=>null}};
+  const Component=compile("app/dashboard/_components/sales-role-dashboard.tsx",imports).default;
+  const earnings={ventasMes:1,puestoActual:1,totalGanado:1,totalVentasConComision:1,valorBonoPorVenta:1,periodoLabel:"Prueba",bolsaHabilitada:true};
+  return renderToStaticMarkup(React.createElement(Component,{role,roleLabel:"Perfil de prueba",usuario:"Prueba",coverageLabel:"Sede de prueba",earnings,activity:{registrosPeriodo:1,pendientes:0,convertidos:1}}));
+}
+export function qaCss() {
+  return ["crm.module.css","composer-tools.module.css","image-viewer.module.css"].map(name=>readFileSync(join(ROOT,uiRoot,name),"utf8").replace(/\.([_a-zA-Z][\w-]*)/g,(_full,key)=>`.${cssPrefix(name)}_${key}`).replace(/:global\(([^)]+)\)/g,"$1")).join("\n");
+}

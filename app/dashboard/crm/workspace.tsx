@@ -1,0 +1,268 @@
+"use client";
+
+// Conversation layout, safe send recovery, media previews and race guards adapted
+// from FINSERPAY's advanced Atención. Data and channel configuration stay local.
+import Image from "next/image";
+import Link from "next/link";
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import DashboardIcon from "../_components/dashboard-icon";
+import { CRM_STAGES, type CrmAdvisor, type CrmDetail, type CrmFilters, type CrmInbox, type CrmMessage, type CrmMutation, type CrmPublicActor, type CrmStage } from "@/lib/crm-types";
+import { Button } from "./crm-ui";
+import ImageViewer from "./image-viewer";
+import ComposerTools from "./composer-tools";
+import QuickReplies from "./quick-replies";
+import TemplateComposer from "./template-composer";
+import styles from "./crm.module.css";
+
+type Integration = { configured: boolean; canSend: boolean; message: string; canAudio?: boolean; canTemplates?: boolean };
+type Inbox = CrmInbox & { integration?: Integration };
+type Draft = { text: string; file: File | null; quote: CrmMessage | null; requestId: string | null; version: number | null; locked: boolean; outcome: "missing" | "failed" | "pending" | null; error: string };
+const emptyDraft: Draft = { text: "", file: null, quote: null, requestId: null, version: null, locked: false, outcome: null, error: "" };
+function separateText(file: File | null) { return Boolean(file && (file.type.startsWith("audio/") || file.type === "application/ogg" || file.type === "image/webp")); }
+const statusNames = { pending: "Pendiente", open: "En atención", closed: "Cerrada" };
+const filters: { value: CrmFilters["filter"]; label: string }[] = [{ value: "all", label: "Todas" }, { value: "mine", label: "Mi bandeja" }, { value: "unassigned", label: "Sin asignar" }, { value: "pending", label: "Pendientes" }, { value: "open", label: "En atención" }, { value: "closed", label: "Cerradas" }, { value: "attended", label: "Atendidas" }, { value: "unanswered", label: "Sin responder" }];
+const supportedTypes = ["image/jpeg", "image/png", "image/webp", "application/pdf", "audio/aac", "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/mpeg", "audio/mp3", "audio/amr", "audio/ogg", "application/ogg", "video/mp4", "video/3gpp"];
+const accepted = new Set(["accepted", "sent", "delivered", "read"]);
+const deliveryNames: Record<string, string> = { queued: "En cola", sending: "Enviando", accepted: "Aceptado por WhatsApp", sent: "Enviado", delivered: "Entregado", read: "Leído", failed: "No enviado", uncertain: "Por confirmar" };
+const dateFormatter = new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+const timeFormatter = new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", hour: "2-digit", minute: "2-digit" });
+const dayFormatter = new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", year: "numeric", month: "short", day: "2-digit" });
+function messageDay(value: string) { return Number.isFinite(Date.parse(value)) ? dayFormatter.format(new Date(value)) : "Fecha no disponible"; }
+function date(value: string | null | undefined, short = false) { return value && Number.isFinite(Date.parse(value)) ? (short ? timeFormatter : dateFormatter).format(new Date(value)) : "—"; }
+function initials(name: string) { return name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase() || "C"; }
+function errorText(error: unknown) { return error instanceof Error ? error.message : "No se pudo completar la solicitud."; }
+function responseTime(seconds: number | null) { if (seconds === null) return "Sin datos"; return seconds < 60 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`; }
+function validation(draft: Draft) {
+  if (!draft.text.trim() && !draft.file) return "Escribe un mensaje o adjunta un archivo.";
+  if (draft.file) {
+    if (!supportedTypes.includes(draft.file.type)) return "Usa una imagen JPG/PNG/WEBP, PDF, audio o video compatible.";
+    const max = draft.file.type === "image/webp" ? 500 * 1024 : draft.file.type.startsWith("image/") ? 5 * 1024 * 1024 : 16 * 1024 * 1024;
+    if (!draft.file.size || draft.file.size > max) return draft.file.type.startsWith("image/") ? "La imagen supera el tamaño permitido (JPG/PNG: 5 MB; sticker WEBP: 500 KB)." : "El archivo debe pesar entre 1 byte y 16 MB.";
+  }
+  if (draft.text.length > (draft.file && !separateText(draft.file) ? 1024 : 4096)) return draft.file && !separateText(draft.file) ? "El texto de un archivo admite hasta 1.024 caracteres." : "El mensaje admite hasta 4.096 caracteres.";
+  return null;
+}
+class ApiError extends Error { constructor(message: string, readonly status: number) { super(message); } }
+async function api<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(url, { ...init, cache: "no-store", credentials: "same-origin", headers: { ...(typeof init.body === "string" ? { "Content-Type": "application/json" } : {}), ...init.headers } });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) throw new ApiError(typeof body?.error === "string" ? body.error : "No se pudo completar la solicitud.", response.status);
+  return body as T;
+}
+function mediaUrl(value: string | null | undefined) { return typeof value === "string" && /^\/api\/crm\/[0-9a-f-]{36}\/messages\/[0-9a-f-]{36}\/media$/i.test(value) ? value : null; }
+
+export default function CrmWorkspace({ actor }: { actor: CrmPublicActor }) {
+  const [inbox, setInbox] = useState<Inbox | null>(null), [detail, setDetail] = useState<CrmDetail | null>(null);
+  const [selected, setSelected] = useState<string | null>(null), [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<CrmFilters["filter"]>(actor.central ? "all" : "mine");
+  const [stage, setStage] = useState(""), [advisor, setAdvisor] = useState(""), [page, setPage] = useState(1);
+  const [view, setView] = useState<"inbox" | "team">("inbox"), [showContact, setShowContact] = useState(false);
+  const [loading, setLoading] = useState(true), [detailLoading, setDetailLoading] = useState(false), [busy, setBusy] = useState(false);
+  const [error, setError] = useState(""), [detailError, setDetailError] = useState(""), [notice, setNotice] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({}), [available, setAvailable] = useState(false), [presenceBusy, setPresenceBusy] = useState(false);
+  const [live, setLive] = useState<"connecting" | "connected" | "reconnecting">("connecting");
+  const [viewer, setViewer] = useState<{ url: string; name: string } | null>(null), [now, setNow] = useState(() => Date.now());
+  const selectedRef = useRef<string | null>(null), mounted = useRef(true), locked = useRef(false), accessBlocked = useRef(false);
+  const listRequest = useRef(0), detailRequest = useRef(0), currentDetail = useRef<CrmDetail | null>(null), availableRef = useRef(false);
+  const operations = useRef(new Set<AbortController>()), mutationIntent = useRef<{ payload: string; id: string } | null>(null);
+  const messages = useRef<HTMLDivElement>(null), followLatest = useRef(true), chatHeading = useRef<HTMLHeadingElement>(null);
+  currentDetail.current = detail;
+  const draft = selected ? drafts[selected] || emptyDraft : emptyDraft;
+  const me = inbox?.team.find(item => item.profileId === actor.profileId);
+  const canReply = Boolean(detail?.permissions.canSend && detail.messaging.canReply && Date.parse(detail.messaging.windowExpiresAt || "") > now);
+
+  const clearAccess = useCallback((message: string, global = false) => {
+    ++detailRequest.current; selectedRef.current = null; currentDetail.current = null;
+    setSelected(null); setDetail(null); setDrafts({}); setViewer(null); setDetailError(message); setShowContact(false);
+    if (global) { accessBlocked.current = true; ++listRequest.current; setInbox(null); setError(message); }
+  }, []);
+  const handleAccess = useCallback((failure: unknown) => {
+    if (!(failure instanceof ApiError) || ![401, 403, 404].includes(failure.status)) return false;
+    clearAccess(errorText(failure), failure.status !== 404); return true;
+  }, [clearAccess]);
+  const loadInbox = useCallback(async (quiet = false, signal?: AbortSignal) => {
+    if (accessBlocked.current) return;
+    const request = ++listRequest.current;
+    if (!quiet) setLoading(true);
+    try {
+      const query = new URLSearchParams({ search, filter, page: String(page), ...(stage ? { stage } : {}), ...(advisor && actor.central ? { assigneeProfileId: advisor } : {}) });
+      const result = await api<Inbox>(`/api/crm?${query}`, { signal });
+      if (mounted.current && !signal?.aborted && request === listRequest.current) { if (result.actor.key !== actor.key) { clearAccess("La sesión cambió. Vuelve a abrir el CRM.", true); return; } setInbox(result); setError(""); }
+    } catch (failure) { if (mounted.current && !signal?.aborted && request === listRequest.current && !handleAccess(failure)) setError(errorText(failure)); }
+    finally { if (mounted.current && !signal?.aborted && request === listRequest.current) setLoading(false); }
+  }, [search, filter, page, stage, advisor, actor.central, actor.key, clearAccess, handleAccess]);
+  const loadDetail = useCallback(async (id: string, quiet = false, signal?: AbortSignal) => {
+    if (accessBlocked.current) return;
+    const request = ++detailRequest.current;
+    if (!quiet) setDetailLoading(true);
+    try {
+      const result = await api<CrmDetail>(`/api/crm/${encodeURIComponent(id)}`, { signal });
+      if (mounted.current && !signal?.aborted && request === detailRequest.current && selectedRef.current === id) { setDetail(result); setDetailError(""); }
+    } catch (failure) { if (mounted.current && !signal?.aborted && request === detailRequest.current && selectedRef.current === id && !handleAccess(failure)) { setDetailError(errorText(failure)); if (!quiet) setDetail(null); } }
+    finally { if (mounted.current && !signal?.aborted && request === detailRequest.current) setDetailLoading(false); }
+  }, [handleAccess]);
+  const refresh = useCallback(() => { if (!accessBlocked.current && !locked.current) { void loadInbox(true); if (selectedRef.current) void loadDetail(selectedRef.current, true); } }, [loadInbox, loadDetail]);
+
+  useEffect(() => { mounted.current = true; const pending = operations.current; return () => { mounted.current = false; pending.forEach(controller => controller.abort()); }; }, []);
+  useEffect(() => { const controller = new AbortController(); const timer = setTimeout(() => void loadInbox(false, controller.signal), 250); return () => { clearTimeout(timer); controller.abort(); }; }, [loadInbox]);
+  useEffect(() => { if (!selected) return; const controller = new AbortController(); const timer = setTimeout(() => void loadDetail(selected, false, controller.signal), 0); return () => { clearTimeout(timer); controller.abort(); }; }, [selected, loadDetail]);
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 15000); return () => clearInterval(timer); }, []);
+  useEffect(() => { if (detail && selectedRef.current === detail.conversation.id && followLatest.current) messages.current?.scrollTo({ top: messages.current.scrollHeight }); }, [detail]);
+  useEffect(() => { if (selected) chatHeading.current?.focus({ preventScroll: true }); }, [selected]);
+  useEffect(() => {
+    let source: EventSource | null = null, disposed = false, scheduled: ReturnType<typeof setTimeout> | null = null;
+    const readable = () => document.visibilityState === "visible" && navigator.onLine && !accessBlocked.current;
+    const invalidate = () => { if (!readable() || scheduled) return; scheduled = setTimeout(() => { scheduled = null; if (!disposed) refresh(); }, 300); };
+    const connect = () => {
+      source?.close(); source = null;
+      if (!readable() || typeof EventSource === "undefined") return;
+      const stream = new EventSource("/api/crm/events"); source = stream;
+      stream.onopen = () => { if (!disposed) { setLive("connected"); invalidate(); } };
+      stream.onerror = () => { if (!disposed) setLive("reconnecting"); };
+      stream.onmessage = invalidate;
+      for (const event of ["invalidate", "crm", "change", "refresh", "ready"]) stream.addEventListener(event, invalidate);
+      stream.addEventListener("degraded", () => { if (!disposed) setLive("reconnecting"); });
+      stream.addEventListener("unauthorized", () => { if (!disposed) { stream.close(); clearAccess("Tu sesión o permiso de CRM cambió. Vuelve a abrir el CRM.", true); setLive("reconnecting"); } });
+      stream.addEventListener("heartbeat", event => { if (!disposed) { try { const frame = JSON.parse((event as MessageEvent).data); setLive(frame.connected ? "connected" : "reconnecting"); } catch { setLive("reconnecting"); } } });
+    };
+    const visible = () => { connect(); if (readable()) invalidate(); };
+    connect();
+    const timer = setInterval(() => { if (readable()) invalidate(); }, 20000);
+    document.addEventListener("visibilitychange", visible); window.addEventListener("online", visible); window.addEventListener("offline", visible);
+    return () => { disposed = true; source?.close(); if (scheduled) clearTimeout(scheduled); clearInterval(timer); document.removeEventListener("visibilitychange", visible); window.removeEventListener("online", visible); window.removeEventListener("offline", visible); };
+  }, [refresh, clearAccess]);
+  useEffect(() => {
+    if (actor.central || !inbox?.schemaReady) return;
+    let active = true, pending = false;
+    const pulse = async () => {
+      if (pending || accessBlocked.current) return;
+      pending = true;
+      try { await api("/api/crm/presence", { method: "POST", body: JSON.stringify({ available: availableRef.current && document.visibilityState === "visible" && navigator.onLine }) }); }
+      catch (failure) { if (active && !handleAccess(failure)) setError(errorText(failure)); }
+      finally { pending = false; }
+    };
+    const leave = () => { if (navigator.sendBeacon) navigator.sendBeacon("/api/crm/presence", new Blob([JSON.stringify({ available: false })], { type: "application/json" })); };
+    void pulse(); const timer = setInterval(() => void pulse(), 25000);
+    document.addEventListener("visibilitychange", pulse); window.addEventListener("online", pulse); window.addEventListener("offline", pulse); window.addEventListener("pagehide", leave);
+    return () => { active = false; clearInterval(timer); document.removeEventListener("visibilitychange", pulse); window.removeEventListener("online", pulse); window.removeEventListener("offline", pulse); window.removeEventListener("pagehide", leave); leave(); };
+  }, [actor.central, inbox?.schemaReady, handleAccess]);
+
+  function select(id: string | null) {
+    selectedRef.current = id; ++detailRequest.current; mutationIntent.current = null; followLatest.current = true;
+    setSelected(id); setDetail(null); setDetailError(""); setShowContact(false); setViewer(null); setDetailLoading(Boolean(id));
+    if (id && !drafts[id]) {
+      try { const raw = sessionStorage.getItem(`conectamos-crm-send:${actor.key}:${id}`), saved = raw && JSON.parse(raw); if (saved && /^[0-9a-f-]{36}$/i.test(saved.requestId) && Number.isSafeInteger(saved.version) && saved.version > 0) patchDraft(id, { ...emptyDraft, requestId: saved.requestId, version: saved.version, locked: true, outcome: "pending", error: "Hay un envío pendiente de comprobación. Consulta su estado antes de preparar otro." }); } catch { /* Recovery remains in memory if browser storage is unavailable. */ }
+    }
+  }
+  function rememberSend(id: string, attempt: Draft | null) { try { const key = `conectamos-crm-send:${actor.key}:${id}`; if (attempt) sessionStorage.setItem(key, JSON.stringify({ requestId: attempt.requestId, version: attempt.version })); else sessionStorage.removeItem(key); } catch { /* Never repeat a provider request merely because browser storage is unavailable. */ } }
+  function patchDraft(id: string, patch: Partial<Draft>) { setDrafts(current => ({ ...current, [id]: { ...(current[id] || emptyDraft), ...patch } })); }
+  async function operation<T>(callback: (signal: AbortSignal) => Promise<T>, timeoutMs = 30000): Promise<T> {
+    const controller = new AbortController(); operations.current.add(controller); const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try { return await callback(controller.signal); } finally { clearTimeout(timer); operations.current.delete(controller); }
+  }
+  async function mutate(input: Omit<CrmMutation, "requestId" | "version">) {
+    const current = currentDetail.current;
+    if (!current || locked.current || accessBlocked.current) return false;
+    const id = current.conversation.id, payload = JSON.stringify({ ...input, version: current.conversation.version });
+    if (mutationIntent.current?.payload !== payload) mutationIntent.current = { payload, id: crypto.randomUUID() };
+    locked.current = true; setBusy(true); setDetailError("");
+    try {
+      await operation(signal => api(`/api/crm/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ ...input, version: current.conversation.version, requestId: mutationIntent.current!.id }), signal }));
+      mutationIntent.current = null;
+      if (!mounted.current) return false;
+      setNotice("Gestión guardada.");
+      await Promise.all([loadInbox(true), selectedRef.current === id ? loadDetail(id, true) : Promise.resolve()]); return true;
+    } catch (failure) { if (mounted.current && !handleAccess(failure)) { setDetailError(errorText(failure)); if (failure instanceof ApiError && failure.status === 409) await loadDetail(id, true); } return false; }
+    finally { locked.current = false; if (mounted.current) setBusy(false); }
+  }
+  async function changeAvailability(next: boolean) {
+    if (presenceBusy) return;
+    setPresenceBusy(true);
+    try { await operation(signal => api("/api/crm/presence", { method: "POST", body: JSON.stringify({ available: next }), signal })); if (mounted.current) { availableRef.current = next; setAvailable(next); await loadInbox(true); } }
+    catch (failure) { if (mounted.current && !handleAccess(failure)) setError(errorText(failure)); }
+    finally { if (mounted.current) setPresenceBusy(false); }
+  }
+  async function enableAdvisor(item: CrmAdvisor) {
+    if (locked.current) return; locked.current = true; setBusy(true);
+    try { await operation(signal => api("/api/crm/advisors", { method: "PATCH", body: JSON.stringify({ profileId: item.profileId, enabled: !item.enabled }), signal })); if (mounted.current) await loadInbox(true); }
+    catch (failure) { if (mounted.current && !handleAccess(failure)) setError(errorText(failure)); }
+    finally { locked.current = false; if (mounted.current) setBusy(false); }
+  }
+  function receiveFiles(files: File[]) {
+    const id = selectedRef.current, current = currentDetail.current;
+    if (!id || !current?.permissions.canSend || locked.current || draft.locked || !canReply) return "El envío no está disponible en esta conversación.";
+    if (files.length !== 1) return "Adjunta un archivo por mensaje.";
+    const invalid = validation({ ...draft, text: "", file: files[0] }); if (invalid) return invalid;
+    patchDraft(id, { file: files[0], error: "" }); return null;
+  }
+  function recordResult(id: string, attempt: Draft, message: CrmMessage | null, uncertain = false) {
+    if (!message) { patchDraft(id, { ...attempt, outcome: "missing", error: "El servidor aún no registra este intento. Consulta otra vez o cancélalo antes de preparar otro." }); return; }
+    if (!uncertain && accepted.has(message.deliveryStatus)) { rememberSend(id, null); setDrafts(current => ({ ...current, [id]: { ...emptyDraft, text: separateText(attempt.file) ? attempt.text : "" } })); setNotice("WhatsApp aceptó el mensaje. La entrega se actualizará en la conversación."); }
+    else patchDraft(id, { ...attempt, outcome: message.deliveryStatus === "failed" ? "failed" : "pending", error: message.deliveryError || (message.deliveryStatus === "failed" ? "El mensaje no se envió." : "El envío sigue pendiente de confirmación. Consulta su estado antes de enviar otra vez.") });
+  }
+  async function send(retry = false) {
+    const current = currentDetail.current;
+    if (!current || !selected || locked.current || !canReply || accessBlocked.current) return;
+    const id = current.conversation.id, previous = drafts[id] || emptyDraft;
+    if (previous.locked && !retry || validation(previous)) return;
+    const attempt: Draft = retry ? previous : { ...previous, requestId: crypto.randomUUID(), version: current.conversation.version, locked: true, outcome: "pending", error: "" };
+    rememberSend(id, attempt); patchDraft(id, attempt); locked.current = true; setBusy(true);
+    try {
+      const form = new FormData(); form.set("requestId", attempt.requestId!); form.set("version", String(attempt.version)); form.set("text", separateText(attempt.file) ? "" : attempt.text.trim()); if (attempt.file) form.set("file", attempt.file); if (attempt.quote?.id) form.set("replyToMessageId", attempt.quote.id);
+      const result = await operation(signal => api<{ message: CrmMessage; uncertain?: boolean }>(`/api/crm/${encodeURIComponent(id)}/messages`, { method: "POST", body: form, signal }), 60000);
+      if (!mounted.current || accessBlocked.current) return;
+      recordResult(id, attempt, result.message, result.uncertain);
+      await Promise.all([loadInbox(true), selectedRef.current === id ? loadDetail(id, true) : Promise.resolve()]);
+    } catch (failure) { if (mounted.current && !handleAccess(failure)) patchDraft(id, { ...attempt, error: `${errorText(failure)} Consulta el estado de este intento antes de volver a enviar.` }); }
+    finally { locked.current = false; if (mounted.current) setBusy(false); }
+  }
+  async function resolveSend(cancel = false) {
+    if (!selected || locked.current || !draft.locked || !draft.requestId) return;
+    const id = selected, attempt = draft; locked.current = true; setBusy(true);
+    try {
+      const url = `/api/crm/${encodeURIComponent(id)}/messages?requestId=${encodeURIComponent(attempt.requestId!)}`;
+      if (cancel) { const result = await operation(signal => api<{ ok: boolean }>(`/api/crm/${encodeURIComponent(id)}/messages`, { method: "DELETE", body: JSON.stringify({ requestId: attempt.requestId }), signal })); if (result.ok !== true) throw new Error("No se confirmó la cancelación. Consulta el estado."); rememberSend(id, null); if (mounted.current) patchDraft(id, { ...attempt, requestId: null, version: null, locked: false, outcome: null, error: "" }); }
+      else { const result = await operation(signal => api<{ message: CrmMessage | null }>(url, { signal })); if (mounted.current) recordResult(id, attempt, result.message); }
+      if (mounted.current) await Promise.all([loadInbox(true), selectedRef.current === id ? loadDetail(id, true) : Promise.resolve()]);
+    } catch (failure) { if (mounted.current && !handleAccess(failure)) patchDraft(id, { ...attempt, error: errorText(failure) }); }
+    finally { locked.current = false; if (mounted.current) setBusy(false); }
+  }
+
+  return <div className={styles.shell}>
+    <header className={styles.topbar}><Link href="/dashboard" className={styles.brand} aria-label="CONECTAMOS, ir al inicio"><Image src="/branding/conectamos-logo.png" alt="" width={38} height={38} priority /><strong>CONECTAMOS</strong></Link><nav aria-label="Navegación del CRM"><Link href="/dashboard">Inicio</Link><button type="button" aria-pressed={view === "inbox"} onClick={() => setView("inbox")}><DashboardIcon name="send" />CRM</button>{actor.central && <button type="button" aria-pressed={view === "team"} onClick={() => setView("team")}><DashboardIcon name="users" />Equipo</button>}</nav><div className={styles.identity}><strong>{actor.name}</strong><span>{actor.central ? "Administrador" : "Asesor"}</span></div></header>
+    <main className={styles.main}>
+      <div className={styles.heading}><div><p className={styles.eyebrow}>Relaciones que conectan</p><h1>{view === "team" ? "Equipo comercial" : "CRM"}</h1><p>{actor.central ? "Supervisa las conversaciones y la gestión de tu equipo." : "Tus conversaciones y el seguimiento de tus clientes."}</p></div><div className={styles.headingActions}><span className={styles.live} role="status"><i data-connected={live === "connected"} />{live === "connected" ? "Actualización en vivo" : "Reconectando…"}</span>{!actor.central && <label className={styles.availability}><input type="checkbox" checked={available} disabled={presenceBusy || !inbox?.schemaReady || !me?.enabled} onChange={event => void changeAvailability(event.target.checked)} />{available ? "Disponible" : "No disponible"}</label>}<Button variant="secondary" disabled={loading || busy} onClick={() => refresh()}><DashboardIcon name="refresh" />Actualizar</Button></div></div>
+      <div className={styles.metrics} aria-label="Indicadores de conversaciones">{[{ label: "Pendientes", value: inbox?.metrics.pending }, { label: "En atención", value: inbox?.metrics.open }, { label: "Cerradas", value: inbox?.metrics.closed }, { label: "Conversión comercial", value: inbox ? `${inbox.metrics.conversion.toLocaleString("es-CO", { maximumFractionDigits: 1 })}%` : undefined }].map(item => <article key={item.label}><span>{item.label}</span><strong>{item.value ?? "—"}</strong></article>)}</div>
+      {error && <div className={styles.error} role="alert"><p>{error}</p><Button variant="secondary" onClick={() => { accessBlocked.current = false; void loadInbox(); }}>Reintentar</Button></div>}
+      {notice && <div className={styles.notice} role="status"><p>{notice}</p><Button variant="ghost" aria-label="Ocultar confirmación" onClick={() => setNotice("")}><DashboardIcon name="close" /></Button></div>}
+      {inbox?.integration && <p className={styles.integration}><DashboardIcon name="shield" />{inbox.integration.message}</p>}
+      {inbox && !inbox.schemaReady && <p className={styles.setup} role="status">El CRM necesita instalar sus tablas antes de recibir conversaciones. No hay datos de demostración.</p>}
+      {!actor.central && inbox && !me?.enabled && <p className={styles.setup}>Tu perfil aún no está habilitado para recibir conversaciones. El administrador puede habilitarlo en Equipo.</p>}
+      {view === "team" && actor.central ? <section className={styles.teamPanel} aria-label="Disponibilidad y resultados del equipo"><div className={styles.sectionTitle}><h2>Asesores</h2><p>Conversión = clientes actualmente en Venta realizada / clientes actualmente asignados. Atendidos = clientes con respuesta confirmada del asesor. La respuesta promedio utiliza muestras reales; las reasignaciones actualizan estos conteos.</p></div>{!inbox && loading ? <p role="status">Cargando equipo…</p> : !inbox?.team.length ? <p className={styles.empty}>No hay perfiles de asesor disponibles.</p> : <div className={styles.tableScroll}><table><thead><tr><th>Asesor</th><th>Conexión</th><th>Recepción</th><th>Asignados</th><th>Atendidos</th><th>Ventas</th><th>Conversión</th><th>Respuesta</th><th>Acciones</th></tr></thead><tbody>{inbox.team.map(item => <tr key={item.profileId}><th scope="row">{item.name}{!item.active && <small>Perfil inactivo</small>}</th><td><span className={styles.status}>{item.online ? "Conectado" : "Desconectado"}</span><small>{item.available ? "Disponible" : "No disponible"}</small></td><td>{item.enabled ? "Habilitado" : "Deshabilitado"}</td><td>{item.assigned}</td><td>{item.attended}</td><td>{item.sales}</td><td>{item.conversion.toLocaleString("es-CO", { maximumFractionDigits: 1 })}%</td><td>{responseTime(item.averageResponseSeconds)}</td><td><div className={styles.rowActions}><Button variant="secondary" disabled={busy || !item.active} onClick={() => void enableAdvisor(item)}>{item.enabled ? "Deshabilitar" : "Habilitar"}</Button><Button variant="ghost" onClick={() => { setAdvisor(String(item.profileId)); setFilter("all"); setPage(1); setView("inbox"); }}>Ver bandeja</Button></div></td></tr>)}</tbody></table></div>}<QuickReplies items={inbox?.quickReplies || []} disabled={busy || !inbox?.schemaReady} saved={() => void loadInbox(true)} denied={message => clearAccess(message, true)} /></section> : <section className={`${styles.workspace} ${selected ? styles.hasSelection : ""} ${showContact ? styles.showContact : ""}`} aria-label="Bandeja de conversaciones">
+        <aside className={styles.inbox} aria-label="Conversaciones"><div className={styles.inboxTitle}><h2>{actor.central ? "Conversaciones" : "Mi bandeja"}</h2><span>{inbox?.total ?? "—"}</span></div><label className={styles.search}><DashboardIcon name="search" /><span className={styles.srOnly}>Buscar por nombre o teléfono</span><input value={search} maxLength={120} placeholder="Buscar nombre o teléfono" onChange={event => { setSearch(event.target.value); setPage(1); }} /></label><div className={styles.filters}><label><span>Estado de atención</span><select value={filter} onChange={event => { setFilter(event.target.value as CrmFilters["filter"]); setPage(1); }}>{filters.filter(item => actor.central || !["unassigned", "all"].includes(item.value)).map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label><label><span>Etapa comercial</span><select value={stage} onChange={event => { setStage(event.target.value); setPage(1); }}><option value="">Todas las etapas</option>{Object.entries(CRM_STAGES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>{actor.central && <label><span>Bandeja de asesor</span><select value={advisor} onChange={event => { setAdvisor(event.target.value); setPage(1); }}><option value="">Todo el equipo</option>{inbox?.team.map(item => <option key={item.profileId} value={item.profileId}>{item.name}</option>)}</select></label>}</div><div className={styles.conversations} aria-busy={loading}>{loading && !inbox ? <p className={styles.empty} role="status">Cargando conversaciones…</p> : !inbox?.conversations.length ? <div className={styles.empty}><DashboardIcon name="send" className="h-9 w-9" /><strong>{search ? "Sin coincidencias" : "Bandeja sin conversaciones"}</strong><p>{search ? "Prueba otro nombre o teléfono." : actor.central ? "Los mensajes del canal conectado aparecerán aquí." : "Aquí aparecerán tus clientes asignados."}</p></div> : inbox.conversations.map(item => <button type="button" key={item.id} className={`${styles.conversation} ${selected === item.id ? styles.selected : ""}`} aria-pressed={selected === item.id} onClick={() => select(item.id)}><span className={styles.avatar}>{initials(item.name)}</span><span className={styles.conversationBody}><span className={styles.conversationTitle}><strong>{item.name || item.phone}</strong><time dateTime={item.lastContactAt || undefined}>{date(item.lastContactAt, true)}</time></span><span className={styles.preview}>{item.preview || "Sin mensajes"}</span><span className={styles.conversationStatus}><span>{statusNames[item.status]}</span>{item.waitingSince && <span className={styles.waiting}>Sin responder</span>}</span><small>{CRM_STAGES[item.stage]} · {item.assigneeName || "Sin asignar"}</small></span></button>)}</div><div className={styles.pagination}><Button variant="ghost" aria-label="Página anterior" disabled={page <= 1 || loading} onClick={() => setPage(value => value - 1)}>‹</Button><span>{page} / {Math.max(1, Math.ceil((inbox?.total || 0) / (inbox?.pageSize || 25)))}</span><Button variant="ghost" aria-label="Página siguiente" disabled={loading || !inbox || page * inbox.pageSize >= inbox.total} onClick={() => setPage(value => value + 1)}>›</Button></div></aside>
+        <section className={styles.chat} aria-label="Historial de conversación" onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); const error = receiveFiles(Array.from(event.dataTransfer.files)); if (error && selected) patchDraft(selected, { error }); } }}>
+          {!selected ? <div className={styles.prompt}><span><DashboardIcon name="send" className="h-9 w-9" /></span><h2>Conecta con tus clientes</h2><p>Selecciona una conversación para responder y continuar su seguimiento comercial.</p><small>Información protegida según tu perfil</small>{detailError && <p role="alert" className={styles.errorText}>{detailError}</p>}</div> : <><header className={styles.chatHeader}><Button variant="ghost" className={styles.back} aria-label="Volver a la bandeja" onClick={() => select(null)}>‹</Button><span className={styles.avatar}>{initials(detail?.conversation.name || "Cliente")}</span><div><h2 ref={chatHeading} tabIndex={-1}>{detail?.conversation.name || "Conversación"}</h2><span>{detail?.conversation.phone || "Cargando contacto…"}</span></div><Button variant="secondary" className={styles.contactToggle} onClick={() => setShowContact(true)}><DashboardIcon name="user" />Ficha</Button></header>{detailError && <p className={styles.errorText} role="alert">{detailError}</p>}{detailLoading && !detail ? <p className={styles.empty} role="status">Cargando historial…</p> : !detail ? <div className={styles.empty}><p>No se pudo abrir esta conversación.</p><Button variant="secondary" onClick={() => void loadDetail(selected)}>Reintentar</Button></div> : <><div className={styles.chatInfo}><span>{statusNames[detail.conversation.status]} · {detail.conversation.assigneeName || "Sin asignar"}</span>{detail.conversation.waitingSince && <span>Espera desde {date(detail.conversation.waitingSince)}</span>}</div><div ref={messages} className={styles.messages} role="log" aria-label="Mensajes" onScroll={event => { const el = event.currentTarget; followLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100; }}>{detail.historyTruncated && <p className={styles.historyNotice}>Se muestra la parte más reciente del historial.</p>}{!detail.messages.length && <p className={styles.empty}>Todavía no hay mensajes en esta conversación.</p>}{detail.messages.map((message, index) => <Fragment key={message.id}>{(index === 0 || messageDay(message.sentAt) !== messageDay(detail.messages[index - 1].sentAt)) && <p className={styles.day}>{messageDay(message.sentAt)}</p>}<article className={`${styles.message} ${message.direction === "outbound" ? styles.outbound : ""}`}><MessageBody message={message} openImage={setViewer} /><footer><time dateTime={message.sentAt}>{date(message.sentAt, true)}</time>{message.direction === "outbound" && <span title={message.deliveryError || deliveryNames[message.deliveryStatus]}>{deliveryNames[message.deliveryStatus] || message.deliveryStatus}</span>}{message.canReplyTo && canReply && <button type="button" disabled={busy || draft.locked} onClick={() => patchDraft(selected, { quote: message })} aria-label="Responder a este mensaje">Responder</button>}</footer></article></Fragment>)}</div><form className={styles.composer} onSubmit={event => { event.preventDefault(); void send(); }}>{!canReply && <p className={styles.blocked} role="status">{detail.messaging.reason || "La ventana de 24 horas terminó. Se requiere una plantilla aprobada para volver a contactar."}</p>}{draft.quote && <div className={styles.quote}><div><strong>Respondiendo a {draft.quote.author || detail.conversation.name}</strong><span>{draft.quote.text || draft.quote.attachment?.fileName || "Archivo"}</span></div><Button variant="ghost" aria-label="Cancelar respuesta" disabled={busy || draft.locked} onClick={() => patchDraft(selected, { quote: null })}><DashboardIcon name="close" /></Button></div>}{separateText(draft.file) && draft.text.trim() && <p className={styles.muted}>El texto se conservará como borrador para enviarlo después del audio o sticker.</p>}{draft.file && <FilePreview file={draft.file} remove={() => patchDraft(selected, { file: null })} disabled={busy || draft.locked} />}{draft.error && <p className={styles.errorText} role="alert">{draft.error}</p>}{!draft.locked && validation(draft) && (draft.text || draft.file) && <p className={styles.errorText}>{validation(draft)}</p>}<div className={styles.composerOptions}><label className={`${styles.attach} ${!canReply || busy || draft.locked ? styles.disabled : ""}`}><DashboardIcon name="document-add" />Adjuntar<input type="file" accept={supportedTypes.join(",")} disabled={!canReply || busy || draft.locked} onChange={event => { const file = event.target.files?.[0]; if (file) { const error = receiveFiles([file]); if (error) patchDraft(selected, { error }); } event.target.value = ""; }} /></label><label className={styles.quickReply}><span className={styles.srOnly}>Insertar respuesta rápida</span><select disabled={!canReply || busy || draft.locked || !inbox?.quickReplies.length} value="" onChange={event => { const reply = inbox?.quickReplies.find(item => item.id === event.target.value); if (reply) patchDraft(selected, { text: `${draft.text}${draft.text ? "\n" : ""}${reply.text}` }); }}><option value="">Respuestas rápidas</option>{inbox?.quickReplies.map(item => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label></div><div className={styles.composerExtras}><ComposerTools key={selected} audioAvailable={Boolean(inbox?.integration?.canAudio)} conversationId={selected} disabled={!canReply || busy || draft.locked} audioDisabled={Boolean(draft.file)} onAudio={file => patchDraft(selected, { file, error: "" })} onEmoji={emoji => patchDraft(selected, { text: `${draft.text}${emoji}` })} />{inbox?.integration?.canTemplates && <TemplateComposer key={`${actor.key}:${selected}`} actorKey={actor.key} detail={detail} disabled={busy || draft.locked} sent={() => { void loadInbox(true); if (selectedRef.current) void loadDetail(selectedRef.current, true); }} denied={message => clearAccess(message, true)} busyChanged={value => { locked.current = value; setBusy(value); }} />}</div><label htmlFor="crm-reply" className={styles.srOnly}>Mensaje para el cliente</label><div className={styles.composerRow}><textarea id="crm-reply" rows={2} value={draft.text} maxLength={draft.file && !separateText(draft.file) ? 1024 : 4096} placeholder={canReply ? "Escribe un mensaje…" : "El envío no está disponible"} disabled={!canReply || busy || draft.locked} onChange={event => patchDraft(selected, { text: event.target.value, error: "" })} onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); const error = receiveFiles(Array.from(event.clipboardData.files)); if (error) patchDraft(selected, { error }); } }} /><Button type="submit" disabled={!canReply || busy || draft.locked || Boolean(validation(draft))}><DashboardIcon name="send" /><span>{busy ? "Enviando…" : "Enviar"}</span></Button></div>{draft.locked && <div className={styles.recovery}><Button variant="secondary" disabled={busy} onClick={() => void resolveSend()}>Consultar envío</Button>{draft.outcome === "missing" && <>{(draft.file || draft.text.trim()) && <Button variant="secondary" disabled={busy || !canReply} onClick={() => void send(true)}>Reintentar mismo envío</Button>}<Button variant="ghost" disabled={busy} onClick={() => void resolveSend(true)}>Cancelar intento</Button></>}{draft.outcome === "failed" && <Button variant="secondary" disabled={busy} onClick={() => { rememberSend(selected, null); patchDraft(selected, { requestId: null, version: null, locked: false, outcome: null, error: "" }); }}>Revisar borrador</Button>}</div>}</form></>}</>}
+        </section>
+        <aside className={styles.contact} aria-label="Ficha del cliente"><header><Button variant="ghost" className={styles.back} aria-label="Volver al chat" onClick={() => setShowContact(false)}>‹</Button><h2>Ficha del cliente</h2></header>{detail ? <ContactPanel key={detail.conversation.id} detail={detail} team={inbox?.team || []} busy={busy} mutate={mutate} /> : <p className={styles.empty}>Selecciona una conversación para consultar su ficha.</p>}</aside>
+      </section>}
+    </main>{viewer && <ImageViewer key={viewer.url} url={viewer.url} name={viewer.name} onClose={() => setViewer(null)} />}
+  </div>;
+}
+
+function MessageBody({ message, openImage }: { message: CrmMessage; openImage: (image: { url: string; name: string }) => void }) {
+  const file = message.attachment, url = mediaUrl(file?.url), name = file?.fileName || (file?.kind === "image" ? "Imagen" : file?.kind === "audio" ? "Audio" : file?.kind === "video" ? "Video" : file?.kind === "sticker" ? "Sticker" : "Documento");
+  return <>{message.replyTo && <div className={styles.quotedMessage}><strong>{message.replyTo.author || "Mensaje anterior"}</strong><span>{message.replyTo.text || message.replyTo.attachment?.fileName || "Archivo"}</span></div>}{file && (url ? <div className={styles.media}>{file.kind === "image" || file.kind === "sticker" ? <button type="button" className={styles.mediaImage} aria-label={`Abrir ${name}`} onClick={() => openImage({ url, name })}><Image src={url} alt={name} width={320} height={240} unoptimized onLoad={() => { const log = document.querySelector('[aria-label="Mensajes"]'); if (log && log.scrollHeight - log.scrollTop - log.clientHeight < 400) log.scrollTop = log.scrollHeight; }} /></button> : file.kind === "audio" ? <audio src={url} controls preload="none" aria-label={name} /> : file.kind === "video" ? <video src={url} controls preload="none" playsInline aria-label={name} /> : null}<a href={url} target="_blank" rel="noopener noreferrer"><DashboardIcon name="download" />{name}</a></div> : <p className={styles.blocked}>El archivo aún no está disponible.</p>)}{message.text && <p>{message.text}</p>}</>;
+}
+function FilePreview({ file, remove, disabled }: { file: File; remove: () => void; disabled: boolean }) {
+  const image = useRef<HTMLImageElement>(null), audio = useRef<HTMLAudioElement>(null), video = useRef<HTMLVideoElement>(null);
+  useEffect(() => { const target = image.current || audio.current || video.current; if (!target) return; const url = URL.createObjectURL(file); target.src = url; return () => { if (target instanceof HTMLMediaElement) target.pause(); target.removeAttribute("src"); URL.revokeObjectURL(url); }; }, [file]);
+  // eslint-disable-next-line @next/next/no-img-element -- Local object URL is revoked and cannot use the optimizer.
+  return <div className={styles.filePreview}><div><strong>{file.name}</strong><small>{(file.size / 1024 / 1024).toLocaleString("es-CO", { maximumFractionDigits: 2 })} MB · Vista previa</small></div><Button variant="ghost" aria-label="Quitar archivo" disabled={disabled} onClick={remove}><DashboardIcon name="close" /></Button>{file.type.startsWith("image/") ? <img ref={image} alt={`Vista previa de ${file.name}`} /> : file.type.startsWith("audio/") || file.type === "application/ogg" ? <audio ref={audio} controls preload="metadata" aria-label="Escuchar archivo antes de enviar" /> : file.type.startsWith("video/") ? <video ref={video} controls playsInline preload="metadata" aria-label="Vista previa del video" /> : <span className={styles.documentPreview}><DashboardIcon name="document" />El documento se adjuntará al enviar.</span>}</div>;
+}
+type Mutate = (input: Omit<CrmMutation, "requestId" | "version">) => Promise<boolean>;
+function ContactPanel({ detail, team, busy, mutate }: { detail: CrmDetail; team: CrmAdvisor[]; busy: boolean; mutate: Mutate }) {
+  const [note, setNote] = useState(""), [tag, setTag] = useState(""), [task, setTask] = useState(""), [due, setDue] = useState("");
+  const c = detail.conversation, disabled = busy || !detail.permissions.manage;
+  async function addNote(event: FormEvent) { event.preventDefault(); if (await mutate({ action: "note", text: note })) setNote(""); }
+  return <div className={styles.contactContent}><section><div className={styles.contactIdentity}><span className={styles.avatar}>{initials(c.name)}</span><div><h3>{c.name}</h3><p>{c.phone}</p></div></div><dl><div><dt>Primer contacto</dt><dd>{date(c.createdAt)}</dd></div><div><dt>Último contacto</dt><dd>{date(c.lastContactAt)}</dd></div></dl><label>Estado de atención<select value={c.status} disabled={disabled} onChange={event => void mutate({ action: "status", status: event.target.value as CrmMutation["status"] })}>{Object.entries(statusNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>Etapa comercial<select value={c.stage} disabled={disabled} onChange={event => void mutate({ action: "stage", stage: event.target.value as CrmStage })}>{Object.entries(CRM_STAGES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>{detail.permissions.assign ? <label>Asesor asignado<select value={c.assigneeProfileId || ""} disabled={busy} onChange={event => void mutate({ action: "assign", profileId: event.target.value ? Number(event.target.value) : null })}><option value="">Pendiente de asignación</option>{team.filter(item => item.active || item.profileId === c.assigneeProfileId).map(item => <option key={item.profileId} value={item.profileId}>{item.name}{item.available && item.online ? " · disponible" : " · no disponible"}</option>)}</select></label> : <p className={styles.muted}>Asesor: {c.assigneeName || "Sin asignar"}</p>}</section><section><h3><DashboardIcon name="tag" />Etiquetas</h3><div className={styles.tags}>{c.tags.length ? c.tags.map(item => <span key={item}>{item}<button type="button" aria-label={`Quitar etiqueta ${item}`} disabled={disabled} onClick={() => void mutate({ action: "tags", tags: c.tags.filter(value => value !== item) })}>×</button></span>) : <p className={styles.muted}>Sin etiquetas</p>}</div><form onSubmit={async event => { event.preventDefault(); if (await mutate({ action: "tags", tags: [...c.tags, tag.trim()] })) setTag(""); }}><label>Nueva etiqueta<input value={tag} maxLength={40} disabled={disabled} onChange={event => setTag(event.target.value)} /></label><Button variant="secondary" type="submit" disabled={disabled || !tag.trim() || c.tags.length >= 15}>Añadir etiqueta</Button></form></section><section><h3><DashboardIcon name="document" />Notas internas</h3>{detail.notesTruncated && <p className={styles.muted}>Se muestran las notas más recientes.</p>}{detail.notes.map(item => <article key={item.id} className={styles.note}><p>{item.text}</p><small>{item.author} · {date(item.createdAt)}</small></article>)}{!detail.notes.length && <p className={styles.muted}>Sin notas internas.</p>}<form onSubmit={addNote}><label>Nota de seguimiento<textarea rows={3} value={note} maxLength={4000} disabled={disabled} onChange={event => setNote(event.target.value)} /></label><Button variant="secondary" type="submit" disabled={disabled || !note.trim()}>Guardar nota</Button></form></section><section><h3><DashboardIcon name="clock" />Tareas de seguimiento</h3>{detail.tasksTruncated && <p className={styles.muted}>Se muestran las tareas más recientes.</p>}{detail.tasks.map(item => <article className={styles.task} key={item.id}><div><strong className={item.completedAt ? styles.completed : ""}>{item.title}</strong><small>{item.completedAt ? "Completada" : item.dueAt ? date(item.dueAt) : "Sin fecha"}</small></div>{!item.completedAt && <Button variant="ghost" disabled={disabled} aria-label={`Completar tarea ${item.title}`} onClick={() => void mutate({ action: "complete_task", taskId: item.id })}>Completar</Button>}</article>)}{!detail.tasks.length && <p className={styles.muted}>Sin tareas registradas.</p>}<form onSubmit={async event => { event.preventDefault(); if (await mutate({ action: "task", text: task, dueAt: due ? new Date(`${due}:00-05:00`).toISOString() : null })) { setTask(""); setDue(""); } }}><label>Nueva tarea<input value={task} maxLength={240} required disabled={disabled} onChange={event => setTask(event.target.value)} /></label><label>Fecha (hora de Colombia)<input type="datetime-local" value={due} disabled={disabled} onChange={event => setDue(event.target.value)} /></label><Button variant="secondary" type="submit" disabled={disabled || !task.trim()}>Crear tarea</Button><p className={styles.muted}>El seguimiento queda guardado en esta ficha.</p></form></section></div>;
+}

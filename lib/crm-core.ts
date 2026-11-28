@@ -1,0 +1,70 @@
+import { getSessionUser } from "@/lib/auth";
+import { esAdministradorCentral } from "@/lib/access-control";
+import { CRM_STAGES, type CrmActor, type CrmFilters, type CrmMutation, type CrmPublicActor } from "./crm-types";
+
+export class CrmError extends Error {
+  constructor(message: string, public status = 400, public code = "INVALID_INPUT") { super(message); this.name = "CrmError"; }
+}
+type Session = { id: number; perfilId?: number | null; perfilTipo?: unknown; rolNombre?: unknown; activo?: boolean;
+  sedeId: number; sessionKey?: string | null; nombre?: string | null; perfilNombre?: string | null };
+export function canAccessCrm(session: Session | null | undefined): boolean {
+  if (!session || session.activo === false) return false;
+  if (esAdministradorCentral(session)) return true;
+  return String(session.perfilTipo || "").trim().toUpperCase() === "VENDEDOR" && Number.isSafeInteger(session.perfilId) && Number(session.perfilId) > 0;
+}
+export function crmActor(session: Session | null | undefined): CrmActor {
+  if (!session) throw new CrmError("No autenticado.", 401, "UNAUTHENTICATED");
+  if (!canAccessCrm(session) || !session.sessionKey || !Number.isSafeInteger(session.id) || session.id < 1 || !Number.isSafeInteger(session.sedeId) || session.sedeId < 1) {
+    throw new CrmError("Este perfil no tiene acceso al CRM.", 403, "FORBIDDEN");
+  }
+  const central = esAdministradorCentral(session), profileId = session.perfilId ?? null;
+  return { userId: session.id, profileId, key: profileId ? `profile:${profileId}` : `admin:${session.id}`,
+    name: session.perfilNombre || session.nombre || "Usuario", central, sedeId: session.sedeId, sessionKey: session.sessionKey };
+}
+export async function getCrmAccess(): Promise<CrmActor> { return crmActor(await getSessionUser()); }
+export function publicCrmActor(actor: CrmActor): CrmPublicActor {
+  const { userId, profileId, key, name, central, sedeId } = actor; return { userId, profileId, key, name, central, sedeId };
+}
+export function assertCrmActor(actor: CrmActor) {
+  if (!actor || !Number.isSafeInteger(actor.userId) || actor.userId < 1 || !Number.isSafeInteger(actor.sedeId) || actor.sedeId < 1 || !actor.sessionKey ||
+    actor.key !== (actor.profileId ? `profile:${actor.profileId}` : `admin:${actor.userId}`) || (!actor.central && !actor.profileId)) throw new CrmError("Perfil no autorizado.",403,"FORBIDDEN");
+}
+export function crmUuid(value: unknown): string {
+  if (typeof value !== "string" || !/^[a-f\d]{8}-[a-f\d]{4}-[1-8][a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i.test(value)) throw new CrmError("Identificador inválido.");
+  return value.toLowerCase();
+}
+export function crmText(value: unknown, max = 4096, optional = false): string {
+  if (optional && (value === undefined || value === null)) return "";
+  if (typeof value !== "string" || value.length > max || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value) || (!optional && !value.trim())) throw new CrmError("Texto inválido o demasiado largo.");
+  return value.trim();
+}
+function positiveId(value: unknown): number {
+  if (!Number.isSafeInteger(value) || Number(value) < 1) throw new CrmError("Perfil inválido."); return Number(value);
+}
+export function parseCrmFilters(params: URLSearchParams): CrmFilters {
+  const keys = ["search","filter","page","assigneeProfileId","stage","tag"];
+  for (const key of params.keys()) if (!keys.includes(key) || params.getAll(key).length > 1) throw new CrmError("Filtro inválido.");
+  const filter = params.get("filter") || "all", page = Number(params.get("page") || 1), stage = params.get("stage"), profile = params.get("assigneeProfileId");
+  if (!["all","mine","pending","open","closed","unassigned","unanswered","attended"].includes(filter) || !Number.isSafeInteger(page) || page < 1 || page > 100000 || stage && !Object.hasOwn(CRM_STAGES,stage)) throw new CrmError("Filtro inválido.");
+  return { search: crmText(params.get("search"),120,true), filter: filter as CrmFilters["filter"], page,
+    ...(profile ? { assigneeProfileId: positiveId(Number(profile)) } : {}), ...(stage ? { stage: stage as CrmFilters["stage"] } : {}),
+    ...(params.get("tag") ? { tag: crmText(params.get("tag"),40) } : {}) };
+}
+export function parseCrmMutation(input: unknown): CrmMutation {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new CrmError("Solicitud inválida.");
+  const b = input as Record<string, unknown>, action = b.action;
+  const fields: Record<string,string[]> = { assign:["profileId"], status:["status"], stage:["stage"], note:["text"], tags:["tags"], task:["text","dueAt"], complete_task:["taskId"] };
+  if (typeof action !== "string" || !Object.hasOwn(fields,action) || Object.keys(b).some(k=>!["action","version","requestId",...fields[action]].includes(k)) || !Number.isSafeInteger(b.version) || Number(b.version)<1) throw new CrmError("Solicitud inválida.");
+  const result: CrmMutation = {action: action as CrmMutation["action"],version:Number(b.version),requestId:crmUuid(b.requestId)};
+  if (action === "assign") result.profileId = b.profileId === null ? null : positiveId(b.profileId);
+  if (action === "status") { if (!["pending","open","closed"].includes(String(b.status))) throw new CrmError("Estado inválido."); result.status = b.status as CrmMutation["status"]; }
+  if (action === "stage") { if (typeof b.stage !== "string" || !Object.hasOwn(CRM_STAGES,b.stage)) throw new CrmError("Etapa comercial inválida."); result.stage = b.stage as CrmMutation["stage"]; }
+  if (action === "note" || action === "task") result.text=crmText(b.text, action === "task" ? 240 : 4000);
+  if (action === "tags") { if (!Array.isArray(b.tags) || b.tags.length>15) throw new CrmError("Máximo 15 etiquetas."); result.tags=[...new Set(b.tags.map(t=>crmText(t,40)))]; }
+  if (action === "task") {
+    if (b.dueAt != null && (typeof b.dueAt !== "string" || !/^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/.test(b.dueAt) || !Number.isFinite(Date.parse(b.dueAt)) || new Date(`${b.dueAt.slice(0,10)}T00:00:00Z`).toISOString().slice(0,10)!==b.dueAt.slice(0,10))) throw new CrmError("La fecha de tarea debe ser ISO con zona horaria explícita.");
+    result.dueAt=b.dueAt ? new Date(String(b.dueAt)).toISOString() : null;
+  }
+  if (action === "complete_task") result.taskId=crmUuid(b.taskId);
+  return result;
+}

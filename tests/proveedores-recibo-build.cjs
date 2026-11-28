@@ -3,30 +3,75 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
+const { builtinModules } = require("node:module");
 
 async function main() {
   const buildDir = path.resolve(".next");
   const route = "server/app/api/proveedores/[id]/abonos/[abonoId]/recibo/route.js";
   const routeFile = path.join(buildDir, route);
   const source = fs.readFileSync(routeFile, "utf8");
-  const runtime = require(path.join(buildDir, "server/chunks/[turbopack]_runtime.js"))(route);
-  let generatorId;
+  const turbopackRuntimeFile = path.join(buildDir, "server/chunks/[turbopack]_runtime.js");
+  let loadGenerator;
 
-  // Load only registered chunks, not the route/session/database handler.
-  for (const [, chunk] of source.matchAll(/R\.c\("([^"]+)"\)/g)) {
-    runtime.c(chunk);
-    const modules = require(path.join(buildDir, chunk));
-    for (let i = 1; i < modules.length; i++) {
-      if (
-        typeof modules[i] === "function" &&
-        modules[i].toString().includes('"generarReciboAbonoProveedorPdf"') &&
-        modules[i].toString().includes("RECIBO DE ABONO")
-      ) {
-        generatorId = modules[i - 1];
+  if (fs.existsSync(turbopackRuntimeFile) && /R\.c\("/.test(source)) {
+    const runtime = require(turbopackRuntimeFile)(route);
+    let generatorId;
+    // Load only registered chunks, not the route/session/database handler.
+    for (const [, chunk] of source.matchAll(/R\.c\("([^"]+)"\)/g)) {
+      runtime.c(chunk);
+      const modules = require(path.join(buildDir, chunk));
+      for (let i = 1; i < modules.length; i++) {
+        if (
+          typeof modules[i] === "function" &&
+          modules[i].toString().includes('"generarReciboAbonoProveedorPdf"') &&
+          modules[i].toString().includes("RECIBO DE ABONO")
+        ) {
+          generatorId = modules[i - 1];
+        }
       }
     }
+    assert.notEqual(generatorId, undefined, "Receipt generator must exist in the built route");
+    loadGenerator = () => runtime.m(generatorId).exports.generarReciboAbonoProveedorPdf;
+  } else {
+    const runtimeFile = path.join(buildDir, "server/webpack-runtime.js");
+    assert.ok(fs.existsSync(runtimeFile), "A supported Next build runtime must exist");
+    let bundle;
+    let dependencies;
+    const captureRuntime = {
+      C(value) { assert.equal(bundle, undefined, "Only one route bundle may be registered"); bundle = value; },
+      // Capture dependency chunks without invoking the route entry callback.
+      X(_result, chunkIds) { dependencies = chunkIds; return {}; },
+    };
+    vm.runInNewContext(source, {
+      module: { exports: {} },
+      Buffer,
+      process: { cwd: () => process.cwd() },
+      require(id) {
+        if (path.resolve(path.dirname(routeFile), id) === runtimeFile) return captureRuntime;
+        // The receipt factory needs Node primitives. Session, Next and database
+        // package imports remain forbidden, even if a future dependency changes.
+        assert.ok(builtinModules.includes(id) || id.startsWith("node:") && builtinModules.includes(id.slice(5)),
+          "Receipt factory must not import an application or database package: " + id);
+        return require(id);
+      },
+    }, { filename: routeFile, timeout: 1000 });
+    assert.ok(bundle && bundle.modules, "Webpack route factories must be captured without running its entry");
+    assert.equal(bundle.runtime, undefined, "Route registration must not run an additional bootstrap");
+    assert.ok(Array.isArray(dependencies) && dependencies.length > 0 && dependencies.every(Number.isSafeInteger),
+      "Webpack dependency chunk IDs must be captured");
+    const candidates = Object.entries(bundle.modules).filter(([, factory]) =>
+      typeof factory === "function" && factory.toString().includes("RECIBO DE ABONO"));
+    assert.equal(candidates.length, 1, "Receipt generator must exist uniquely in the built route");
+    const generatorId = candidates[0][0];
+    const runtime = require(runtimeFile);
+    runtime.C(bundle);
+    loadGenerator = () => runtime.X(0, dependencies, () => {
+      const functions = Object.values(runtime(generatorId)).filter(value => typeof value === "function");
+      assert.equal(functions.length, 1, "The receipt module must export one generator");
+      return functions[0];
+    });
   }
-  assert.notEqual(generatorId, undefined, "Receipt generator must exist in the built route");
 
   const trace = JSON.parse(fs.readFileSync(routeFile + ".nft.json", "utf8"));
   for (const asset of [
@@ -56,7 +101,8 @@ async function main() {
     return originalRead.apply(this, arguments);
   };
   try {
-    const { generarReciboAbonoProveedorPdf } = runtime.m(generatorId).exports;
+    const generarReciboAbonoProveedorPdf = loadGenerator();
+    assert.equal(typeof generarReciboAbonoProveedorPdf, "function", "The built receipt generator must be callable");
     const pdf = await generarReciboAbonoProveedorPdf({
       aliado: "ALIADO DE PRUEBA",
       aprobadoEn: new Date("2026-09-09T17:00:00Z"),

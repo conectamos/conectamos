@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { createHmac, createHash } from "node:crypto";
+import ts from "typescript";
+
+// Isolated provider fixtures exercise real adapter behavior, without network or account data.
+const nativeRequire = createRequire(import.meta.url), cache = new Map();
+function load(name) {
+  if (cache.has(name)) return cache.get(name);
+  const exports = {}; cache.set(name, exports);
+  const code = ts.transpileModule(readFileSync(new URL(`../lib/${name}.ts`, import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  new Function("require", "exports", "console", code)(id => id === "server-only" || id === "@/lib/auth" || id === "@/lib/access-control" ? {} : id.startsWith("./crm-") ? load(id.slice(2)) : nativeRequire(id), exports, {warn() {}, error() {}});
+  return exports;
+}
+const { createMetaAttentionAdapter, getMetaAttentionScope, validateMetaAttentionMedia } = load("crm-meta");
+const instant = Date.parse("2026-11-28T15:00:00Z");
+const config = {
+  CRM_WHATSAPP_ACCESS_TOKEN: "isolated-provider-token", CRM_WHATSAPP_APP_SECRET: "isolated-signing-secret", CRM_WHATSAPP_VERIFY_TOKEN: "isolated-verify-token",
+  CRM_WHATSAPP_PHONE_NUMBER_ID: "100000000001", CRM_WHATSAPP_BUSINESS_ACCOUNT_ID: "200000000002", CRM_WHATSAPP_DISPLAY_PHONE: "+12025550100",
+  CRM_WHATSAPP_GRAPH_API_VERSION: "v25.0", CRM_WHATSAPP_SEND_ENABLED: "true", CRM_WHATSAPP_HUMAN_CONTROL_CONFIRMED: "true",
+};
+const receipt = "wamid.ISOLATED_FIXTURE", customer = "12025550101";
+const input = { recipient: customer, attemptId: "00000000-0000-4000-8000-000000000001", cutoverConfirmed: true, lastInboundAt: new Date(instant-60_000).toISOString(), text: "Mensaje de prueba aislada" };
+const json = (body,status=200) => new Response(JSON.stringify(body), {status,headers:{"content-type":"application/json"}});
+function transport(override) {
+  const calls=[];
+  return {calls,fetch:async(url,init)=>{
+    url=new URL(url);calls.push({url,init});
+    assert.equal(init.redirect,"error");assert.equal(init.cache,"no-store");
+    assert.equal(init.headers.Authorization,`Bearer ${config.CRM_WHATSAPP_ACCESS_TOKEN}`);
+    assert.equal(url.searchParams.has("access_token"),false);
+    const replaced=await override?.(url,init,calls);if(replaced)return replaced;
+    assert.equal(url.origin,"https://graph.facebook.com");
+    if(url.pathname.endsWith(`/${config.CRM_WHATSAPP_PHONE_NUMBER_ID}`))return json({id:config.CRM_WHATSAPP_PHONE_NUMBER_ID,display_phone_number:config.CRM_WHATSAPP_DISPLAY_PHONE});
+    if(url.pathname.endsWith("/phone_numbers"))return json({data:[{id:config.CRM_WHATSAPP_PHONE_NUMBER_ID,display_phone_number:config.CRM_WHATSAPP_DISPLAY_PHONE}]});
+    if(url.pathname.endsWith("/messages"))return json({messaging_product:"whatsapp",contacts:[{wa_id:customer,input:customer}],messages:[{id:receipt}]});
+    throw new Error("Unexpected provider request");
+  }};
+}
+function adapter(options={}) {return createMetaAttentionAdapter({env:{...config},now:()=>instant,fetch:async()=>{throw new Error("Unexpected network");},...options});}
+function event(messages=[{id:receipt,from:customer,timestamp:String(instant/1000-30),type:"text",text:{body:"Mensaje entrante"}}]) {
+  return {object:"whatsapp_business_account",entry:[{id:config.CRM_WHATSAPP_BUSINESS_ACCOUNT_ID,changes:[{field:"messages",value:{messaging_product:"whatsapp",metadata:{phone_number_id:config.CRM_WHATSAPP_PHONE_NUMBER_ID},contacts:[{wa_id:customer,profile:{name:"Contacto de prueba"}}],messages}}]}]};
+}
+function signed(body) {const bytes=Buffer.from(typeof body==="string"?body:JSON.stringify(body));return [bytes,`sha256=${createHmac("sha256",config.CRM_WHATSAPP_APP_SECRET).update(bytes).digest("hex")}`];}
+
+test("isolated configuration never falls back to generic WhatsApp or FINSERPAY settings",()=>{
+  assert.equal(getMetaAttentionScope({WHATSAPP_PHONE_NUMBER_ID:config.CRM_WHATSAPP_PHONE_NUMBER_ID}),null);
+  const missing=adapter({env:{WHATSAPP_ACCESS_TOKEN:"foreign",WHATSAPP_ATTENTION_ACCESS_TOKEN:"foreign"}}).status();
+  assert.equal(missing.configured,false);assert.equal(missing.canSend,false);assert.ok(missing.missing.includes("CRM_WHATSAPP_DISPLAY_PHONE"));
+  assert.equal(adapter().status().canSend,true);
+  assert.equal(getMetaAttentionScope({...config,CRM_WHATSAPP_DISPLAY_PHONE:"invalid"}),null);
+});
+test("webhook challenge requires dedicated secret and rejects duplicate parameters",()=>{
+  const good=new URLSearchParams({"hub.mode":"subscribe","hub.verify_token":config.CRM_WHATSAPP_VERIFY_TOKEN,"hub.challenge":"12345"});
+  assert.equal(adapter().verifyWebhookChallenge(good),"12345");
+  good.append("hub.challenge","12345");assert.throws(()=>adapter().verifyWebhookChallenge(good),{code:"INVALID_CHALLENGE"});
+});
+test("HMAC is checked on original bytes before JSON parsing",()=>{
+  const a=adapter(),[bytes,signature]=signed(event());assert.equal(a.parseWebhook(bytes,signature).messages.length,1);
+  assert.throws(()=>a.parseWebhook(Buffer.concat([bytes,Buffer.from(" ")]),signature),{code:"INVALID_SIGNATURE"});
+  assert.throws(()=>a.parseWebhook(Buffer.from("not json"),signature),{code:"INVALID_SIGNATURE"});
+  assert.throws(()=>a.parseWebhook(...signed("not json")),{code:"INVALID_WEBHOOK"});
+});
+test("signed foreign company or line events are ignored",()=>{
+  const body=event();body.entry[0].id="999999999999";assert.equal(adapter().parseWebhook(...signed(body)).messages.length,0);
+  body.entry[0].id=config.CRM_WHATSAPP_BUSINESS_ACCOUNT_ID;body.entry[0].changes[0].value.metadata.phone_number_id="999999999999";
+  assert.equal(adapter().parseWebhook(...signed(body)).messages.length,0);
+});
+test("opaque Meta identities do not become invented customer phone numbers",()=>{
+  const body=event([{id:receipt,from_user_id:"CO.Fixture123",timestamp:String(instant/1000-30),type:"text",text:{body:"Consulta"}}]);
+  body.entry[0].changes[0].value.contacts=[{user_id:"CO.Fixture123",profile:{name:"Perfil",username:"fixture"}}];
+  const [message]=adapter().parseWebhook(...signed(body)).messages;assert.equal(message.from,"CO.Fixture123");assert.equal(message.phone,null);assert.equal(message.username,"fixture");
+});
+test("business app echoes are outgoing and cannot impersonate this business line",()=>{
+  const body=event([]),change=body.entry[0].changes[0];change.field="smb_message_echoes";change.value.message_echoes=[{id:receipt,from:config.CRM_WHATSAPP_DISPLAY_PHONE.slice(1),to:customer,timestamp:String(instant/1000-30),type:"text",text:{body:"Respuesta"}}];
+  const result=adapter().parseWebhook(...signed(body));assert.equal(result.messages.length,0);assert.equal(result.echoes.length,1);
+  change.value.message_echoes[0].from=customer;assert.equal(adapter().parseWebhook(...signed(body)).echoes.length,0);
+});
+test("Graph verification requires exact number and membership of own WABA",async()=>{
+  const mock=transport((url)=>url.pathname.endsWith("/phone_numbers")?json({data:[]}):undefined);
+  await assert.rejects(adapter({fetch:mock.fetch}).verifyConnection(),{code:"META_SCOPE_MISMATCH"});
+});
+test("send validates closed service window before network",async()=>{
+  await assert.rejects(adapter().sendText({...input,lastInboundAt:new Date(instant-24*3600_000).toISOString()},async()=>{}),{code:"SERVICE_WINDOW_CLOSED"});
+  await assert.rejects(adapter({env:{...config,CRM_WHATSAPP_SEND_ENABLED:"false"}}).sendText(input,async()=>{}),{code:"META_SEND_DISABLED"});
+});
+test("authorized send posts once, preserves reply context and checks authorization immediately before POST",async()=>{
+  let authorized=false;const mock=transport((url)=>{if(url.pathname.endsWith("/messages"))assert.equal(authorized,true);});
+  const sent=await adapter({fetch:mock.fetch}).sendText({...input,replyToId:"wamid.SOURCE_FIXTURE"},async()=>{authorized=true;});
+  assert.equal(sent.providerMessageId,receipt);const posts=mock.calls.filter(c=>c.init.method==="POST");assert.equal(posts.length,1);
+  assert.deepEqual(JSON.parse(posts[0].init.body).context,{message_id:"wamid.SOURCE_FIXTURE"});
+});
+test("revoked authorization blocks POST even after successful provider verification",async()=>{
+  const mock=transport();await assert.rejects(adapter({fetch:mock.fetch}).sendText(input,async()=>{throw Object.assign(new Error("revoked"),{status:403});}),{status:403});
+  assert.equal(mock.calls.filter(c=>c.init.method==="POST").length,0);
+});
+test("ambiguous send transport is uncertain and never retried",async()=>{
+  const mock=transport(url=>{if(url.pathname.endsWith("/messages"))throw new TypeError("connection lost");});
+  await assert.rejects(adapter({fetch:mock.fetch}).sendText(input,async()=>{}),error=>error.code==="META_UNAVAILABLE"&&error.uncertain===true);
+  assert.equal(mock.calls.filter(c=>c.init.method==="POST").length,1);
+});
+test("structured Graph rejection is definitive and does not leak provider text",async()=>{
+  const mock=transport(url=>url.pathname.endsWith("/messages")?json({error:{code:131047,message:"private provider content"}},400):undefined);
+  await assert.rejects(adapter({fetch:mock.fetch}).sendText(input,async()=>{}),error=>error.code==="META_HTTP_ERROR"&&!error.uncertain&&!error.message.includes("private"));
+});
+test("only GET retries a transient provider response",async()=>{
+  let attempt=0;const mock=transport(url=>url.pathname.endsWith(`/${config.CRM_WHATSAPP_PHONE_NUMBER_ID}`)&&++attempt===1?json({error:{code:2}},503):undefined);
+  await adapter({fetch:mock.fetch}).verifyConnection();assert.equal(attempt,2);assert.equal(mock.calls.filter(c=>c.init.method==="POST").length,0);
+});
+test("media requires actual file signatures, allowed MIME, matching extension and bounded size",()=>{
+  const pdf=Buffer.from("%PDF-1.7\nfixture\n%%EOF\n");assert.equal(validateMetaAttentionMedia({bytes:pdf,mimeType:"application/pdf",fileName:"prueba.pdf"}).kind,"document");
+  assert.throws(()=>validateMetaAttentionMedia({bytes:Buffer.from("<script>evil</script>"),mimeType:"application/pdf",fileName:"prueba.pdf"}),{code:"INVALID_MEDIA_CONTENT"});
+  assert.throws(()=>validateMetaAttentionMedia({bytes:pdf,mimeType:"application/pdf",fileName:"prueba.html"}),{code:"INVALID_MEDIA_NAME"});
+  assert.throws(()=>validateMetaAttentionMedia({bytes:pdf,mimeType:"text/html"}),{code:"UNSUPPORTED_MEDIA"});
+  assert.throws(()=>validateMetaAttentionMedia({bytes:Buffer.alloc(5*1024*1024+1),mimeType:"image/png"}),{code:"MEDIA_TOO_LARGE"});
+});
+test("media downloads refuse arbitrary URL before sending token to a third party",async()=>{
+  const mock=transport(url=>url.pathname.endsWith("/300000000003")?json({id:"300000000003",mime_type:"application/pdf",file_size:25,url:"https://untrusted.example.test/steal"}):undefined);
+  await assert.rejects(adapter({fetch:mock.fetch}).downloadMedia({mediaId:"300000000003"}),{code:"INVALID_MEDIA_URL"});assert.equal(mock.calls.length,1);
+});
+test("media downloads verify checksum, MIME and support bounded browser ranges",async()=>{
+  const pdf=Buffer.from("%PDF-1.7\nfixture\n%%EOF\n");const mock=transport(url=>{
+    if(url.pathname.endsWith("/300000000003"))return json({id:"300000000003",mime_type:"application/pdf",file_size:pdf.length,sha256:createHash("sha256").update(pdf).digest("hex"),url:"https://lookaside.fbsbx.com/whatsapp_business/attachments/fixture"});
+    if(url.hostname==="lookaside.fbsbx.com")return new Response(pdf,{headers:{"content-type":"application/pdf"}});
+  });
+  const result=await adapter({fetch:mock.fetch}).downloadMedia({mediaId:"300000000003",range:"bytes=0-3"});assert.equal(result.status,206);assert.equal(Buffer.from(result.bytes).toString(),"%PDF");assert.equal(result.totalBytes,pdf.length);
+});
+test("changing display phone invalidates cached identity for the same token and WABA",async()=>{
+  const env={...config},mock=transport(),a=adapter({env,fetch:mock.fetch});await a.verifyConnection();env.CRM_WHATSAPP_DISPLAY_PHONE="+12025550109";
+  await assert.rejects(a.verifyConnection(),{code:"META_SCOPE_MISMATCH"});
+});
+
+
+const {readMetaManualTemplate,compileMetaTemplate,publicMetaTemplate,parseCrmTemplateIntent}=load("crm-meta-templates");
+const definitionRaw={id:"400000000004",name:"contacto_comercial",status:"APPROVED",category:"MARKETING",language:"es",parameter_format:"POSITIONAL",components:[{type:"BODY",text:"Hola {{1}}, tu asesor está disponible."},{type:"BUTTONS",buttons:[{type:"QUICK_REPLY",text:"Continuar"}]}]};
+test("approved commercial template is compiled from exact parameters and hides provider identity",()=>{
+ const definition=readMetaManualTemplate(definitionRaw);assert.equal(definition.available,true);
+ const compiled=compileMetaTemplate({definition,parameters:{"body:1":"Persona de prueba"}});assert.match(compiled.text,/Persona de prueba/);assert.equal(compiled.template.name,"contacto_comercial");
+ assert.equal("providerId" in publicMetaTemplate(definition),false);
+ assert.throws(()=>compileMetaTemplate({definition,parameters:{"body:1":"Persona","body:2":"extra"}}));
+ assert.throws(()=>compileMetaTemplate({definition,parameters:{"body:1":"Valor {{2}}"}}));
+});
+test("authentication, named and multimedia templates remain explicitly unavailable",()=>{
+ assert.equal(readMetaManualTemplate({...definitionRaw,category:"AUTHENTICATION"}).available,false);
+ assert.equal(readMetaManualTemplate({...definitionRaw,parameter_format:"NAMED"}).available,false);
+ assert.equal(readMetaManualTemplate({...definitionRaw,components:[{type:"BODY",text:"Hola"},{type:"HEADER",format:"IMAGE"}]}).available,false);
+ assert.equal(readMetaManualTemplate({...definitionRaw,status:"PENDING"}),null);
+});
+test("commercial template intents require explicit confirmation and disallow financial injection",()=>{
+ const template=readMetaManualTemplate(definitionRaw),intent={requestId:input.attemptId,version:1,templateKey:template.key,revision:template.revision,parameters:{"body:1":"Cliente"},confirmed:true};
+ assert.equal(parseCrmTemplateIntent(intent).confirmed,true);
+ assert.throws(()=>parseCrmTemplateIntent({...intent,confirmed:false}));assert.throws(()=>parseCrmTemplateIntent({...intent,creditId:123}));
+});
+test("approved template can send without an open text window after fresh catalogue and authorization checks",async()=>{
+ let checked=false;const mock=transport(url=>{
+  if(url.pathname.endsWith("/message_templates"))return json({data:[definitionRaw]});
+  if(url.pathname.endsWith("/messages"))assert.equal(checked,true);
+ });
+ const definition=readMetaManualTemplate(definitionRaw);const sent=await adapter({fetch:mock.fetch}).sendTemplate({...input,snapshot:{definition,parameters:{"body:1":"Cliente"}}},async()=>{checked=true;});
+ assert.equal(sent.providerMessageId,receipt);const post=mock.calls.find(c=>c.init.method==="POST");assert.equal(JSON.parse(post.init.body).type,"template");
+});
+test("changed template revision is rejected before POST",async()=>{
+ const mock=transport(url=>url.pathname.endsWith("/message_templates")?json({data:[{...definitionRaw,components:[{type:"BODY",text:"Texto modificado {{1}}"}]}]}):undefined),definition=readMetaManualTemplate(definitionRaw);
+ await assert.rejects(adapter({fetch:mock.fetch}).sendTemplate({...input,snapshot:{definition,parameters:{"body:1":"Cliente"}}},async()=>{}),{code:"TEMPLATE_CHANGED"});assert.equal(mock.calls.filter(c=>c.init.method==="POST").length,0);
+});
+test("media range still checks complete bytes against original durable message hash",async()=>{
+ const pdf=Buffer.from("%PDF-1.7\nfixture\n%%EOF\n");const mock=transport(url=>{
+  if(url.pathname.endsWith("/300000000003"))return json({id:"300000000003",mime_type:"application/pdf",file_size:pdf.length,sha256:createHash("sha256").update(pdf).digest("hex"),url:"https://lookaside.fbsbx.com/whatsapp_business/attachments/fixture"});
+  if(url.hostname==="lookaside.fbsbx.com")return new Response(pdf,{headers:{"content-type":"application/pdf"}});
+ });
+ await assert.rejects(adapter({fetch:mock.fetch}).downloadMedia({mediaId:"300000000003",range:"bytes=0-3",expectedSha256:"0".repeat(64)}),{code:"INVALID_MEDIA_HASH"});
+});

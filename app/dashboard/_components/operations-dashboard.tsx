@@ -841,6 +841,7 @@ export default function OperationsDashboard({
   puedeVerExtensionesPayJoy = false,
   canManageInvoices = false,
   canAccessCierre = false,
+  canAccessCrm = false,
   rolUsuario,
   sedeId,
   sedes,
@@ -869,6 +870,7 @@ export default function OperationsDashboard({
   puedeVerExtensionesPayJoy?: boolean;
   canManageInvoices?: boolean;
   canAccessCierre?: boolean;
+  canAccessCrm?: boolean;
   rolUsuario: string;
   sedeId: number | null;
   sedes: SedeOption[];
@@ -890,7 +892,11 @@ export default function OperationsDashboard({
   const invoicePaymentLinks: NavigationItem[] = canManageInvoices
     ? [{ href: "/pago-facturas", icon: "document", label: "Pago de facturas" }]
     : [];
+  const crmLinks: NavigationItem[] = canAccessCrm
+    ? [{ href: "/dashboard/crm", icon: "send", label: "CRM" }]
+    : [];
   const defaultToolGroups: OperationsToolGroup[] = [
+    ...(canAccessCrm ? [{ title: "CRM", description: "Conversaciones, equipo y seguimiento comercial.", icon: "send" as const, links: crmLinks }] : []),
     {
       title: "Inventario y préstamos",
       description: "Bodega, historial y movimientos entre sedes.",
@@ -1133,7 +1139,7 @@ export default function OperationsDashboard({
         },
       ];
   const quickActions = [...roleQuickActions, ...payJoyExtensionLinks];
-  const visibleNavigation = [...navigationItems, ...[...payJoyExtensionLinks, ...invoicePaymentLinks].filter(link => !navigationItems.some(item => item.href === link.href))].filter((item) => canAccessCierre || item.href !== "/cierre");
+  const visibleNavigation = [...navigationItems, ...[...crmLinks, ...payJoyExtensionLinks, ...invoicePaymentLinks].filter(link => !navigationItems.some(item => item.href === link.href))].filter((item) => canAccessCierre || item.href !== "/cierre");
 
   const context = `${periodLabel} · ${coverageLabel}`;
   const unavailable = <p className={styles.empty}>Datos comerciales no disponibles. Reintenta la actualización.</p>;

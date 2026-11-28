@@ -202,6 +202,8 @@ model Sede {
   perfilesVendedor         PerfilVendedorSede[]
   registrosVendedorVenta   RegistroVendedorVenta[]
   facturasInventarioStand  FacturaInventarioStand[]
+  crmAdvisors              CrmAdvisor[]
+  crmConversations         CrmConversation[]
 }
 
 model Usuario {
@@ -223,6 +225,7 @@ model Usuario {
   facturasProveedorPagadas FacturaProveedor[]          @relation("FacturaProveedorPagoAprobadoPor")
   abonosProveedorAprobados AbonoFacturaProveedor[]     @relation("AbonoFacturaProveedorAprobadoPor")
   pushProveedores          PushSubscriptionProveedor[]
+  crmAdvisors              CrmAdvisor[]
   createdAt                DateTime                    @default(now())
   updatedAt                DateTime                    @updatedAt
 }
@@ -572,6 +575,10 @@ model PerfilVendedor {
   activeSessionLastSeenAt DateTime?
   sedes                   PerfilVendedorSede[]
   registrosVenta          RegistroVendedorVenta[]
+  crmAdvisor              CrmAdvisor?
+  crmConversations        CrmConversation[] @relation("CrmAssignee")
+  crmMessages             CrmMessage[] @relation("CrmMessageAuthor")
+  crmResponseSamples      CrmResponseSample[]
   createdAt               DateTime                @default(now())
   updatedAt               DateTime                @updatedAt
 }
@@ -1195,4 +1202,187 @@ model RegistroCarteraNuovo {
   updatedAt         DateTime          @updatedAt
 
   @@index([cargaId, cedula])
+}
+
+// Independent CONECTAMOS CRM. Apply scripts/apply-crm-schema.sql for checks,
+// foreign keys and notification triggers; prisma db push cannot create triggers.
+model CrmAdvisor {
+  profileId Int @id
+  enabled Boolean @default(false)
+  available Boolean @default(false)
+  userId Int?
+  sedeId Int?
+  sessionKey String?
+  lastSeenAt DateTime? @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @db.Timestamptz(3)
+  profile PerfilVendedor @relation(fields:[profileId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  user Usuario? @relation(fields:[userId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  sede Sede? @relation(fields:[sedeId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+}
+model CrmRoundRobin {
+  id Int @id
+  lastProfileId Int @default(0)
+}
+model CrmConversation {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  scope String
+  phoneNumberId String
+  wabaId String
+  contactId String
+  phone String?
+  name String
+  status String @default("pending")
+  stage String @default("nuevo_cliente")
+  assigneeProfileId Int?
+  assigneeName String?
+  sedeId Int?
+  version Int @default(1)
+  tags String[] @default([])
+  lastInboundAt DateTime? @db.Timestamptz(3)
+  lastContactAt DateTime? @db.Timestamptz(3)
+  waitingSince DateTime? @db.Timestamptz(3)
+  closedAt DateTime? @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @db.Timestamptz(3)
+  assignee PerfilVendedor? @relation("CrmAssignee",fields:[assigneeProfileId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  sede Sede? @relation(fields:[sedeId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  aliases CrmContactAlias[]
+  messages CrmMessage[]
+  notes CrmNote[]
+  tasks CrmTask[]
+  audit CrmAudit[]
+  replies CrmReply[]
+  responseSamples CrmResponseSample[]
+  @@unique([scope,contactId])
+  @@index([assigneeProfileId,status,lastContactAt(sort: Desc),id],map:"CrmConversation_assignee_status_idx")
+  @@index([status,lastContactAt(sort: Desc),id],map:"CrmConversation_status_lastContact_idx")
+}
+model CrmContactAlias {
+  scope String
+  contactId String
+  conversationId String @db.Uuid
+  conversation CrmConversation @relation(fields:[conversationId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  @@id([scope,contactId])
+  @@index([conversationId],map:"CrmContactAlias_conversation_idx")
+}
+model CrmMessage {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversationId String @db.Uuid
+  scope String
+  wamid String?
+  direction String
+  text String @default("")
+  author String?
+  authorProfileId Int?
+  sentAt DateTime @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  deliveryStatus String @default("sent")
+  deliveryAt DateTime? @db.Timestamptz(3)
+  errorCode String?
+  replyToWamid String?
+  attachment Json?
+  attachmentBytes Bytes?
+  conversation CrmConversation @relation(fields:[conversationId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  authorProfile PerfilVendedor? @relation("CrmMessageAuthor",fields:[authorProfileId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  reply CrmReply?
+  responseSample CrmResponseSample?
+  @@unique([scope,wamid])
+  @@index([conversationId,sentAt,id],map:"CrmMessage_conversation_sent_idx")
+}
+model CrmNote {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversationId String @db.Uuid
+  text String
+  author String
+  actorKey String
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  conversation CrmConversation @relation(fields:[conversationId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  @@index([conversationId,createdAt,id],map:"CrmNote_conversation_idx")
+}
+model CrmTask {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversationId String @db.Uuid
+  title String
+  author String
+  actorKey String
+  dueAt DateTime? @db.Timestamptz(3)
+  completedAt DateTime? @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  conversation CrmConversation @relation(fields:[conversationId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  @@index([conversationId,createdAt,id],map:"CrmTask_conversation_idx")
+}
+model CrmQuickReply {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  title String
+  text String
+  approvedBy String
+  approvedAt DateTime @default(now()) @db.Timestamptz(3)
+  active Boolean @default(true)
+}
+model CrmAudit {
+  id BigInt @id @default(autoincrement())
+  conversationId String? @db.Uuid
+  actorKey String
+  action String
+  metadata Json @default("{}")
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  conversation CrmConversation? @relation(fields:[conversationId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  @@index([conversationId,createdAt,id],map:"CrmAudit_conversation_idx")
+}
+model CrmRequest {
+  actorKey String
+  requestId String @db.Uuid
+  fingerprint String
+  resultId String? @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  @@id([actorKey,requestId])
+}
+model CrmReply {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversationId String @db.Uuid
+  requestId String @db.Uuid
+  actorKey String
+  userId Int
+  profileId Int?
+  authorName String
+  fingerprint String
+  conversationVersion Int
+  phoneNumberId String
+  wabaId String
+  contactId String
+  text String
+  attachment Json?
+  attachmentBytes Bytes?
+  uploadedMediaId String?
+  replyToWamid String?
+  template Json?
+  status String @default("queued")
+  messageId String @unique @db.Uuid
+  wamid String?
+  leaseToken String? @db.Uuid
+  leaseUntil DateTime? @db.Timestamptz(3)
+  sendStartedAt DateTime? @db.Timestamptz(3)
+  acceptedAt DateTime? @db.Timestamptz(3)
+  deliveryAt DateTime? @db.Timestamptz(3)
+  errorCode String?
+  attempts Int @default(0)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @db.Timestamptz(3)
+  conversation CrmConversation @relation(fields:[conversationId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  message CrmMessage @relation(fields:[messageId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  @@unique([actorKey,requestId])
+  @@unique([phoneNumberId,wamid])
+  @@index([conversationId,status],map:"CrmReply_conversation_status_idx")
+}
+model CrmResponseSample {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversationId String @db.Uuid
+  outboundMessageId String @unique @db.Uuid
+  profileId Int
+  seconds Float
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  conversation CrmConversation @relation(fields:[conversationId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  outboundMessage CrmMessage @relation(fields:[outboundMessageId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  profile PerfilVendedor @relation(fields:[profileId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  @@index([profileId,createdAt],map:"CrmResponseSample_profile_idx")
 }
