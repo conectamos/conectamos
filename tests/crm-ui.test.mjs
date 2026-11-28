@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderWorkspace, renderSalesRole, stages, ROOT } from "./helpers/crm-ui-harness.mjs";
+import { renderWorkspace, renderSalesRole, stages, actors, ROOT } from "./helpers/crm-ui-harness.mjs";
 import { teamPanelProbe, workspaceAvailabilityProbe } from "./helpers/crm-composer-harness.mjs";
 
 test("asesor sólo recibe navegación CRM en el perfil VENDEDOR",()=>{
@@ -21,13 +21,14 @@ test("administración ve bandejas de asesores, reasignación y resultados reales
   assert.match(chat,/Asesor asignado/);assert.match(chat,/Bandeja de asesor/);assert.match(chat,/Atendidas/);
   for(const label of ["Atendidos","Ventas","Conversión","Respuesta","Ver bandeja","Retirar","Agregar asesor","Respuestas rápidas"])assert.ok(team.includes(label));
 });
-test("auditor accede a todas las bandejas y asignación sin controles exclusivos de administración",()=>{
+test("auditor accede a bandejas, asignación y candidatos para gestionar equipo, con respuestas rápidas reservadas a administración",()=>{
   const chat=renderWorkspace("auditor-chat"),team=renderWorkspace("auditor-team");
   assert.match(chat,/>Auditor<\/span>/);assert.match(chat,/Asesor asignado/);assert.match(chat,/Bandeja de asesor/);
   assert.match(chat,/<option value="unassigned">Sin asignar<\/option>/);
   assert.match(team,/Ver bandeja/);assert.match(team,/Atendidos/);
   assert.doesNotMatch(team,/>Deshabilitar<\/button>/);assert.doesNotMatch(team,/>Habilitar<\/button>/);
-  assert.doesNotMatch(team,/>Retirar<\/button>|Agregar asesor al CRM/);
+  assert.match(team,/>Retirar<\/button>/);assert.match(team,/Agregar asesor al CRM/);
+  assert.match(team,/<option value="4">Asesora por incorporar · prueba<\/option>/);
   assert.doesNotMatch(team,/Crear respuesta|Guardar respuesta|Archivar<\/button>/);
 });
 
@@ -70,10 +71,25 @@ test("un retiro rechazado conserva el modal y el integrante para poder corregir 
   assert.deepEqual(p.actions,[{profileId:2,enabled:false}]);assert.match(p.html(),/<dialog/);
   assert.match(p.html(),/<th scope="row">Asesora del equipo · prueba/);
 });
-test("auditor consulta equipo y bandejas sin controles de incorporación o retiro",async()=>{
+test("sin capacidad para gestionar equipo sólo se consultan las bandejas, sin incorporación ni retiro",async()=>{
   const p=teamPanelProbe({canManage:false});
   assert.doesNotMatch(p.html(),/Agregar asesor|>Retirar<|Seleccionar asesor/);
   await p.click("Ver bandeja");assert.deepEqual(p.actions,[{inbox:2}]);
+});
+test("la capacidad de auditor permite agregar candidato y retirar integrante con confirmación",async()=>{
+  const p=teamPanelProbe({canManage:actors.auditor.canManageAdvisors});
+  await p.chooseCandidate();await p.submitAdd();
+  assert.deepEqual(p.actions,[{profileId:4,enabled:true}]);
+  await p.click("Retirar");assert.equal(p.actions.length,1);
+  await p.click("Confirmar retiro");
+  assert.deepEqual(p.actions,[{profileId:4,enabled:true},{profileId:2,enabled:false}]);
+});
+test("la ayuda distingue presencia dentro del CRM, incorporación y disponibilidad sin bloquear la asignación manual",()=>{
+  const html=renderWorkspace("auditor-team");
+  assert.match(html,/Conectado indica actividad reciente dentro del CRM con una sesión vigente/);
+  assert.match(html,/el asesor debe abrir su CRM y activar Disponible/);
+  assert.match(html,/Agregarlo al equipo no inicia su sesión/);
+  assert.match(html,/Puedes asignarle chats manualmente aunque esté desconectado o no disponible/);
 });
 test("sin candidatos elegibles el selector y el alta quedan deshabilitados",()=>{
   const p=teamPanelProbe({candidateCount:0});

@@ -31,8 +31,13 @@ CREATE TABLE IF NOT EXISTS "CrmConversation" (
   UNIQUE(scope,"contactId"), CHECK(("assigneeProfileId" IS NULL)=("assigneeName" IS NULL)),
   CHECK(status<>'open' OR "assigneeProfileId" IS NOT NULL)
 );
+ALTER TABLE "CrmConversation" ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMPTZ(3);
 CREATE INDEX IF NOT EXISTS "CrmConversation_assignee_status_idx" ON "CrmConversation"("assigneeProfileId",status,"lastContactAt" DESC,id);
 CREATE INDEX IF NOT EXISTS "CrmConversation_status_lastContact_idx" ON "CrmConversation"(status,"lastContactAt" DESC,id);
+CREATE TABLE IF NOT EXISTS "CrmDeletedEvent" (
+  fingerprint TEXT PRIMARY KEY CHECK(fingerprint ~ '^[a-f0-9]{64}$'),
+  "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS "CrmContactAlias" (
   scope TEXT NOT NULL, "contactId" TEXT NOT NULL,
   "conversationId" UUID NOT NULL REFERENCES "CrmConversation"(id) ON DELETE RESTRICT,

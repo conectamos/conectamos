@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import prisma from "@/lib/prisma";
 import { assertCrmActor, CrmError, crmText, crmUuid, parseCrmMutation, publicCrmActor, CRM_CONVERSION_WINDOW_DAYS } from "./crm-core";
 import type { CrmAccessRole } from "./crm-core";
-import type { CrmActor, CrmAdvisor, CrmAdvisorCandidate, CrmConversation, CrmDetail, CrmFilters, CrmInbox, CrmMessage, CrmMutation, CrmQuickReply, CrmReply, CrmReplyAttachment, CrmReplyInput } from "./crm-types";
+import { CRM_STAGES } from "./crm-types";
+import type { CrmActor, CrmAdvisor, CrmAdvisorCandidate, CrmBoard, CrmBoardColumn, CrmStage, CrmConversation, CrmDeleteInput, CrmDetail, CrmFilters, CrmInbox, CrmMessage, CrmMutation, CrmQuickReply, CrmReply, CrmReplyAttachment, CrmReplyInput } from "./crm-types";
 import type { MetaScope, MetaWebhookEvents, MetaDeliveryStatus, MetaInboundMessage } from "./crm-meta";
 import { isMetaRecipient, isMetaBusinessUserId, metaRecipientPhone } from "./crm-meta-identity";
 import { compileMetaTemplate } from "./crm-meta-templates";
@@ -29,11 +30,27 @@ const safeCode = (v:unknown) => typeof v==="string"&&/^[A-Z0-9_:-]{1,80}$/.test(
 const scopeKey = (s:MetaScope) => `${s.wabaId}:${s.phoneNumberId}`;
 const hash = (v:unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const replyCancellationFingerprint = (conversationId:string,requestId:string) => hash({action:'cancel_reply',conversationId,requestId});
-const scoped = (actor:CrmActor,alias="c") => ({sql:`($1::boolean OR (${alias}."assigneeProfileId"=$2::integer AND (${alias}.status='closed' OR EXISTS(SELECT 1 FROM "CrmAdvisor" membership WHERE membership."profileId"=$2::integer AND membership.enabled=true))))`,values:[actor.central,actor.profileId]});
+const scoped = (actor:CrmActor,alias="c") => ({sql:`(${alias}."deletedAt" IS NULL AND ($1::boolean OR (${alias}."assigneeProfileId"=$2::integer AND (${alias}.status='closed' OR EXISTS(SELECT 1 FROM "CrmAdvisor" membership WHERE membership."profileId"=$2::integer AND membership.enabled=true)))))`,values:[actor.central,actor.profileId]});
+const deletedEventFingerprint = (scope:string,wamid:string) => createHash('sha256').update(scope).update('\0').update(wamid).digest('hex');
 // A name header accompanying audio/stickers is delivered, but it is not the
 // customer's substantive response. Its marker is generated only by queueReply.
 const substantiveReplySql = (alias:string) => `NOT EXISTS(SELECT 1 FROM "CrmReply" auxiliary WHERE auxiliary."messageId"=${alias}.id AND auxiliary.fingerprint LIKE 'signature:%')`;
 const signatureParentRequestId = (row:Pick<ReplyRow,'fingerprint'>) => row.fingerprint.match(/^signature:([a-f\d]{8}-[a-f\d]{4}-[1-8][a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}):[a-f\d]{64}$/i)?.[1]?.toLowerCase()??null;
+function conversationConditions(actor:CrmActor,filters:CrmFilters,includeStage=true) {
+  if(!actor.central&&filters.assigneeProfileId!==undefined&&filters.assigneeProfileId!==actor.profileId)throw new CrmError("Solo puedes consultar tu bandeja.",403,"FORBIDDEN");
+  const access=scoped(actor),conditions=[access.sql],values:unknown[]=[...access.values];
+  const add=(sql:string,value:unknown)=>{values.push(value);conditions.push(sql.replaceAll('?',`$${values.length}`));};
+  if(filters.search)add(`(c.name ILIKE ? ESCAPE '\\' OR c.phone ILIKE ? ESCAPE '\\')`,`%${crmText(filters.search,120).replace(/[\\%_]/g,'\\$&')}%`);
+  if(['pending','open','closed'].includes(filters.filter))add(`c.status=?`,filters.filter);
+  if(filters.filter==='mine')add(`c."assigneeProfileId"=?::integer`,actor.profileId);
+  if(filters.filter==='unassigned')conditions.push(`c."assigneeProfileId" IS NULL`);
+  if(filters.filter==='unanswered')conditions.push(`c."waitingSince" IS NOT NULL`);
+  if(filters.filter==='attended')conditions.push(`EXISTS(SELECT 1 FROM "CrmMessage" attended WHERE attended."conversationId"=c.id AND attended.direction='outbound' AND attended."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('attended')})`);
+  if(filters.assigneeProfileId!==undefined)add(`c."assigneeProfileId"=?::integer`,filters.assigneeProfileId);
+  if(includeStage&&filters.stage)add(`c.stage=?`,filters.stage);
+  if(filters.tag)add(`?=ANY(c.tags)`,crmText(filters.tag,40));
+  return {where:conditions.join(' AND '),values};
+}
 function serializeConversation(row:ConversationRow):CrmConversation {
   return {id:row.id,contactId:row.contactId,phone:row.phone,name:row.name,status:row.status,stage:row.stage,channel:"whatsapp",
     assigneeProfileId:row.assigneeProfileId,assigneeName:row.assigneeName,sedeId:row.sedeId,version:row.version,tags:row.tags,
@@ -52,7 +69,7 @@ function serializeReply(row:ReplyRow):CrmReply {
   return {...fields,attachment:attachment?{...attachment,bytes:new Uint8Array(attachmentBytes||[])}:null};
 }
 async function schemaReady(db:CrmDb):Promise<boolean> {
-  const [row]=await db.$queryRawUnsafe<{ready:boolean}[]>(`SELECT bool_and(to_regclass('public.'||quote_ident(t)) IS NOT NULL) AS ready FROM unnest(ARRAY['CrmAdvisor','CrmRoundRobin','CrmConversation','CrmContactAlias','CrmMessage','CrmNote','CrmTask','CrmQuickReply','CrmAudit','CrmRequest','CrmReply','CrmResponseSample']) t`);
+  const [row]=await db.$queryRawUnsafe<{ready:boolean}[]>(`SELECT bool_and(to_regclass('public.'||quote_ident(t)) IS NOT NULL) AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='CrmConversation' AND column_name='deletedAt' AND data_type='timestamp with time zone' AND is_nullable='YES') AS ready FROM unnest(ARRAY['CrmAdvisor','CrmRoundRobin','CrmConversation','CrmDeletedEvent','CrmContactAlias','CrmMessage','CrmNote','CrmTask','CrmQuickReply','CrmAudit','CrmRequest','CrmReply','CrmResponseSample']) t`);
   return row?.ready===true;
 }
 async function requireSchema(db:CrmDb) {if(!await schemaReady(db))throw new CrmError("El CRM requiere aplicar su migración de base de datos.",503,"SCHEMA_REQUIRED");}
@@ -106,6 +123,7 @@ async function requestLedger(tx:CrmDb,actor:CrmActor,requestId:string,input:unkn
 }
 function assertManager(actor:CrmActor) {if(!actor.central)throw new CrmError("Solo administración o auditoría pueden realizar esta operación.",403,"FORBIDDEN");}
 function assertAdmin(role:CrmAccessRole) {if(role!=='admin')throw new CrmError("Solo el administrador puede realizar esta operación.",403,"FORBIDDEN");}
+function assertTeamRole(role:CrmAccessRole) {if(!['admin','auditor'].includes(role))throw new CrmError("Solo administración o auditoría pueden gestionar el equipo CRM.",403,"FORBIDDEN");}
 async function teamLock(tx:CrmDb) {await tx.$queryRawUnsafe(`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended('conectamos:crm:team',0::bigint))`);}
 async function eligibleAdvisors(tx:CrmDb,now:Date,lock=true):Promise<{profileId:number;name:string;sedeId:number}[]> {
   return tx.$queryRawUnsafe(`SELECT a."profileId",p.nombre AS name,a."sedeId" FROM "CrmAdvisor" a
@@ -156,7 +174,7 @@ async function team(tx:CrmDb,actor:CrmActor,now:Date):Promise<CrmAdvisor[]> {
     available:online.has(row.profileId),conversion:stats.get(row.profileId)?.conversion??0,conversionWindowDays:CRM_CONVERSION_WINDOW_DAYS}));
 }
 async function advisorCandidates(tx:CrmDb,role:CrmAccessRole):Promise<CrmAdvisorCandidate[]> {
-  if(role!=='admin')return [];
+  if(role!=='admin'&&role!=='auditor')return [];
   return tx.$queryRawUnsafe(`SELECT p.id AS "profileId",p.nombre AS name,
     ARRAY(SELECT ps."sedeId" FROM "PerfilVendedorSede" ps JOIN "Sede" s ON s.id=ps."sedeId" WHERE ps."perfilVendedorId"=p.id AND s.activa=true AND s."eliminadoEn" IS NULL ORDER BY ps."sedeId") AS "sedeIds"
     FROM "PerfilVendedor" p WHERE p.tipo::text='VENDEDOR' AND p.activo=true AND p."eliminadoEn" IS NULL
@@ -193,7 +211,7 @@ async function detail(tx:CrmDb,actor:CrmActor,id:string,now:Date):Promise<CrmDet
     if(quoted)serialized[i].replyTo={id:quoted.id,text:quoted.text.slice(0,1000),author:quoted.author,...(quoted.attachment?{attachment:{kind:quoted.attachment.kind,fileName:quoted.attachment.fileName}}:{})};}
   return {conversation:serializeConversation(row),messages:serialized,notes:notes.slice(0,100).map(n=>({...n,createdAt:iso(n.createdAt)})),
     tasks:tasks.slice(0,100).map(t=>({...t,dueAt:t.dueAt?iso(t.dueAt):null,completedAt:t.completedAt?iso(t.completedAt):null})),
-    permissions:{manage,assign:actor.central,canSend:messaging.canReply},messaging,historyTruncated:messages.length>200,notesTruncated:notes.length>100,tasksTruncated:tasks.length>100};
+    permissions:{manage,assign:actor.central,canSend:messaging.canReply,canDelete:actor.central},messaging,historyTruncated:messages.length>200,notesTruncated:notes.length>100,tasksTruncated:tasks.length>100};
 }
 
 export function createCrmStore(database:CrmDatabase = prisma,options:Options={}) {
@@ -236,19 +254,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
     authorize:(actor:CrmActor)=>transact(async tx=>{await currentActor(tx,actor,now());}),
     async inbox(actor:CrmActor,filters:CrmFilters):Promise<CrmInbox> {return userTransaction(actor,async (tx,role)=>{
       const access=scoped(actor),page=Math.max(1,Math.min(100000,Number(filters.page)||1));
-      if(!actor.central&&filters.assigneeProfileId!==undefined&&filters.assigneeProfileId!==actor.profileId)throw new CrmError("Solo puedes consultar tu bandeja.",403,"FORBIDDEN");
-      const conditions=[access.sql],values:unknown[]=[...access.values];
-      const add=(sql:string,value:unknown)=>{values.push(value);conditions.push(sql.replaceAll('?',`$${values.length}`));};
-      if(filters.search)add(`(c.name ILIKE ? ESCAPE '\\' OR c.phone ILIKE ? ESCAPE '\\')`,`%${crmText(filters.search,120).replace(/[\\%_]/g,'\\$&')}%`);
-      if(['pending','open','closed'].includes(filters.filter))add(`c.status=?`,filters.filter);
-      if(filters.filter==='mine')add(`c."assigneeProfileId"=?::integer`,actor.profileId);
-      if(filters.filter==='unassigned')conditions.push(`c."assigneeProfileId" IS NULL`);
-      if(filters.filter==='unanswered')conditions.push(`c."waitingSince" IS NOT NULL`);
-      if(filters.filter==='attended')conditions.push(`EXISTS(SELECT 1 FROM "CrmMessage" attended WHERE attended."conversationId"=c.id AND attended.direction='outbound' AND attended."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('attended')})`);
-      if(filters.assigneeProfileId!==undefined)add(`c."assigneeProfileId"=?::integer`,filters.assigneeProfileId);
-      if(filters.stage)add(`c.stage=?`,filters.stage);
-      if(filters.tag)add(`?=ANY(c.tags)`,crmText(filters.tag,40));
-      const where=conditions.join(' AND '),[count]=await tx.$queryRawUnsafe<{total:number}[]>(`SELECT count(*)::integer AS total FROM "CrmConversation" c WHERE ${where}`,...values);
+      const {where,values}=conversationConditions(actor,filters),[count]=await tx.$queryRawUnsafe<{total:number}[]>(`SELECT count(*)::integer AS total FROM "CrmConversation" c WHERE ${where}`,...values);
       const rows=await tx.$queryRawUnsafe<ConversationRow[]>(`SELECT c.*,${previewSql} AS preview FROM "CrmConversation" c WHERE ${where} ORDER BY c."lastContactAt" DESC NULLS LAST,c.id LIMIT 40 OFFSET $${values.length+1} FOR SHARE OF c`,...values,(page-1)*40);
       const [metrics]=await tx.$queryRawUnsafe<CrmInbox['metrics'][]>(`SELECT count(*) FILTER(WHERE c.status='pending')::integer AS pending,count(*) FILTER(WHERE c.status='open')::integer AS open,count(*) FILTER(WHERE c.status='closed')::integer AS closed,
         count(*) FILTER(WHERE c."assigneeProfileId"=$2::integer)::integer AS mine,count(*) FILTER(WHERE c."assigneeProfileId" IS NULL)::integer AS unassigned,count(*) FILTER(WHERE c."waitingSince" IS NOT NULL)::integer AS unanswered,
@@ -257,7 +263,48 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       const totalScoped=metrics.pending+metrics.open+metrics.closed;metrics.conversion=totalScoped?Math.round(metrics.sales/totalScoped*10000)/100:0;
       return {schemaReady:true,conversations:rows.map(serializeConversation),total:count.total,page,pageSize:40,metrics,team:await team(tx,actor,now()),advisorCandidates:await advisorCandidates(tx,role),quickReplies:await quickReplies(tx),actor:publicCrmActor(actor,role)};
     });},
+    async board(actor:CrmActor,filters:CrmFilters):Promise<CrmBoard> {return userTransaction(actor,async (tx,role)=>{
+      const page=filters.page??1,pageSize=20;
+      if(!Number.isSafeInteger(page)||page<1||page>100000||filters.stage&&!Object.hasOwn(CRM_STAGES,filters.stage)||page>1&&!filters.stage)throw new CrmError("Selecciona una etapa válida para consultar su página.");
+      const {where,values}=conversationConditions(actor,filters,false),stages=Object.keys(CRM_STAGES) as CrmStage[];
+      // Counts and cards must use one PostgreSQL statement/snapshot. Concurrent
+      // stage moves cannot split this response between seven different reads.
+      const [snapshot]=await tx.$queryRawUnsafe<{totals:Partial<Record<CrmStage,number>>;conversations:ConversationRow[]}[]>(`WITH filtered AS MATERIALIZED(SELECT c.* FROM "CrmConversation" c WHERE ${where}),
+        ordered AS(SELECT c.*,row_number() OVER(PARTITION BY c.stage ORDER BY c."lastContactAt" DESC NULLS LAST,c.id) AS position FROM filtered c),
+        counts AS(SELECT stage,count(*)::integer AS total FROM filtered GROUP BY stage),
+        cards AS(SELECT c.*,${previewSql} AS preview FROM ordered c WHERE c.stage=ANY($${values.length+1}::text[]) AND c.position>$${values.length+2}::integer AND c.position<=$${values.length+3}::integer)
+        SELECT COALESCE((SELECT jsonb_object_agg(stage,total) FROM counts),'{}'::jsonb) AS totals,
+          COALESCE((SELECT jsonb_agg(to_jsonb(cards)-'position' ORDER BY cards.stage,cards.position) FROM cards),'[]'::jsonb) AS conversations`,...values,filters.stage?[filters.stage]:stages,(page-1)*pageSize,page*pageSize);
+      const totals=Object.fromEntries(stages.map(stage=>[stage,snapshot.totals[stage]??0])) as Record<CrmStage,number>,columns:CrmBoardColumn[]=[];
+      for(const stage of filters.stage?[filters.stage]:stages)columns.push({stage,title:CRM_STAGES[stage],conversations:snapshot.conversations.filter(row=>row.stage===stage).map(serializeConversation),total:totals[stage],page,pageSize});
+      return {schemaReady:true,columns,totals,totalAll:Object.values(totals).reduce((sum,value)=>sum+value,0),pageSize,actor:publicCrmActor(actor,role)};
+    });},
     detail:(actor:CrmActor,id:string)=>userTransaction(actor,tx=>detail(tx,actor,crmUuid(id),now())),
+    async deleteConversation(actor:CrmActor,id:string,input:CrmDeleteInput) {
+      assertManager(actor);const conversationId=crmUuid(id);
+      if(!input||Object.keys(input).some(key=>!['version','requestId','confirmation'].includes(key))||!Number.isSafeInteger(input.version)||input.version<1||input.confirmation!=='ELIMINAR')throw new CrmError("Confirma el borrado definitivo escribiendo ELIMINAR.");
+      const requestId=crmUuid(input.requestId);
+      return userTransaction(actor,async(tx,role)=>{assertTeamRole(role);await teamLock(tx);
+        // Match mutation lock order (chat before request ledger), while allowing
+        // a committed deletion to replay against its anonymised tombstone.
+        await tx.$queryRawUnsafe(`SELECT id FROM "CrmConversation" WHERE id=$1::uuid FOR UPDATE`,conversationId);
+        const request=await requestLedger(tx,actor,requestId,{action:'delete_conversation',conversationId,version:input.version,confirmation:input.confirmation});
+        if(request.replay)return {ok:true,deleted:true};
+        const conversation=await loadConversation(tx,actor,conversationId,true);
+        if(conversation.version!==input.version)throw new CrmError("La conversación cambió. Actualiza antes de eliminar.",409,"VERSION_CONFLICT");
+        const replies=await tx.$queryRawUnsafe<ReplyRow[]>(`SELECT * FROM "CrmReply" WHERE "conversationId"=$1::uuid ORDER BY id FOR UPDATE`,conversationId);
+        if(replies.some(row=>row.status==='sending'||row.status==='uncertain'))throw new CrmError("Hay un envío iniciado o pendiente de confirmación. Espera su conciliación antes de eliminar el historial.",409,"DELETE_SEND_IN_PROGRESS");
+        const events=await tx.$queryRawUnsafe<{scope:string;wamid:string}[]>(`SELECT scope,wamid FROM "CrmMessage" WHERE "conversationId"=$1::uuid AND wamid IS NOT NULL UNION SELECT "wabaId"||':'||"phoneNumberId" AS scope,wamid FROM "CrmReply" WHERE "conversationId"=$1::uuid AND wamid IS NOT NULL`,conversationId);
+        for(const event of events)await tx.$queryRawUnsafe(`INSERT INTO "CrmDeletedEvent"(fingerprint,"createdAt") VALUES($1,$2::timestamptz) ON CONFLICT DO NOTHING RETURNING fingerprint`,deletedEventFingerprint(event.scope,event.wamid),now());
+        const counts:Record<string,number>={};
+        for(const table of ['CrmResponseSample','CrmReply','CrmMessage','CrmNote','CrmTask','CrmContactAlias']){
+          const rows=await tx.$queryRawUnsafe<unknown[]>(`DELETE FROM "${table}" WHERE "conversationId"=$1::uuid RETURNING 1`,conversationId);counts[table]=rows.length;
+        }
+        await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "contactId"='deleted:'||id::text,phone=NULL,name='Conversación eliminada',status='closed',stage='nuevo_cliente',"assigneeProfileId"=NULL,"assigneeName"=NULL,"sedeId"=NULL,tags=ARRAY[]::text[],"lastInboundAt"=NULL,"lastContactAt"=NULL,"waitingSince"=NULL,"closedAt"=NULL,"deletedAt"=$2::timestamptz,"createdAt"=$2::timestamptz,"updatedAt"=$2::timestamptz,version=version+1 WHERE id=$1::uuid RETURNING id`,conversationId,now());
+        await audit(tx,actor,'CONVERSATION_DELETED',conversationId,{counts,deletedEventCount:events.length},now());
+        return {ok:true,deleted:true};
+      });
+    },
     async mutate(actor:CrmActor,id:string,input:CrmMutation) {const change=parseCrmMutation(input);return userTransaction(actor,async tx=>{
       if(change.action==='assign')assertManager(actor);
       // Team membership, manual assignment and ingestion serialize before chats.
@@ -294,7 +341,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       return {team:await team(tx,actor,now())};
     },true);},
     async setAdvisor(actor:CrmActor,input:{profileId:number;enabled:boolean}) {assertManager(actor);if(!Number.isSafeInteger(input.profileId)||input.profileId<1||typeof input.enabled!=="boolean")throw new CrmError("Asesor inválido.");return userTransaction(actor,async (tx,role)=>{
-      assertAdmin(role);
+      assertTeamRole(role);
       await teamLock(tx);const [profile]=await tx.$queryRawUnsafe<{id:number}[]>(`SELECT p.id FROM "PerfilVendedor" p WHERE p.id=$1 AND (NOT $2::boolean OR (p.tipo::text='VENDEDOR' AND p.activo=true AND p."eliminadoEn" IS NULL AND EXISTS(SELECT 1 FROM "PerfilVendedorSede" ps JOIN "Sede" s ON s.id=ps."sedeId" WHERE ps."perfilVendedorId"=p.id AND s.activa=true AND s."eliminadoEn" IS NULL))) FOR SHARE OF p`,input.profileId,input.enabled);
       if(!profile)throw new CrmError("Perfil de asesor no encontrado.",404,"NOT_FOUND");
       await tx.$queryRawUnsafe(`INSERT INTO "CrmAdvisor"("profileId",enabled) VALUES($1,$2) ON CONFLICT("profileId") DO UPDATE SET enabled=excluded.enabled,available=CASE WHEN excluded.enabled THEN "CrmAdvisor".available ELSE false END,"sessionKey"=CASE WHEN excluded.enabled THEN "CrmAdvisor"."sessionKey" ELSE NULL END,"lastSeenAt"=CASE WHEN excluded.enabled THEN "CrmAdvisor"."lastSeenAt" ELSE NULL END,"updatedAt"=$3::timestamptz RETURNING "profileId"`,input.profileId,input.enabled,now());
@@ -415,6 +462,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
     });},
     async ingest(events:MetaWebhookEvents) {return transact(async tx=>{await requireSchema(tx);const s=events.scope;if(!s||!/^\d{5,30}$/.test(s.phoneNumberId)||!/^\d{5,30}$/.test(s.wabaId)||options.scope&&(s.phoneNumberId!==options.scope.phoneNumberId||s.wabaId!==options.scope.wabaId))throw new CrmError("Canal CRM no autorizado.",403,"SCOPE_MISMATCH");
       await teamLock(tx);const scope=scopeKey(s);let received=0,echoed=0,statuses=0;
+      const wasDeleted=async(wamid:string)=>{strictWamid(wamid);const [row]=await tx.$queryRawUnsafe<{fingerprint:string}[]>(`SELECT fingerprint FROM "CrmDeletedEvent" WHERE fingerprint=$1`,deletedEventFingerprint(scope,wamid));return Boolean(row);};
       async function contact(message:MetaInboundMessage) {
         if(!isMetaRecipient(message.from)||message.phone!==metaRecipientPhone(message.from)||message.userId&&!isMetaBusinessUserId(message.userId))throw new CrmError("Identidad de WhatsApp inválida.",403,"IDENTITY_MISMATCH");
         const aliases=[...new Set([message.from,...(message.userId?[message.userId]:[])])];
@@ -426,7 +474,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         for(const alias of aliases){const [prior]=await tx.$queryRawUnsafe<{conversationId:string}[]>(`SELECT "conversationId" FROM "CrmContactAlias" WHERE scope=$1 AND "contactId"=$2`,scope,alias);if(prior&&prior.conversationId!==id)throw new CrmError("Identidades en conflicto.",409,"IDENTITY_CONFLICT");await tx.$queryRawUnsafe(`INSERT INTO "CrmContactAlias"(scope,"contactId","conversationId") VALUES($1,$2,$3::uuid) ON CONFLICT DO NOTHING RETURNING "contactId"`,scope,alias,id);}
         return id;
       }
-      for(const message of events.messages){strictWamid(message.id);const [existing]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmMessage" WHERE scope=$1 AND wamid=$2`,scope,message.id);if(existing)continue;
+      for(const message of events.messages){if(await wasDeleted(message.id))continue;const [existing]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmMessage" WHERE scope=$1 AND wamid=$2`,scope,message.id);if(existing)continue;
         const at=new Date(message.timestamp);if(!Number.isFinite(at.getTime())||at.getTime()>now().getTime()+300000)throw new CrmError("Fecha de mensaje inválida.");const id=await contact(message);
         const [prior]=await tx.$queryRawUnsafe<{assigneeProfileId:number|null;status:string;closedAt:Date|string|null}[]>(`SELECT "assigneeProfileId",status,"closedAt" FROM "CrmConversation" WHERE id=$1::uuid FOR UPDATE`,id);
         const staysClosed=prior.status==='closed'&&prior.closedAt&&at<=new Date(prior.closedAt);
@@ -442,14 +490,14 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
           status=CASE WHEN status='closed' AND $4::timestamptz<="closedAt" THEN 'closed' WHEN "assigneeProfileId" IS NULL THEN 'pending' ELSE 'open' END,"closedAt"=CASE WHEN status='closed' AND $4::timestamptz<="closedAt" THEN "closedAt" ELSE NULL END,version=version+1,"updatedAt"=$5::timestamptz WHERE id=$1::uuid RETURNING id`,id,message.name?crmText(message.name,160):'',message.phone,at,now());
         received++;
       }
-      for(const echo of events.echoes||[]){strictWamid(echo.id);const [existing]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmMessage" WHERE scope=$1 AND wamid=$2`,scope,echo.id);if(existing)continue;
+      for(const echo of events.echoes||[]){if(await wasDeleted(echo.id))continue;const [existing]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmMessage" WHERE scope=$1 AND wamid=$2`,scope,echo.id);if(existing)continue;
         const [reply]=await tx.$queryRawUnsafe<ReplyRow[]>(`SELECT * FROM "CrmReply" WHERE "phoneNumberId"=$1 AND wamid=$2`,s.phoneNumberId,echo.id);if(reply){await accepted(tx,await systemReply(tx,reply.id),echo.id);continue;}
         const id=await contact({...echo,from:echo.to,name:null}),at=new Date(echo.timestamp);if(!Number.isFinite(at.getTime()))throw new CrmError("Fecha de mensaje inválida.");
         const attachment=echo.media?{kind:echo.type,mediaId:echo.media.id,mimeType:echo.media.mimeType,fileName:echo.media.fileName||null,sha256:echo.media.sha256}:null;
         await tx.$queryRawUnsafe(`INSERT INTO "CrmMessage"("conversationId",scope,wamid,direction,text,author,"sentAt",attachment,"replyToWamid") VALUES($1::uuid,$2,$3,'outbound',$4,'WhatsApp Business',$5::timestamptz,$6::jsonb,$7) RETURNING id`,id,scope,echo.id,crmText(echo.text||echo.media?.caption||'',16000,true),at,attachment?JSON.stringify(attachment):null,echo.replyToId?strictWamid(echo.replyToId):null);
         await tx.$queryRawUnsafe(`UPDATE "CrmConversation" c SET "lastContactAt"=GREATEST("lastContactAt",$2::timestamptz),"waitingSince"=(SELECT min(i."sentAt") FROM "CrmMessage" i WHERE i."conversationId"=c.id AND i.direction='inbound' AND i."sentAt">COALESCE((SELECT max(o."sentAt") FROM "CrmMessage" o WHERE o."conversationId"=c.id AND o.direction='outbound' AND o."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('o')}),'-infinity'::timestamptz)) WHERE c.id=$1::uuid RETURNING id`,id,at);echoed++;
       }
-      for(const event of events.statuses){if(await applyStatus(tx,s,event))statuses++;}
+      for(const event of events.statuses){if(!await wasDeleted(event.id)&&await applyStatus(tx,s,event))statuses++;}
       return {received,echoed,statuses,ignored:events.ignored};
     });},
   };

@@ -37,11 +37,14 @@ export async function getCrmAccess(): Promise<CrmAccessActor> { return crmActor(
 export function assertCrmAdministrator(actor: CrmAccessActor): void {
   if (actor.role !== "admin") throw new CrmError("Solo el administrador puede realizar esta operación.", 403, "FORBIDDEN");
 }
+export function assertCrmTeamManager(actor: CrmAccessActor): void {
+  if (!actor.central || !["admin", "auditor"].includes(actor.role)) throw new CrmError("Solo administración o auditoría pueden gestionar el equipo CRM.",403,"FORBIDDEN");
+}
 export function publicCrmActor(actor: CrmActor, verifiedRole?: CrmAccessRole): CrmPublicAccessActor {
   const candidate = (actor as Partial<CrmAccessActor>).role;
   const role = verifiedRole ?? (candidate === "admin" || candidate === "auditor" ? candidate : "advisor");
   const { userId, profileId, key, name, central, sedeId } = actor;
-  return { userId, profileId, key, name, central, sedeId, role, canManageAdvisors: role === "admin", canManageQuickReplies: role === "admin" };
+  return { userId, profileId, key, name, central, sedeId, role, canManageAdvisors: role === "admin" || role === "auditor", canManageQuickReplies: role === "admin" };
 }
 export function assertCrmActor(actor: CrmActor) {
   if (!actor || !Number.isSafeInteger(actor.userId) || actor.userId < 1 || !Number.isSafeInteger(actor.sedeId) || actor.sedeId < 1 || !actor.sessionKey ||

@@ -8,6 +8,7 @@ app/api/crm/[id]/messages/route.ts
 app/api/crm/[id]/route.ts
 app/api/crm/[id]/templates/route.ts
 app/api/crm/advisors/route.ts
+app/api/crm/board/route.ts
 app/api/crm/events/route.ts
 app/api/crm/presence/route.ts
 app/api/crm/quick-replies/route.ts
@@ -17,8 +18,10 @@ app/dashboard/_components/operations-dashboard.tsx
 app/dashboard/_components/sales-role-dashboard.tsx
 app/dashboard/crm/composer-tools.module.css
 app/dashboard/crm/composer-tools.tsx
+app/dashboard/crm/commercial-board.tsx
 app/dashboard/crm/crm-ui.tsx
 app/dashboard/crm/crm.module.css
+app/dashboard/crm/delete-conversation.tsx
 app/dashboard/crm/image-viewer.module.css
 app/dashboard/crm/image-viewer.tsx
 app/dashboard/crm/loading.tsx
@@ -62,12 +65,17 @@ scripts/verify-crm-schema.mjs
 tests/bodega-boundary.test.mjs
 tests/crm-assignment-policy.test.mjs
 tests/crm-audio.test.mjs
+tests/crm-board.test.mjs
+tests/crm-board-ui.test.mjs
 tests/crm-composer-recovery-ui.test.mjs
 tests/crm-core.test.mjs
+tests/crm-deletion.test.mjs
+tests/crm-delete-ui.test.mjs
 tests/crm-http.test.mjs
 tests/crm-integration.test.mjs
 tests/crm-messaging.test.mjs
 tests/crm-meta.test.mjs
+tests/crm-presence.test.mjs
 tests/crm-public-session-boundary.test.mjs
 tests/crm-realtime.test.mjs
 tests/crm-routes.test.mjs

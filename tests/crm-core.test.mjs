@@ -18,7 +18,10 @@ test('CRM permissions use nominal selected profile, never base administrator rol
   assert.equal(core.crmActor({...auditSession,perfilTipo:'VENDEDOR'}).central,false);
   assert.equal(core.canAccessCrm({...auditSession,perfilTipo:'SUPERVISOR_TIENDA'}),false);
   assert.equal(core.canManageCrm({...auditSession,perfilId:null}),false);
-  assert.deepEqual(core.publicCrmActor(core.crmActor(auditSession)),{userId:2,profileId:14,key:'profile:14',name:'Usuario',central:true,sedeId:1,role:'auditor',canManageAdvisors:false,canManageQuickReplies:false});
+  assert.deepEqual(core.publicCrmActor(core.crmActor(auditSession)),{userId:2,profileId:14,key:'profile:14',name:'Usuario',central:true,sedeId:1,role:'auditor',canManageAdvisors:true,canManageQuickReplies:false});
+  core.assertCrmTeamManager(core.crmActor(auditSession));
+  assert.throws(()=>core.assertCrmAdministrator(core.crmActor(auditSession)),{status:403});
+  assert.throws(()=>core.assertCrmTeamManager({...advisor,role:'auditor'}),{status:403});
   assert.equal(Object.hasOwn(core.publicCrmActor(advisor),'sessionKey'),false);
   assert.equal(Object.hasOwn(core.publicCrmActor(admin),'sessionKey'),false);
 });

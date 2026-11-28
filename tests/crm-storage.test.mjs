@@ -7,7 +7,7 @@ async function assignFirst(f,actor=advisor){await f.store.setAdvisor(admin,{prof
 
 test('additive migration is repeatable and real PostgreSQL enforces uniqueness/foreign keys/checks',async t=>{
   const f=await fixture(t);await f.db.exec(migration);assert.equal(await f.store.schemaReady(),true);
-  assert.deepEqual(await verifyCrmSchema(f.db),{tables:12,triggers:3});
+  assert.deepEqual(await verifyCrmSchema(f.db),{tables:13,triggers:3});
   await assert.rejects(f.db.query(`INSERT INTO "CrmAdvisor"("profileId") VALUES(999)`));
   await assert.rejects(f.db.query(`INSERT INTO "CrmConversation"(scope,"phoneNumberId","wabaId","contactId",name,status) VALUES('s','p','w','c','x','open')`));
   await assert.rejects(f.db.query(`INSERT INTO "CrmRoundRobin"(id) VALUES(2)`));

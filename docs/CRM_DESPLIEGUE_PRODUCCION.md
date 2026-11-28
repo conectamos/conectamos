@@ -6,11 +6,15 @@ Actualizado el 28 de noviembre de 2026, hora de Colombia.
 
 El CRM de CONECTAMOS está publicado en producción y el canal propio de WhatsApp está **configurado y habilitado**. Se verificó un intercambio real autorizado: mensaje entrante persistido, respuesta firmada enviada por el usuario desde una sesión administrativa y confirmación de lectura. No quedan credenciales de Meta pendientes.
 
+La ampliación posterior incorpora gestión de Equipo para auditoría, ayuda de presencia, Tablero comercial, eliminación definitiva del contenido activo de un chat y retirada del aviso de canal sano. Sus pruebas globales, TypeScript, ESLint, build Webpack y PDF compilado están aprobados. Publicación, migración y revisión en navegador siguen pendientes; no se atribuye a despliegues anteriores ni se declara todavía un nuevo commit/despliegue publicado.
+
 | Publicación | Evidencia |
 | --- | --- |
 | Repositorio | `conectamos/conectamos`, cuenta propietaria `conectamos` |
 | Asignación manual y Equipo seleccionado | [`1175b0e4eb9faab2b9267e1d342b5eb477497f5c`](https://github.com/conectamos/conectamos/commit/1175b0e4eb9faab2b9267e1d342b5eb477497f5c): 22 archivos modificados o añadidos |
 | Despliegue de la actualización manual | `58b5a9af-9136-4b32-bc3c-c412af70d811` — **SUCCESS**, commit `1175b0e4eb9faab2b9267e1d342b5eb477497f5c` |
+| Informe posterior de la versión manual | [`c53c6bf4a244a720d7b74d8170a942bde1be7413`](https://github.com/conectamos/conectamos/commit/c53c6bf4a244a720d7b74d8170a942bde1be7413): registro documental, sobre el código manual anterior |
+| Despliegue posterior de informes | `3196bcc7-4b7c-4dc5-b5a2-3f4c82bbd126` — **SUCCESS**, commit `c53c6bf4a244a720d7b74d8170a942bde1be7413`; mismo código funcional manual de `1175b0e4eb9faab2b9267e1d342b5eb477497f5c` |
 | Actualización de código | [`bafa6bd94d293935d668550dd6e83743885ef0f4`](https://github.com/conectamos/conectamos/commit/bafa6bd94d293935d668550dd6e83743885ef0f4): 45 archivos modificados o añadidos |
 | Actualización posterior de informes | [`c58e00466ea7e72fc884c56833b84b29352864a1`](https://github.com/conectamos/conectamos/commit/c58e00466ea7e72fc884c56833b84b29352864a1): sólo los dos informes de implementación y despliegue, sobre el código anterior |
 | Activación de WhatsApp comprobada anteriormente | `55e0df63-a1fb-47cd-8e35-8f21d04b9644` — **SUCCESS**, commit `c58e00466ea7e72fc884c56833b84b29352864a1` |
@@ -31,7 +35,7 @@ El predeploy conserva los instaladores existentes:
 npm run db:apply-cierre && npm run db:apply-payjoy-extensiones && npm run db:apply-crm
 ```
 
-La actualización de permisos, asignación manual, equipo, firmas y recuperación reutiliza ese esquema. **No se necesita una nueva migración.** La pertenencia al equipo utiliza `CrmAdvisor.enabled`; no se ejecuta DDL desde las peticiones ni se cambiaron tablas financieras.
+La versión manual publicada reutilizó ese esquema de doce tablas sin nueva migración. La ampliación actual de eliminación añade **`CrmDeletedEvent` y `CrmConversation.deletedAt`**: el esquema/verificador actual pasa a trece tablas. Esta migración aditiva debe ejecutarse por `db:apply-crm` en el nuevo predeploy; no se presenta como aplicada por los deployments anteriores. Equipo sigue usando `CrmAdvisor.enabled`; no se ejecuta DDL desde peticiones ni se cambian tablas financieras.
 
 ## Meta y coexistencia
 
@@ -113,10 +117,10 @@ La sesión real de asesor utilizada para la revisión conservó **cero conversac
 
 ## Asignación manual y equipo seleccionado
 
-La nueva política conserva la mensajería y las firmas que ya funcionan:
+La asignación manual base está desplegada. La ampliación de auditoría, tablero y eliminación sigue en validación antes de publicarse. Su política conserva la mensajería y las firmas que ya funcionan:
 
 - Los chats nuevos quedan pendientes hasta que administrador central o auditor los asigna. Recibir mensajes, conectarse, cambiar disponibilidad o incorporar integrantes no asigna conversaciones automáticamente.
-- Equipo muestra sólo integrantes incorporados al CRM. El administrador puede agregarlos desde los perfiles reales elegibles y retirarlos; los auditores consultan el equipo y asignan conversaciones.
+- Equipo muestra sólo integrantes incorporados al CRM. Administrador central y auditor pueden consultar candidatos reales elegibles, agregar/retirar integrantes y asignar/reasignar conversaciones, con revalidación del rol. Las respuestas rápidas continúan administradas sólo por el administrador central.
 - Al retirar un integrante se desasignan sus chats abiertos en una transacción y quedan pendientes. Se cancelan únicamente los envíos que no iniciaron el POST; los iniciados o inciertos se conservan para conciliación. No se eliminan usuarios, perfiles, mensajes ni historial comercial.
 - El asesor retirado conserva consulta de su historial cerrado, sin edición ni reapertura. Si vuelve a entrar un mensaje para un responsable retirado o inválido, la conversación queda pendiente; un responsable vigente se conserva.
 - La asignación manual admite integrantes activos con sede vigente aunque estén desconectados. Conexión y disponibilidad se muestran como información; no activan reparto. Las métricas de conversión de 30 días se mantienen para supervisión, sin ponderar asignaciones.
@@ -124,34 +128,56 @@ La nueva política conserva la mensajería y las firmas que ya funcionan:
 - Recuperación y continuación de intentos persistidos, cancelación atómica antes de iniciar el POST y conservación de resultados inciertos para conciliación.
 - Interfaz de auditor, métricas de conversión y autor histórico; avisos públicos aprobados. La tabla heredada `CrmRoundRobin` se conserva sin escrituras del flujo de asignación actual.
 
+**Cómo interpretar presencia:** abrir el CRM propio del asesor permite emitir su pulso cada 25 segundos; Conectado requiere un pulso de menos de 90 segundos y una sesión vigente. La actividad en otras pantallas de CONECTAMOS, agregar integrantes o listar Equipo desde una cuenta gestora no inicia la sesión de esos asesores ni anuncia presencia por ellos. Puede mostrarse Conectado junto con No disponible: el asesor activa su disponibilidad por separado desde el CRM. Una preferencia guardada no acredita por sí sola una conexión vigente. Estos estados son informativos y la asignación manual admite integrantes activos desconectados o no disponibles. Esta explicación no atribuye a una causa concreta los estados observados en una captura sin comprobar sus sesiones.
+
+## Tablero y eliminación: actualización en validación
+
+El Tablero comercial agrupa clientes por las siete etapas comerciales. Usa totales reales y páginas independientes de 20 por columna, conservadas durante el refresco; no convierte los primeros 40 chats de la bandeja en el total del negocio. La tarjeta abre la conversación y su selector accesible cambia la etapa mediante PATCH versionado y requestId estable. Asesor consulta su alcance propio; administrador y auditor, el global. El historial cerrado del retirado conserva controles de sólo lectura.
+
+Administrador y auditor pueden solicitar la eliminación definitiva desde un chat autorizado. Se exige escribir `ELIMINAR` y enviar versión/requestId/confirmación al DELETE. La operación borra físicamente contenido y adjuntos de la base activa; conserva una constancia sin contenido visible, auditoría inmutable y digests SHA-256 en `CrmDeletedEvent` que bloquean reintentos de eventos ya eliminados. No se promete bloqueo universal de callbacks antiguos nunca recibidos. Un ingreso nuevo del mismo contacto crea otro historial. Envíos `sending` o `uncertain` bloquean el borrado hasta conciliación. Ante ACK perdido, GET404 no equivale a éxito: se consulta y se repite el mismo DELETE/UUID hasta confirmar el resultado. No existe archivo/restauración.
+
+La acción no purga las copias de WhatsApp, dispositivos, servicios externos ni respaldos. No se han borrado conversaciones reales para comprobar esta función durante QA. El aviso de éxito del canal sano queda oculto; los errores y avisos de configuración pendiente permanecen.
+
 ## Validación
 
 | Validación | Resultado |
 | --- | --- |
-| Suite consolidada `npm run test:crm`, actualización manual | **141/141 aprobadas**, cero fallos y omitidas |
-| Regresiones de sesión, login, ventas, operaciones y BODEGA | **163/163 aprobadas**, cero fallos y omitidas |
-| TypeScript independiente | Aprobado |
-| ESLint del manifiesto CRM | Aprobado, sin errores ni advertencias |
+| Suite consolidada `npm run test:crm`, versión manual publicada | **141/141 aprobadas**, cero fallos y omitidas |
+| Regresiones de la versión manual publicada: sesión, login, ventas, operaciones y BODEGA | **163/163 aprobadas**, cero fallos y omitidas |
+| TypeScript de la versión manual publicada | Aprobado |
+| ESLint del manifiesto de la versión manual publicada | Aprobado, sin errores ni advertencias |
 | Build local de la actualización manual | Webpack completo aprobado: compilación, TypeScript, 155 páginas, rutas y trazas; PDF compilado de proveedores aprobado |
 | Build Railway del código publicado | Linux Turbopack, TypeScript, páginas, PDF de proveedores, predeploy y arranque aprobados |
-| SQL | Pruebas aisladas PGlite y verificador de producción aprobados |
+| SQL de la versión publicada | Pruebas aisladas PGlite y verificador de producción de doce tablas aprobados |
 | Avisos públicos | `/privacidad` y `/eliminacion-de-datos` públicos, HTTP 200, contacto aprobado; revisión de escritorio/móvil sin desbordamiento |
 | Canal real | Entrada y respuesta firmada persistidas, aceptación y lectura verificadas |
+| UI/recuperación de la ampliación de auditoría | **31/31 aprobadas**; anteriormente eran 29 en la versión manual base. Incluye candidatos y Agregar/Retirar de auditoría, confirmación y respuestas rápidas restringidas al administrador |
+| UI actual consolidada: auditoría, tablero, borrado y recuperación | **48/48 aprobadas**: 31 anteriores, nueve de tablero y ocho de borrado; incluye páginas/totales, versión, respuestas fuera de orden, ACK perdido y limpieza local tras confirmación. Sin borrados reales |
+| Backend focal de la ampliación | **27 pruebas aprobadas**, con revalidación de gestores del equipo |
+| SQL de presencia `tests/crm-presence.test.mjs` | **2 pruebas aprobadas**: incorporar no crea conexión; pulso reciente puede estar no disponible; vence en 90 segundos y no sustituye la vigencia de sesión |
+| Ejecución global final actual `npm run test:crm` | **182/182 aprobadas**, exit 0; incluye el contrato de orden de bloqueo SQL de borrado |
+| Regresión actual seleccionada: login, sesión, operaciones y ventas | **58/58 aprobadas**, exit 0; selección distinta de la regresión histórica de 163 |
+| TypeScript independiente actual | Aprobado, exit 0 |
+| ESLint actual: manifiesto y archivos nuevos | Aprobado, exit 0, sin errores ni advertencias |
+| Build Webpack actual | Aprobado, exit 0: compilación 43 segundos, TypeScript interno 2,5 minutos, generación estática 155/155 y trazas completas |
+| PDF compilado de proveedores actual | Aprobado, exit 0: 271607 bytes, dos lecturas de fuentes, cero accesos AFM y `databaseAccess=false` |
+| Migración de trece tablas y publicación nueva | Pendientes; los despliegues publicados anteriores no se presentan como aprobación actual |
 
 Las suites automatizadas usan fixtures y PGlite aislado; sus resultados no se presentan como una prueba real de reparto, adjuntos o plantillas. Los contadores de otras ejecuciones focales se solapan con las suites y no deben sumarse.
 
 Los avisos de privacidad y eliminación están publicados y registrados en Meta con el contacto aprobado `andres03bk@gmail.com`. Las APIs CRM sin sesión devuelven HTTP 401 y cabeceras `private, no-store`.
 
-Después del despliegue manual se abrió de nuevo el CRM con la sesión real de asesor y se comprobó la conexión de actualización en vivo. `GET /api/crm` confirmó la configuración completa y el envío habilitado; la respuesta incluyó el nuevo catálogo de candidatos vacío para el asesor, sin exponer la selección de personal reservada al administrador. La entrada original de prueba y su respuesta firmada con estado `read` se volvieron a comprobar en la base después del despliegue: autor y datos permanecieron conservados. No se alteraron integrantes reales para simular una prueba de alta o retiro.
+Después del despliegue manual se abrió de nuevo el CRM con la sesión real de asesor y se comprobó la conexión de actualización en vivo. `GET /api/crm` confirmó la configuración completa y el envío habilitado; la respuesta incluyó el catálogo de candidatos vacío para el asesor, sin exponer la selección de personal reservada a los perfiles gestores. La entrada original de prueba y su respuesta firmada con estado `read` se volvieron a comprobar en la base después del despliegue: autor y datos permanecieron conservados. No se alteraron integrantes reales para simular una prueba de alta o retiro. Esas comprobaciones anteriores no acreditan todavía la nueva ampliación para auditoría ni QA visual de sus controles.
 
 ## Operación y comprobaciones pendientes
 
-1. En **CRM → Equipo**, el administrador incorpora únicamente los asesores que atenderán el canal. Administrador o auditor asigna cada conversación pendiente a un integrante activo. La disponibilidad se muestra como información.
-2. Completar una revisión real de administrador y auditor de todas las bandejas, asignación/reasignación y métricas. La respuesta administrativa real ya está acreditada; no sustituye esa revisión completa.
-3. Completar la comprobación operativa de alta y retiro de integrantes, asignación manual y retorno de clientes a su responsable vigente. Las reglas están cubiertas por pruebas SQL aisladas; no se han efectuado cambios de equipo sobre perfiles reales para simular esa cobertura.
-4. Probar adjuntos, audio/sticker con encabezado, recuperación de envíos y plantillas en el canal real. La prueba real completada fue de texto.
-5. Crear o aprobar plantillas propias compatibles que incluyan la variable de identificación del asesor. `canTemplates=true` habilita la capacidad del canal; no demuestra la existencia de plantillas propias aprobadas y compatibles.
-6. Instalar y habilitar FFmpeg sólo si se necesita grabación desde el navegador. Adjuntar audio ya compatible no requiere ese conversor.
-7. Mantener los límites funcionales y operativos detallados en [CRM_IMPLEMENTACION.md](CRM_IMPLEMENTACION.md), incluidos retención de medios entrantes, paginación histórica y prueba de carga multiproceso.
+1. Aplicar la migración aditiva de borrado y publicar la ampliación actual, registrando hash y deployment nuevos. Pruebas globales, regresión seleccionada, TypeScript, ESLint, build y PDF compilado ya están aprobados. La asignación manual base y el canal real permanecen publicados y comprobados.
+2. En **CRM → Equipo**, administrador central o auditor incorpora únicamente los asesores elegidos para atender el canal y asigna manualmente cada conversación pendiente a un integrante activo. Ambos gestionan el retiro; respuestas rápidas sigue reservado al administrador. La disponibilidad se muestra como información.
+3. Completar una revisión real de administrador y auditor de todas las bandejas, asignación/reasignación y métricas. La respuesta administrativa real ya está acreditada; no sustituye esa revisión completa.
+4. Completar revisión visual/operativa de Equipo y Tablero, sus páginas y movimientos, con las reglas de alta/retiro y asignación manual. Borrado tiene pruebas aisladas y confirmación irreversible; no se ejecuta sobre chats reales para simular cobertura de QA.
+5. Probar adjuntos, audio/sticker con encabezado, recuperación de envíos y plantillas en el canal real. La prueba real completada fue de texto.
+6. Crear o aprobar plantillas propias compatibles que incluyan la variable de identificación del asesor. `canTemplates=true` habilita la capacidad del canal; no demuestra la existencia de plantillas propias aprobadas y compatibles.
+7. Instalar y habilitar FFmpeg sólo si se necesita grabación desde el navegador. Adjuntar audio ya compatible no requiere ese conversor.
+8. Mantener los límites funcionales y operativos detallados en [CRM_IMPLEMENTACION.md](CRM_IMPLEMENTACION.md), incluidos retención de medios entrantes, paginación histórica y prueba de carga multiproceso.
 
 No quedan secretos de Meta por configurar. Estas tareas pendientes corresponden a operación, cobertura de prueba real y funciones opcionales.

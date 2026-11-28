@@ -35,9 +35,12 @@ export type CrmFilters = { search: string; filter: "all" | "mine" | "pending" | 
 export type CrmInbox = { schemaReady: boolean; conversations: CrmConversation[]; total: number; page: number; pageSize: number;
   metrics: { pending: number; open: number; closed: number; mine: number; unassigned: number; unanswered: number; attended: number; sales: number; conversion: number };
   team: CrmAdvisor[]; advisorCandidates: CrmAdvisorCandidate[]; quickReplies: CrmQuickReply[]; actor: CrmPublicActor };
+export type CrmBoardColumn = { stage: CrmStage; title: string; conversations: CrmConversation[]; total: number; page: number; pageSize: number };
+export type CrmBoard = { schemaReady: boolean; columns: CrmBoardColumn[]; totals: Record<CrmStage,number>; totalAll: number; pageSize: number; actor: CrmPublicActor };
 export type CrmDetail = { conversation: CrmConversation; messages: CrmMessage[]; notes: CrmNote[]; tasks: CrmTask[];
-  permissions: { manage: boolean; assign: boolean; canSend: boolean }; messaging: { canReply: boolean; windowExpiresAt: string | null; reason: string | null };
+  permissions: { manage: boolean; assign: boolean; canSend: boolean; canDelete: boolean }; messaging: { canReply: boolean; windowExpiresAt: string | null; reason: string | null };
   historyTruncated: boolean; notesTruncated: boolean; tasksTruncated: boolean };
+export type CrmDeleteInput = { version: number; requestId: string; confirmation: 'ELIMINAR' };
 export type CrmMutation = { action: "assign" | "status" | "stage" | "note" | "tags" | "task" | "complete_task";
   version: number; requestId: string; profileId?: number | null; status?: CrmStatus; stage?: CrmStage;
   text?: string; tags?: string[]; dueAt?: string | null; taskId?: string };

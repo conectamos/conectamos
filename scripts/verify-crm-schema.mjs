@@ -7,7 +7,8 @@ import path from 'node:path';
 const columns={
   CrmAdvisor:{profileId:'integer',enabled:'boolean',available:'boolean',userId:'integer',sedeId:'integer',sessionKey:'text',lastSeenAt:'timestamp with time zone',updatedAt:'timestamp with time zone'},
   CrmRoundRobin:{id:'integer',lastProfileId:'integer'},
-  CrmConversation:{id:'uuid',scope:'text',phoneNumberId:'text',wabaId:'text',contactId:'text',phone:'text',name:'text',status:'text',stage:'text',assigneeProfileId:'integer',assigneeName:'text',sedeId:'integer',version:'integer',tags:'ARRAY',lastInboundAt:'timestamp with time zone',lastContactAt:'timestamp with time zone',waitingSince:'timestamp with time zone',closedAt:'timestamp with time zone',createdAt:'timestamp with time zone',updatedAt:'timestamp with time zone'},
+  CrmConversation:{id:'uuid',scope:'text',phoneNumberId:'text',wabaId:'text',contactId:'text',phone:'text',name:'text',status:'text',stage:'text',assigneeProfileId:'integer',assigneeName:'text',sedeId:'integer',version:'integer',tags:'ARRAY',lastInboundAt:'timestamp with time zone',lastContactAt:'timestamp with time zone',waitingSince:'timestamp with time zone',closedAt:'timestamp with time zone',deletedAt:'timestamp with time zone',createdAt:'timestamp with time zone',updatedAt:'timestamp with time zone'},
+  CrmDeletedEvent:{fingerprint:'text',createdAt:'timestamp with time zone'},
   CrmContactAlias:{scope:'text',contactId:'text',conversationId:'uuid'},
   CrmMessage:{id:'uuid',conversationId:'uuid',scope:'text',wamid:'text',direction:'text',text:'text',author:'text',authorProfileId:'integer',sentAt:'timestamp with time zone',createdAt:'timestamp with time zone',deliveryStatus:'text',deliveryAt:'timestamp with time zone',errorCode:'text',replyToWamid:'text',attachment:'jsonb',attachmentBytes:'bytea'},
   CrmNote:{id:'uuid',conversationId:'uuid',text:'text',author:'text',actorKey:'text',createdAt:'timestamp with time zone'},
@@ -18,9 +19,10 @@ const columns={
   CrmReply:{id:'uuid',conversationId:'uuid',requestId:'uuid',actorKey:'text',userId:'integer',profileId:'integer',authorName:'text',fingerprint:'text',conversationVersion:'integer',phoneNumberId:'text',wabaId:'text',contactId:'text',text:'text',attachment:'jsonb',attachmentBytes:'bytea',uploadedMediaId:'text',replyToWamid:'text',template:'jsonb',status:'text',messageId:'uuid',wamid:'text',leaseToken:'uuid',leaseUntil:'timestamp with time zone',sendStartedAt:'timestamp with time zone',acceptedAt:'timestamp with time zone',deliveryAt:'timestamp with time zone',errorCode:'text',attempts:'integer',createdAt:'timestamp with time zone',updatedAt:'timestamp with time zone'},
   CrmResponseSample:{id:'uuid',conversationId:'uuid',outboundMessageId:'uuid',profileId:'integer',seconds:'double precision',createdAt:'timestamp with time zone'},
 };
-const nullable={CrmAdvisor:['userId','sedeId','sessionKey','lastSeenAt'],CrmConversation:['phone','assigneeProfileId','assigneeName','sedeId','lastInboundAt','lastContactAt','waitingSince','closedAt'],CrmMessage:['wamid','author','authorProfileId','deliveryAt','errorCode','replyToWamid','attachment','attachmentBytes'],CrmTask:['dueAt','completedAt'],CrmAudit:['conversationId'],CrmRequest:['resultId'],CrmReply:['profileId','attachment','attachmentBytes','uploadedMediaId','replyToWamid','template','wamid','leaseToken','leaseUntil','sendStartedAt','acceptedAt','deliveryAt','errorCode']};
+const nullable={CrmAdvisor:['userId','sedeId','sessionKey','lastSeenAt'],CrmConversation:['phone','assigneeProfileId','assigneeName','sedeId','lastInboundAt','lastContactAt','waitingSince','closedAt','deletedAt'],CrmMessage:['wamid','author','authorProfileId','deliveryAt','errorCode','replyToWamid','attachment','attachmentBytes'],CrmTask:['dueAt','completedAt'],CrmAudit:['conversationId'],CrmRequest:['resultId'],CrmReply:['profileId','attachment','attachmentBytes','uploadedMediaId','replyToWamid','template','wamid','leaseToken','leaseUntil','sendStartedAt','acceptedAt','deliveryAt','errorCode']};
 const indexes={
   CrmAdvisor:[[true,['profileId']]],CrmRoundRobin:[[true,['id']]],
+  CrmDeletedEvent:[[true,['fingerprint']]],
   CrmConversation:[[true,['id']],[true,['scope','contactId']],[false,['assigneeProfileId','status','lastContactAt','id']],[false,['status','lastContactAt','id']]],
   CrmContactAlias:[[true,['scope','contactId']],[false,['conversationId']]],
   CrmMessage:[[true,['id']],[true,['scope','wamid']],[false,['conversationId','sentAt','id']]],
@@ -31,6 +33,7 @@ const indexes={
 };
 const checks={
   CrmRoundRobin:['CHECK (id=1)'],
+  CrmDeletedEvent:["CHECK (fingerprint ~ '^[a-f0-9]{64}$')"],
   CrmConversation:["CHECK (status = ANY (ARRAY['pending','open','closed']))","CHECK (stage = ANY (ARRAY['nuevo_cliente','en_atencion','en_estudio_credito','credito_aprobado','venta_realizada','seguimiento_pendiente','venta_no_concretada']))",'CHECK (version>0)','CHECK ((assigneeProfileId IS NULL)=(assigneeName IS NULL))',"CHECK (status<>'open' OR assigneeProfileId IS NOT NULL)"],
   CrmMessage:["CHECK (direction=ANY (ARRAY['inbound','outbound']))","CHECK (deliveryStatus=ANY (ARRAY['queued','sending','accepted','sent','delivered','read','failed','uncertain']))"],
   CrmReply:["CHECK (status=ANY (ARRAY['queued','sending','accepted','sent','delivered','read','failed','uncertain']))",'CHECK (attempts>=0)'],CrmResponseSample:['CHECK (seconds>=0)'],

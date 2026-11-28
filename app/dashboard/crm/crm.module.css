@@ -184,6 +184,49 @@
 .addAdvisor select { width:100%; min-height:44px; padding:10px 12px; border:1px solid #e2e8f0; border-radius:10px; background:white; color:#11161d; font-size:14px; }
 .addAdvisor p { flex-basis:100%; margin:0; }
 .teamMetricsHelp { margin-top:16px; max-width:1000px; color:#64748b; font-size:12px; line-height:1.7; }
+.teamPresenceHelp { margin:0 0 20px; padding-left:12px; max-width:1100px; border-left:3px solid #e2e8f0; color:#475569; font-size:13px; line-height:1.7; }
+.teamPresenceHelp strong { color:#11161d; }
+.boardPanel { min-width:0; padding:24px; border:1px solid #e2e8f0; border-radius:16px; background:#fff; box-shadow:0 8px 24px #0f172a05; }
+.boardToolbar { display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:16px; }
+.boardToolbar h2 { font-size:20px; font-weight:800; color:#11161d; margin:0 0 6px; }
+.boardToolbar p { color:#64748b; font-size:13px; line-height:1.6; margin:0; }
+.boardFilters { display:flex; flex-wrap:wrap; gap:12px; margin:20px 0 16px; }
+.boardFilters label { display:grid; gap:6px; min-width:180px; max-width:360px; flex:1; font-size:13px; font-weight:700; }
+.boardFilters input,.boardFilters select,.boardMove select { min-width:0; width:100%; min-height:44px; padding:10px; border:1px solid #e2e8f0; border-radius:10px; background:#fff; color:#11161d; font-size:13px; }
+.boardNotice { margin:12px 0; padding:10px 12px; border-left:3px solid #059669; color:#065f46; background:#ecfdf5; font-size:13px; line-height:1.6; }
+.boardColumns { display:flex; gap:14px; min-width:0; overflow-x:auto; align-items:stretch; margin-top:16px; padding-bottom:12px; scroll-snap-type:x proximity; }
+.boardColumn { display:flex; flex-direction:column; flex:0 0 292px; min-width:0; max-width:calc(100vw - 60px); min-height:380px; border:1px solid #e2e8f0; border-radius:12px; background:#f8fafc; scroll-snap-align:start; }
+.boardColumn > header { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:14px 12px; border-bottom:1px solid #e2e8f0; border-top:3px solid #11161d; border-radius:12px 12px 0 0; }
+.boardColumn:first-child > header { border-top-color:#e30613; }
+.boardColumn > header h3 { font-size:14px; font-weight:800; line-height:1.4; color:#11161d; }
+.boardColumn > header > span { display:inline-flex; justify-content:center; align-items:center; flex-shrink:0; min-width:28px; min-height:28px; padding:4px 7px; border-radius:7px; background:#e2e8f0; color:#334155; font-size:12px; font-weight:800; }
+.boardCards { display:grid; gap:12px; align-content:start; padding:12px; flex:1; max-height:700px; overflow-y:auto; }
+.boardCard { padding:12px; min-width:0; border:1px solid #e2e8f0; border-radius:10px; background:#fff; box-shadow:0 4px 12px #0f172a05; }
+.boardOpen { display:block; width:100%; min-height:44px; text-align:left; border:0; padding:0; background:transparent; cursor:pointer; }
+.boardOpen strong { display:block; font-size:14px; font-weight:800; line-height:1.45; color:#11161d; overflow-wrap:anywhere; }
+.boardOpen > span { display:block; margin-top:4px; font-size:12px; color:#64748b; }
+.boardOpen p { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; margin:10px 0 0; color:#475569; font-size:13px; line-height:1.6; overflow-wrap:anywhere; }
+.boardOpen:hover strong { color:#b91c1c; }
+.boardCardMeta { display:grid; gap:4px; margin:12px 0; color:#64748b; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
+.boardCardMeta > span:first-child { color:#334155; font-weight:700; }
+.boardMove { display:grid; gap:6px; font-size:12px; font-weight:700; color:#475569; }
+.boardEmpty { margin:0; padding:16px 8px; color:#64748b; font-size:13px; line-height:1.6; text-align:center; }
+.boardPagination { display:flex; align-items:center; justify-content:space-between; gap:4px; padding:8px; border-top:1px solid #e2e8f0; }
+.boardPagination span { color:#64748b; font-size:12px; }
+.deleteConversation { color:#b91c1c; border-color:#fecaca; }
+.deleteDialog { width:min(600px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); margin:auto; padding:0; border:1px solid #fecaca; border-radius:16px; background:#fff; color:#0f172a; box-shadow:0 20px 80px #0f172a44; }
+.deleteDialog::backdrop { background:#0f172a99; }
+.deleteDialogBody { padding:24px; }
+.deleteDialog h2 { margin:0 0 20px; color:#11161d; font-size:22px; line-height:1.35; font-weight:800; }
+.deleteDialog dl { display:grid; gap:10px; margin:0 0 20px; padding:14px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc; }
+.deleteDialog dt { font-size:12px; color:#64748b; }
+.deleteDialog dd { margin:4px 0 0; font-size:14px; font-weight:700; color:#11161d; overflow-wrap:anywhere; }
+.deleteDialog p { margin:0 0 14px; font-size:14px; line-height:1.7; color:#475569; }
+.deleteDialog label { display:grid; gap:8px; margin-top:20px; font-size:14px; font-weight:700; }
+.deleteDialog input { width:100%; min-height:44px; padding:10px 12px; border:1px solid #cbd5e1; border-radius:10px; font-size:14px; }
+.deleteDialogActions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:10px; margin:24px 0 12px; }
+@media(max-width:650px) { .deleteDialogBody { padding:20px; } .deleteDialogActions .button { flex:1; } .chatHeader .deleteConversation { font-size:12px; } }
+@media(max-width:650px) { .boardPanel { padding:16px; } .boardFilters { gap:10px; } .boardFilters label { min-width:0; max-width:none; flex-basis:100%; } .boardToolbar > .button { width:100%; } .boardColumns { gap:10px; } .boardColumn { flex-basis:280px; max-width:calc(100vw - 62px); } .boardCards { max-height:620px; } }
 .removeAdvisor { color:#b91c1c; border-color:#fecaca; }
 .teamDialog { width:min(540px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); margin:auto; padding:0; border:1px solid #e2e8f0; border-radius:16px; background:#fff; color:#0f172a; box-shadow:0 20px 80px #0f172a44; }
 .teamDialog::backdrop { background:#0f172a99; }

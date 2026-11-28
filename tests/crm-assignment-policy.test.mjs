@@ -28,12 +28,13 @@ test('new inbound, presence and adding members never auto-assign or drain pendin
   assert.equal((await f.db.query(`SELECT count(*)::integer AS n FROM "CrmAdvisor"`)).rows[0].n,2);
 });
 
-test('administrators manage membership; administrators and auditors manually assign every inbox',async t=>{
+test('administrators and auditors manage membership and manually assign every inbox; quick replies remain administrator only',async t=>{
   const f=await fixture(t);await add(f);await add(f,other);const a=await create(f),b=await create(f,'573000000002');
   for(const manager of [auditor,directAuditor]){
-    const inbox=await f.list(manager);assert.equal(inbox.total,2);assert.equal(inbox.actor.role,'auditor');assert.equal(inbox.actor.canManageAdvisors,false);
+    const inbox=await f.list(manager);assert.equal(inbox.total,2);assert.equal(inbox.actor.role,'auditor');assert.equal(inbox.actor.canManageAdvisors,true);assert.equal(inbox.actor.canManageQuickReplies,false);
     await f.act(manager,a.id,'assign',{profileId:10});await f.act(manager,b.id,'assign',{profileId:11});
-    await assert.rejects(f.store.setAdvisor({...manager,role:'admin'},{profileId:10,enabled:false}),{status:403});
+    const removed=await f.store.setAdvisor(manager,{profileId:10,enabled:false});assert.equal(removed.unassignedCount,1);assert.equal((await f.store.detail(manager,a.id)).conversation.assigneeProfileId,null);
+    const added=await f.store.setAdvisor(manager,{profileId:10,enabled:true});assert.ok(added.team.some(entry=>entry.profileId===10));await f.act(manager,a.id,'assign',{profileId:10});
     await assert.rejects(f.store.saveQuickReply({...manager,role:'admin'},{title:'Sin permiso',text:'Texto',requestId:randomUUID()}),{status:403});
   }
   await assert.rejects(f.act(advisor,a.id,'assign',{profileId:11}),{status:403});await f.act(auditor,a.id,'assign',{profileId:11});
@@ -125,9 +126,13 @@ test('candidates and active roster are distinct; stale administrative public fie
   const f=await fixture(t),profileAdmin={...auditor,profileId:13,key:'profile:13',name:'Admin de perfil',role:'admin',sessionKey:'admin-profile-session'};
   const initial=await f.list(admin);assert.equal(initial.team.length,0);assert.deepEqual(initial.advisorCandidates.map(a=>a.profileId).sort(),[10,11]);
   await add(f);const after=await f.list(admin);assert.deepEqual(after.team.map(a=>a.profileId),[10]);assert.deepEqual(after.advisorCandidates.map(a=>a.profileId),[11]);
-  const auditView=await f.list(auditor);assert.equal(auditView.advisorCandidates.length,0);assert.deepEqual(auditView.team.map(a=>a.profileId),[10]);
+  const auditView=await f.list(auditor);assert.deepEqual(auditView.advisorCandidates.map(a=>a.profileId),[11]);assert.deepEqual(auditView.team.map(a=>a.profileId),[10]);
+  assert.deepEqual((await f.list(advisor)).advisorCandidates,[]);
   await f.db.query(`UPDATE "PerfilVendedor" SET tipo='AUDITOR' WHERE id=13`);assert.equal((await f.list(profileAdmin)).actor.role,'auditor');
-  await assert.rejects(f.store.setAdvisor(profileAdmin,{profileId:11,enabled:true}),{status:403});
+  await f.store.setAdvisor(profileAdmin,{profileId:11,enabled:true});
+  await assert.rejects(f.store.saveQuickReply(profileAdmin,{title:'Sin permiso',text:'Texto',requestId:randomUUID()}),{status:403});
+  await f.db.query(`UPDATE "PerfilVendedor" SET tipo='VENDEDOR' WHERE id=13`);
+  await assert.rejects(f.store.setAdvisor(profileAdmin,{profileId:11,enabled:false}),{status:403});
   await f.db.query(`UPDATE "Usuario" SET "activeSessionKey"='replacement' WHERE id=3`);await assert.rejects(f.store.authorize(directAuditor),{status:401});
 });
 

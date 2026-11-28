@@ -1242,6 +1242,7 @@ model CrmConversation {
   lastContactAt DateTime? @db.Timestamptz(3)
   waitingSince DateTime? @db.Timestamptz(3)
   closedAt DateTime? @db.Timestamptz(3)
+  deletedAt DateTime? @db.Timestamptz(3)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @default(now()) @db.Timestamptz(3)
   assignee PerfilVendedor? @relation("CrmAssignee",fields:[assigneeProfileId],references:[id],onDelete:Restrict,onUpdate:NoAction)
@@ -1256,6 +1257,10 @@ model CrmConversation {
   @@unique([scope,contactId])
   @@index([assigneeProfileId,status,lastContactAt(sort: Desc),id],map:"CrmConversation_assignee_status_idx")
   @@index([status,lastContactAt(sort: Desc),id],map:"CrmConversation_status_lastContact_idx")
+}
+model CrmDeletedEvent {
+  fingerprint String @id
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 }
 model CrmContactAlias {
   scope String
