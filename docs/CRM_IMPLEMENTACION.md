@@ -1,6 +1,6 @@
 # CRM de CONECTAMOS
 
-28 de noviembre de 2026. La versión inicial del CRM está publicada y su migración ya se ejecutó en producción. La actualización de permisos de auditores, reparto ponderado, identificación de mensajes y avisos públicos está implementada localmente; su validación global y publicación están en curso. No se presenta esta actualización como desplegada hasta verificar el nuevo deployment.
+28 de noviembre de 2026. El CRM y su actualización de permisos de auditores, reparto ponderado, identificación de mensajes y avisos públicos están publicados en el commit `bafa6bd94d293935d668550dd6e83743885ef0f4` y desplegados con éxito en Railway (`d43bf7f7-b9be-41c7-88f1-4123bed5e1d1`). La migración inicial ya se ejecutó en producción; esta actualización no requiere cambios de esquema. La activación real de WhatsApp permanece pendiente del App Secret propio, publicación de la app y prueba de mensajes.
 
 ## Revisión y reutilización
 
@@ -114,7 +114,7 @@ La modificación previa en `tests/payjoy-dapta-ui.test.mjs` y los archivos preex
 
 ## Validación verificada y actualización en curso
 
-Los resultados históricos corresponden a la publicación inicial. La actualización actual añade permisos de auditor, reparto ponderado, firmas, recuperación y políticas. Su validación global ya pasó; la publicación está en curso. Los contadores de las siguientes filas se solapan y no deben sumarse como un total de pruebas únicas.
+Los resultados históricos corresponden a la publicación inicial. La actualización actual añade permisos de auditor, reparto ponderado, firmas, recuperación y políticas. Su validación global y despliegue ya pasaron. Los contadores de las siguientes filas se solapan y no deben sumarse como un total de pruebas únicas.
 
 | Comprobación | Resultado |
 | --- | --- |
@@ -131,7 +131,7 @@ Los resultados históricos corresponden a la publicación inicial. La actualizac
 | PDF compilado de proveedores | Aprobado: PDF válido, dos lecturas de fuentes incluidas, cero intentos AFM y cero accesos a base; modelos Prisma sin cambios respecto de la migración ya publicada |
 | Publicación inicial en Railway | Build Turbopack/TypeScript y prueba PDF aprobados; deployment `f400b3b9-2c64-4973-8b6b-3e04cedac415` SUCCESS |
 | Instalador y verificador SQL | Aplicación repetida y estructura verificadas en pruebas; migración inicial y verificador completados también en producción |
-| QA visual actual | HTML SSR actualizados disponibles para revisión CUA en escritorio/móvil; la revisión visual de las nuevas firmas, formularios y avisos no se declara completada |
+| QA en navegador de producción | Avisos públicos comprobados, política revisada visualmente en escritorio/móvil y ambas páginas móviles sin desbordamiento; CRM abierto con sesión real de asesor y bandeja vacía. No se verificaron visualmente mensajes, firmas o formularios con clientes reales ni la sesión administrativa |
 
 Última ejecución consolidada de interfaz y fronteras de acceso:
 

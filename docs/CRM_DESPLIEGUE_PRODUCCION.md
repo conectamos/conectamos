@@ -5,7 +5,8 @@ Actualizado el 28 de noviembre de 2026, hora de Colombia.
 ## Estado de producción
 
 - Repositorio: `conectamos/conectamos`, cuenta propietaria `conectamos`.
-- Commit del CRM publicado: [`8157080dbbdec6f6cfe9bd99a2430415fada9ac3`](https://github.com/conectamos/conectamos/commit/8157080dbbdec6f6cfe9bd99a2430415fada9ac3).
+- Actualización del CRM publicada en `main`: [`bafa6bd94d293935d668550dd6e83743885ef0f4`](https://github.com/conectamos/conectamos/commit/bafa6bd94d293935d668550dd6e83743885ef0f4), sobre la versión inicial `8157080dbbdec6f6cfe9bd99a2430415fada9ac3`.
+- Despliegue de la actualización `d43bf7f7-b9be-41c7-88f1-4123bed5e1d1`: **SUCCESS**. Railway completó build Linux Turbopack, TypeScript, 155 páginas, prueba del PDF de proveedores, predeploy y arranque.
 - La base `1916d8eb9372d5bf030dc688fbe2af908f8c9717` y sus restricciones de CIERRE para vendedores y supervisores se conservaron.
 - Railway: proyecto `talented-harmony`, servicio `conectamos`, entorno `production`, dominio `conectamos.app`.
 - Despliegue inicial `f400b3b9-2c64-4973-8b6b-3e04cedac415`: **SUCCESS**. Compilación, predeploy e inicio de la aplicación completados.
@@ -39,7 +40,7 @@ Con el token de la aplicación propia, Graph API Explorer verificó el recurso d
 
 La suscripción `/{WABA_ID}/subscribed_apps` se comprobó antes y después del alta de la aplicación propia. Inicialmente figuraba Kapso (`1087358919742996`). El POST de suscripción de CONECTAMOS CRM respondió `success: true`; la consulta posterior mostró **ambas aplicaciones**, CONECTAMOS CRM y Kapso. Se añadió la aplicación propia sin reemplazar ni eliminar la suscripción de Kapso.
 
-La suscripción de la aplicación a la cuenta no sustituye la configuración y validación de su callback. El webhook propio todavía no está configurado y la aplicación continúa sin publicar.
+Meta verificó y guardó el callback propio `https://conectamos.app/api/integraciones/crm/whatsapp` mediante el reto GET con el verificador guardado. Se comprobaron como suscritos los campos `messages` y `smb_message_echoes`, versión v27.0. La aplicación continúa sin publicar. El reto GET no requiere el App Secret: su éxito no acredita todavía la recepción y validación HMAC de notificaciones POST, para la cual falta esa clave.
 
 ## Credenciales y controles operativos
 
@@ -74,9 +75,9 @@ El workspace de Dapta **CONECTAMOS**, ID `29274026-f4a5-4396-bac7-0a5319db4266`,
 
 No se consultaron conversaciones ni se modificaron datos, agentes, líneas o configuraciones de FINSERPAY durante esta preparación. No se importó historial de conversaciones al CRM de CONECTAMOS.
 
-## Cambios locales en validación
+## Cambios publicados en esta actualización
 
-Los siguientes cambios adicionales están implementados localmente y cuentan con pruebas focales aprobadas. Todavía no se han publicado en un nuevo commit ni forman parte del despliegue basado en `8157080dbbdec6f6cfe9bd99a2430415fada9ac3`:
+Los siguientes cambios están publicados y desplegados en el commit `bafa6bd94d293935d668550dd6e83743885ef0f4`. El diff del commit contiene los 45 archivos modificados o añadidos; [CRM_ARCHIVOS.txt](CRM_ARCHIVOS.txt) recoge el inventario completo del CRM, incluida la versión inicial. Se excluyeron el cambio previo de `tests/payjoy-dapta-ui.test.mjs` y los artefactos locales `output/` y `tmp/`.
 
 - Acceso global al CRM para administradores centrales y auditores, incluida la asignación y reasignación de conversaciones. Los asesores conservan acceso únicamente a sus clientes. La habilitación de asesores y la gestión de respuestas rápidas permanecen restringidas al administrador.
 - Distribución automática ponderada por conversión de los últimos 30 días. Se cuentan clientes únicos atendidos con evidencia de envío satisfactorio y ventas atribuidas al asesor responsable al registrar el cambio comercial. Desde cinco clientes atendidos, el peso es `1 + floor(4 × conversión)`, limitado a cinco; sin muestra suficiente el peso es uno. Se conservan la disponibilidad, la asignación previa del cliente, los bloqueos contra duplicados y turnos acotados para evitar exclusión de asesores.
@@ -84,7 +85,7 @@ Los siguientes cambios adicionales están implementados localmente y cuentan con
 - Reanudación de intentos persistidos y cancelación atómica de envíos pendientes que todavía no iniciaron el POST al proveedor. Las reasignaciones cancelan esos intentos pendientes; los envíos ya iniciados o de resultado incierto se conservan para conciliación.
 - Interfaz adaptada para los permisos de auditor, el reparto por conversión y la identificación histórica del autor de cada mensaje saliente.
 
-La suite global consolidada, las regresiones, TypeScript, ESLint y el build de producción Webpack ya pasaron. La publicación de esta revisión está **en curso**:
+La suite global consolidada, las regresiones, TypeScript, ESLint, el build local Webpack y el despliegue Linux Turbopack ya pasaron:
 
 | Comprobación o publicación | Estado actual |
 | --- | --- |
@@ -94,19 +95,25 @@ La suite global consolidada, las regresiones, TypeScript, ESLint y el build de p
 | TypeScript independiente | Aprobado: `node node_modules/typescript/bin/tsc --noEmit --incremental false` |
 | ESLint del manifiesto CRM | Aprobado sin errores ni advertencias |
 | Compilación de la revisión | Build completo Webpack aprobado: 155 páginas, rutas y trazas generadas |
-| Nuevo commit con los cambios locales | Pendiente de registrar |
-| Despliegue del nuevo commit | Pendiente de registrar |
+| Nuevo commit con los cambios | `bafa6bd94d293935d668550dd6e83743885ef0f4`, publicado en `main` |
+| Despliegue del nuevo commit | `d43bf7f7-b9be-41c7-88f1-4123bed5e1d1`, SUCCESS |
 | Redespliegue del token, prefijo `c1ac2680` | SUCCESS; mismo commit publicado inicialmente |
+
+Después del nuevo despliegue se verificaron HTTP 200 y el contacto aprobado en `/privacidad` y `/eliminacion-de-datos`, sin rótulo de borrador. Ambas páginas se revisaron en navegador; la política se comprobó visualmente en escritorio y móvil de 390 píxeles. No hubo desbordamiento horizontal en ninguna de las dos páginas móviles. Meta confirmó «Se han guardado los cambios» al registrar las URLs públicas y el correo aprobado.
+
+Las APIs `/api/crm` y `/api/crm/events` siguen devolviendo HTTP 401 y `private, no-store` sin sesión. Con la sesión real de asesor se volvió a abrir el CRM desplegado: bandeja propia vacía, aviso de configuración pendiente, perfil deshabilitado para recibir conversaciones y «Actualización en vivo». No se crearon conversaciones ni resultados ficticios para esta revisión.
 
 ## Activación pendiente
 
 1. Obtener el **App Secret de CONECTAMOS CRM** y guardarlo en `CRM_WHATSAPP_APP_SECRET` de Railway sin escribirlo en archivos ni registros.
-2. Completar y comprobar el redespliegue de la configuración. Registrar el estado final del despliegue `c1ac2680` y del despliegue posterior que publique los cambios locales.
-3. Publicar las páginas de privacidad y eliminación de datos y configurar sus direcciones en Meta. El usuario autorizó los textos con el contacto `andres03bk@gmail.com`, su publicación y la activación de la aplicación una vez configurada. Estas páginas todavía no están desplegadas.
-4. Configurar el callback `https://conectamos.app/api/integraciones/crm/whatsapp` con el Verify Token guardado, completar el reto de verificación y suscribir `messages`. Revisar también `smb_message_echoes` para la coexistencia, si está disponible en la configuración de la cuenta.
+2. Redesplegar después de guardar el App Secret y comprobar la configuración completa. Los despliegues `c1ac2680` y `d43bf7f7` ya terminaron correctamente.
+3. Las páginas aprobadas de privacidad y eliminación ya están publicadas y sus URLs registradas en Meta, con `andres03bk@gmail.com` como contacto. No falta otra aprobación de esos textos.
+4. El callback y las suscripciones `messages` y `smb_message_echoes` ya están guardados. Después de configurar el App Secret, validar un POST auténtico de Meta y su persistencia.
 5. Publicar CONECTAMOS CRM en Meta. La aplicación sigue sin publicar y no se considera operativa para la recepción de webhooks de producción.
 6. Confirmar el control humano del canal y la coordinación con cualquier automatización existente antes de habilitar `CRM_WHATSAPP_HUMAN_CONTROL_CONFIRMED` y `CRM_WHATSAPP_SEND_ENABLED`.
 7. Realizar la revisión autenticada de administrador y auditor: bandejas globales, permisos, habilitación de asesores, disponibilidad, asignación y reasignación.
 8. Ejecutar una prueba real autorizada de entrada, persistencia, actualización en vivo, reparto, respuesta firmada, adjunto y estados de entrega. Verificar también la conservación de la asignación cuando el cliente vuelve a escribir.
 
-**No se han enviado mensajes reales ni completado una prueba integral de mensajería en producción.** El canal y las funciones locales pendientes de publicación no se presentan como activados. El detalle de la implementación base y sus verificaciones se conserva en [CRM_IMPLEMENTACION.md](CRM_IMPLEMENTACION.md).
+Meta exige volver a introducir la contraseña de la cuenta para revelar el App Secret. Ese paso se deja al usuario en la app propia; no se solicita enviar contraseñas ni claves por el chat. El valor debe guardarse directamente en Railway, servicio conectamos, production, variable `CRM_WHATSAPP_APP_SECRET`.
+
+**No se han enviado mensajes reales ni completado una prueba integral de mensajería en producción.** El código sí está desplegado; el canal permanece pendiente del secreto, publicación de la app y prueba real. El detalle de la implementación y sus límites se conserva en [CRM_IMPLEMENTACION.md](CRM_IMPLEMENTACION.md).
