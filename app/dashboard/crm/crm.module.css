@@ -179,10 +179,19 @@
 .replyForm { display:grid; gap:12px; }
 .replyForm label { display:grid; gap:6px; font-size:13px; font-weight:700; }
 .replyForm input,.replyForm textarea { width:100%; min-width:0; min-height:44px; padding:10px 12px; border:1px solid #e2e8f0; border-radius:10px; background:white; font-size:14px; line-height:1.5; color:#11161d; }
-.assignmentHelp { margin-top:12px; max-width:1000px; }
-.assignmentHelp summary { width:fit-content; min-height:44px; padding:10px 0; color:#b91c1c; font-size:13px; font-weight:700; cursor:pointer; }
-.assignmentHelp summary:focus-visible { outline:3px solid #e30613; outline-offset:3px; border-radius:4px; }
-.assignmentHelp p + p { margin-top:8px; }
+.addAdvisor { display:flex; align-items:flex-end; flex-wrap:wrap; gap:12px; margin:16px 0 24px; }
+.addAdvisor label { display:grid; gap:6px; min-width:220px; max-width:420px; flex:1; font-size:13px; font-weight:700; }
+.addAdvisor select { width:100%; min-height:44px; padding:10px 12px; border:1px solid #e2e8f0; border-radius:10px; background:white; color:#11161d; font-size:14px; }
+.addAdvisor p { flex-basis:100%; margin:0; }
+.teamMetricsHelp { margin-top:16px; max-width:1000px; color:#64748b; font-size:12px; line-height:1.7; }
+.removeAdvisor { color:#b91c1c; border-color:#fecaca; }
+.teamDialog { width:min(540px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); margin:auto; padding:0; border:1px solid #e2e8f0; border-radius:16px; background:#fff; color:#0f172a; box-shadow:0 20px 80px #0f172a44; }
+.teamDialog::backdrop { background:#0f172a99; }
+.teamDialogBody { padding:24px; }
+.teamDialogBody h2 { margin:0 0 16px; color:#11161d; font-size:22px; line-height:1.35; font-weight:800; overflow-wrap:anywhere; }
+.teamDialogBody p { margin:0 0 12px; color:#475569; font-size:14px; line-height:1.7; }
+.teamDialogActions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:10px; margin-top:24px; }
+@media(max-width:650px) { .addAdvisor { align-items:stretch; flex-direction:column; } .addAdvisor label { min-width:0; max-width:none; } .teamDialogBody { padding:20px; } .teamDialogActions .button { flex:1; } }
 .replyForm textarea { resize:vertical; }
 .templateDialog { width:min(700px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); margin:auto; padding:0; border:1px solid #e2e8f0; border-radius:16px; background:#fff; color:#0f172a; box-shadow:0 20px 80px #0f172a44; }
 .templateDialog::backdrop { background:#0f172a99; }

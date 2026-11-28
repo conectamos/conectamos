@@ -3,6 +3,7 @@ import { randomUUID,createHash } from 'node:crypto';
 import test from 'node:test';
 import {fixture,admin,advisor,other,migration,scope,templates} from './crm-test-helpers.mjs';
 import {verifyCrmSchema} from '../scripts/verify-crm-schema.mjs';
+async function assignFirst(f,actor=advisor){await f.store.setAdvisor(admin,{profileId:actor.profileId,enabled:true});const c=(await f.list()).conversations[0];return (await f.act(admin,c.id,'assign',{profileId:actor.profileId})).conversation;}
 
 test('additive migration is repeatable and real PostgreSQL enforces uniqueness/foreign keys/checks',async t=>{
   const f=await fixture(t);await f.db.exec(migration);assert.equal(await f.store.schemaReady(),true);
@@ -14,32 +15,35 @@ test('additive migration is repeatable and real PostgreSQL enforces uniqueness/f
   await f.db.query(`INSERT INTO "CrmAudit"("actorKey",action) VALUES('system','TEST')`);
   await assert.rejects(f.db.query(`UPDATE "CrmAudit" SET action='changed'`));await assert.rejects(f.db.query(`DELETE FROM "CrmAudit"`));
 });
-test('concurrent inbound retries persist one conversation/message; RR alternates and preserves returning owner',async t=>{
+test('concurrent inbound retries persist one pending conversation/message; only explicit assignment establishes a sticky owner',async t=>{
   const f=await fixture(t);await f.connect(advisor);await f.connect(other);
   const first=f.inbound();await Promise.all(Array.from({length:4},()=>f.ingest([first])));
   await f.ingest([f.inbound('573000000002'),f.inbound('573000000003')]);
   const rows=(await f.list()).conversations.sort((a,b)=>a.contactId.localeCompare(b.contactId));
-  assert.deepEqual(rows.map(c=>c.assigneeProfileId),[10,11,10]);
+  assert.deepEqual(rows.map(c=>c.assigneeProfileId),[null,null,null]);
+  await f.act(admin,rows[0].id,'assign',{profileId:10});await f.act(admin,rows[1].id,'assign',{profileId:11});await f.act(admin,rows[2].id,'assign',{profileId:10});
   assert.equal((await f.db.query(`SELECT count(*)::integer AS n FROM "CrmMessage"`)).rows[0].n,3);
   await f.store.presence(advisor,{available:false});await f.ingest([f.inbound(first.from)]);
   const again=(await f.list()).conversations.find(c=>c.contactId===first.from);assert.equal(again.id,rows[0].id);assert.equal(again.assigneeProfileId,10);
   const restarted=(await f.list(advisor)).conversations;assert.equal(restarted.length,2);assert.ok(restarted.every(c=>c.assigneeProfileId===10));
 });
-test('pending queue drains on heartbeat; stale/offline/disabled/logged-out/inactive advisors are excluded',async t=>{
+test('presence never drains pending work, and disabled/logged-out/inactive advisors cannot self-enrol',async t=>{
   const f=await fixture(t);await f.ingest([f.inbound()]);assert.equal((await f.list()).metrics.unassigned,1);assert.equal((await f.list(advisor)).total,0);
-  await f.connect(advisor);assert.equal((await f.list()).metrics.unassigned,0);
-  f.advance(91000);await f.ingest([f.inbound('573000000002')]);assert.equal((await f.list()).metrics.unassigned,1);
-  await f.store.presence(advisor,{available:true});assert.equal((await f.list()).metrics.unassigned,0);
-  await f.store.setAdvisor(admin,{profileId:10,enabled:false});await f.ingest([f.inbound('573000000003')]);assert.equal((await f.list()).metrics.unassigned,1);
+  await assert.rejects(f.store.presence(advisor,{available:true}),{code:'CRM_ADVISOR_NOT_IN_TEAM'});
+  assert.equal((await f.db.query(`SELECT count(*)::integer AS n FROM "CrmAdvisor"`)).rows[0].n,0);
+  await f.connect(advisor);assert.equal((await f.list()).metrics.unassigned,1);
+  f.advance(91000);await f.ingest([f.inbound('573000000002')]);assert.equal((await f.list()).metrics.unassigned,2);
+  await f.store.presence(advisor,{available:true});assert.equal((await f.list()).metrics.unassigned,2);
+  await f.store.setAdvisor(admin,{profileId:10,enabled:false});await f.ingest([f.inbound('573000000003')]);assert.equal((await f.list()).metrics.unassigned,3);
   await f.store.setAdvisor(admin,{profileId:10,enabled:true});await f.db.query(`UPDATE "PerfilVendedor" SET "activeSessionKey"=NULL WHERE id=10`);
-  await f.ingest([f.inbound('573000000004')]);assert.equal((await f.list()).metrics.unassigned,1);
+  await f.ingest([f.inbound('573000000004')]);assert.equal((await f.list()).metrics.unassigned,4);
   await assert.rejects(f.store.presence(advisor,{available:true}),{status:401});
   await f.db.query(`UPDATE "PerfilVendedor" SET "activeSessionKey"='advisor-a-session',activo=false WHERE id=10`);
-  await f.ingest([f.inbound('573000000005')]);assert.equal((await f.list()).metrics.unassigned,2);
+  await f.ingest([f.inbound('573000000005')]);assert.equal((await f.list()).metrics.unassigned,5);
 });
 test('advisor cannot read another inbox, mutate assignment or access a reassigned conversation/media',async t=>{
-  const f=await fixture(t);await f.connect(advisor);const bytes=Buffer.from('%PDF-1.4\n%%EOF');
-  await f.ingest([f.inbound()]);const c=(await f.list()).conversations[0];
+  const f=await fixture(t);await f.connect(advisor);await f.store.setAdvisor(admin,{profileId:11,enabled:true});const bytes=Buffer.from('%PDF-1.4\n%%EOF');
+  await f.ingest([f.inbound()]);const c=await assignFirst(f);
   await assert.rejects(f.store.detail(other,c.id),{status:404});await assert.rejects(f.list(advisor,{assigneeProfileId:11}),{status:403});
   await assert.rejects(f.act(advisor,c.id,'assign',{profileId:11}),{status:403});
   const queued=await f.store.queueReply(advisor,c.id,{version:c.version,requestId:randomUUID(),text:'Documento',attachment:{kind:'document',mimeType:'application/pdf',fileName:'prueba.pdf',bytes,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')}});
@@ -49,7 +53,7 @@ test('advisor cannot read another inbox, mutate assignment or access a reassigne
   await assert.rejects(f.store.claimReply(advisor,c.id,queued.requestId),{status:404});assert.equal((await f.store.detail(other,c.id)).conversation.assigneeProfileId,11);
 });
 test('versioned mutations and request ledger preserve notes, tasks, tags and commercial conversion',async t=>{
-  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);let c=(await f.list()).conversations[0];
+  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=await assignFirst(f);
   const change={action:'note',version:c.version,requestId:randomUUID(),text:'Nota persistente'};
   await f.store.mutate(advisor,c.id,change);await f.store.mutate(advisor,c.id,change);
   assert.equal((await f.store.detail(advisor,c.id)).notes.length,1);
@@ -66,13 +70,13 @@ test('versioned mutations and request ledger preserve notes, tasks, tags and com
   await assert.rejects(f.store.saveQuickReply(advisor,{title:'No autorizado',text:'x',requestId:randomUUID()}),{status:403});
 });
 test('only a new inbound after closure reopens conversation and keeps owner; stale webhook and echo do not reopen',async t=>{
-  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=(await f.list()).conversations[0];f.advance(60000);await f.act(advisor,c.id,'status',{status:'closed'});
+  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=await assignFirst(f);f.advance(60000);await f.act(advisor,c.id,'status',{status:'closed'});
   await f.ingest([f.inbound(c.contactId,{timestamp:'2026-11-28T15:00:30Z'})]);assert.equal((await f.store.detail(advisor,c.id)).conversation.status,'closed');
   await f.ingest([],{echoes:[{...f.inbound(c.contactId),to:c.contactId,name:null}]});assert.equal((await f.store.detail(advisor,c.id)).conversation.status,'closed');
   f.advance(1000);await f.ingest([f.inbound(c.contactId)]);const reopened=(await f.store.detail(advisor,c.id)).conversation;assert.equal(reopened.status,'open');assert.equal(reopened.assigneeProfileId,10);
 });
 test('leased outbox is idempotent; rejects changed conversation/session and never blindly retries ambiguous send',async t=>{
-  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=(await f.list()).conversations[0],input={version:c.version,requestId:randomUUID(),text:'Respuesta'};
+  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=await assignFirst(f),input={version:c.version,requestId:randomUUID(),text:'Respuesta'};
   const queued=await f.store.queueReply(advisor,c.id,input);assert.equal((await f.store.queueReply(advisor,c.id,input)).id,queued.id);
   await assert.rejects(f.store.queueReply(advisor,c.id,{...input,text:'Distinto'}),{code:'IDEMPOTENCY_CONFLICT'});
   assert.equal(await f.store.getReply(advisor,c.id,randomUUID()),null);
@@ -87,7 +91,7 @@ test('leased outbox is idempotent; rejects changed conversation/session and neve
   await f.db.query(`UPDATE "PerfilVendedor" SET "activeSessionKey"='replacement-session' WHERE id=10`);await assert.rejects(f.store.authorize(advisor),{status:401});
 });
 test('verified delivery reconciles uncertain sends; failed callbacks never count as response or erase waiting',async t=>{
-  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=(await f.list()).conversations[0];
+  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=await assignFirst(f);
   f.advance(30000);
   const q=await f.store.queueReply(advisor,c.id,{version:c.version,requestId:randomUUID(),text:'Respuesta'}),claim=await f.store.claimReply(advisor,c.id,q.requestId);await f.store.beforeSend(advisor,q.id,claim.reply.leaseToken);
   const receipt={id:'wamid.outbound_test',recipient:c.contactId,timestamp:f.now().toISOString(),status:'failed',errorCodes:[131026],requestId:q.id};await f.ingest([],{statuses:[receipt]});
@@ -100,7 +104,7 @@ test('verified delivery reconciles uncertain sends; failed callbacks never count
   await assert.rejects(f.store.ingest({scope:{...scope,wabaId:'44000000000001'},messages:[],statuses:[],ignored:0}),{code:'SCOPE_MISMATCH'});
 });
 test('new inbound remains unanswered after delayed ACK or historical business echo; later failed/success transitions restore metrics',async t=>{
-  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=(await f.list()).conversations[0];f.advance(30000);
+  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=await assignFirst(f);f.advance(30000);
   const q=await f.store.queueReply(advisor,c.id,{version:c.version,requestId:randomUUID(),text:'Respuesta anterior'}),claim=await f.store.claimReply(advisor,c.id,q.requestId);await f.store.beforeSend(advisor,q.id,claim.reply.leaseToken);
   f.advance(30000);const latest=f.inbound();await f.ingest([latest]);f.advance(30000);await f.store.acceptReply(q.id,claim.reply.leaseToken,'wamid.delayed_ack');
   assert.equal((await f.store.detail(advisor,c.id)).conversation.waitingSince,latest.timestamp);assert.equal((await f.list()).team[0].averageResponseSeconds,30);
@@ -111,20 +115,20 @@ test('new inbound remains unanswered after delayed ACK or historical business ec
 test('closed unassigned conversations stay closed after historical inbound even with an available advisor',async t=>{
   const f=await fixture(t);await f.ingest([f.inbound()]);const c=(await f.list()).conversations[0];f.advance(30000);await f.act(admin,c.id,'status',{status:'closed'});await f.connect();
   await f.ingest([f.inbound(c.contactId,{timestamp:'2026-11-28T15:00:10Z'})]);const detail=await f.store.detail(admin,c.id);assert.equal(detail.conversation.status,'closed');assert.equal(detail.conversation.assigneeProfileId,null);
-  f.advance(1000);await f.ingest([f.inbound(c.contactId)]);assert.equal((await f.store.detail(admin,c.id)).conversation.assigneeProfileId,10);
+  f.advance(1000);await f.ingest([f.inbound(c.contactId)]);assert.equal((await f.store.detail(admin,c.id)).conversation.assigneeProfileId,null);
 });
 test('business scoped aliases bind one verified phone and reject identity conflicts',async t=>{
   const f=await fixture(t);const bsuid='CO.TEST1234567890';await f.ingest([f.inbound('573000000001',{userId:bsuid})]);
   await assert.rejects(f.ingest([f.inbound('573000000002',{userId:bsuid})]),{code:'IDENTITY_CONFLICT'});assert.equal((await f.list()).total,1);
 });
 test('session, profile role, site membership and site activation are revalidated inside transactions',async t=>{
-  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=(await f.list()).conversations[0];
+  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=await assignFirst(f);
   await f.db.query(`DELETE FROM "PerfilVendedorSede" WHERE "perfilVendedorId"=10`);await assert.rejects(f.store.detail(advisor,c.id),{status:403});
   await f.db.query(`INSERT INTO "PerfilVendedorSede"("perfilVendedorId","sedeId") VALUES(10,1)`);await f.db.query(`UPDATE "PerfilVendedor" SET tipo='FACTURADOR' WHERE id=10`);await assert.rejects(f.store.authorize(advisor),{status:403});
   await f.db.query(`UPDATE "PerfilVendedor" SET tipo='VENDEDOR' WHERE id=10`);await f.db.query(`UPDATE "Sede" SET activa=false WHERE id=1`);await assert.rejects(f.store.detail(advisor,c.id),{status:403});
 });
 test('approved template snapshot persists and may send outside 24h; free text and tampered snapshots remain blocked',async t=>{
-  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=(await f.list()).conversations[0];f.advance(86400001);await f.refreshSessions();
+  const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=await assignFirst(f);f.advance(86400001);await f.refreshSessions();
   await assert.rejects(f.store.queueReply(advisor,c.id,{version:c.version,requestId:randomUUID(),text:'Fuera de ventana'}),{code:'WINDOW_CLOSED'});
   const definition=templates.readMetaManualTemplate({id:'55000000000001',name:'seguimiento_conectamos',language:'es_CO',status:'APPROVED',category:'UTILITY',components:[{type:'BODY',text:'Hola {{1}}, su solicitud está en seguimiento.'}]});
   const snapshot={definition,parameters:{'body:1':'Cliente'}},text=templates.compileMetaTemplate(snapshot).text;

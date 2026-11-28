@@ -1,0 +1,36 @@
+"use client";
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { CrmAdvisor, CrmAdvisorCandidate } from "@/lib/crm-types";
+import { Button } from "./crm-ui";
+import styles from "./crm.module.css";
+
+type Props = { team: CrmAdvisor[]; candidates: CrmAdvisorCandidate[]; canManage: boolean; busy: boolean; ready: boolean; loading: boolean;
+  setMembership: (profileId: number, enabled: boolean) => Promise<boolean>; openInbox: (profileId: number) => void; children?: ReactNode };
+function responseTime(seconds: number | null) { return seconds === null ? "Sin datos" : seconds < 60 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`; }
+
+export default function TeamPanel({ team, candidates, canManage, busy, ready, loading, setMembership, openInbox, children }: Props) {
+  const [candidateId, setCandidateId] = useState(""), [removing, setRemoving] = useState<CrmAdvisor | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const candidate = candidates.find(item => String(item.profileId) === candidateId);
+  useEffect(() => {
+    if (!removing || !dialog.current) return;
+    const element = dialog.current, previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    element.showModal();
+    return () => { if (element.open) element.close(); if (previous?.isConnected) previous.focus(); };
+  }, [removing]);
+  async function add() { if (canManage && candidate && !busy && ready && await setMembership(candidate.profileId, true)) setCandidateId(""); }
+  async function remove() { if (canManage && removing && !busy && ready && await setMembership(removing.profileId, false)) setRemoving(null); }
+  return <section className={styles.teamPanel} aria-label="Equipo del CRM y asignación manual">
+    <div className={styles.sectionTitle}><h2>Asesores del CRM</h2><p>Los chats nuevos quedan pendientes hasta que administración o auditoría los asigne. La conexión y la disponibilidad son informativas.</p></div>
+    {canManage && <form className={styles.addAdvisor} onSubmit={event => { event.preventDefault(); void add(); }}>
+      <label>Agregar asesor al CRM<select value={candidateId} disabled={busy || !ready || !candidates.length} onChange={event => setCandidateId(event.target.value)}><option value="">Seleccionar asesor</option>{candidates.map(item => <option key={item.profileId} value={item.profileId}>{item.name}</option>)}</select></label>
+      <Button type="submit" disabled={busy || !ready || !candidate}>Agregar asesor</Button>
+      {!loading && ready && !candidates.length && <p className={styles.muted}>No hay otros perfiles de asesor elegibles para agregar.</p>}
+    </form>}
+    {loading && !ready ? <p role="status">Cargando equipo…</p> : !team.length ? <p className={styles.empty}>Todavía no hay asesores incorporados al CRM.{canManage ? " Agrega un asesor para poder asignarle conversaciones." : " El administrador puede incorporar asesores al equipo."}</p> : <div className={styles.tableScroll}><table><thead><tr><th>Asesor</th><th>Conexión</th><th>Disponibilidad</th><th>Asignados</th><th>Atendidos · 30 días</th><th>Ventas · 30 días</th><th>Conversión · 30 días</th><th>Respuesta</th><th>Acciones</th></tr></thead><tbody>{team.map(item => <tr key={item.profileId}><th scope="row">{item.name}{!item.active && <small>Perfil inactivo · no asignable</small>}</th><td><span className={styles.status}>{item.online ? "Conectado" : "Desconectado"}</span></td><td>{item.available ? "Disponible" : "No disponible"}</td><td>{item.assigned}</td><td>{item.attended}</td><td>{item.sales}</td><td>{item.conversion.toLocaleString("es-CO", { maximumFractionDigits: 1 })}%</td><td>{responseTime(item.averageResponseSeconds)}</td><td><div className={styles.rowActions}><Button variant="ghost" onClick={() => openInbox(item.profileId)}>Ver bandeja</Button>{canManage && <Button variant="secondary" className={styles.removeAdvisor} disabled={busy || !ready} onClick={() => setRemoving(item)}>Retirar</Button>}</div></td></tr>)}</tbody></table></div>}
+    <p className={styles.teamMetricsHelp}>Atendidos cuenta clientes únicos con respuesta confirmada en los últimos 30 días; ventas y conversión utilizan ese mismo grupo. La venta se atribuye al asesor responsable al registrarla. Asignados muestra la cartera actual; sin muestras de respuesta se indica «Sin datos».</p>
+    {children}
+    {removing && <dialog ref={dialog} className={styles.teamDialog} aria-labelledby="crm-remove-advisor-title" aria-describedby="crm-remove-advisor-effect" onCancel={event => { event.preventDefault(); if (!busy) setRemoving(null); }}><div className={styles.teamDialogBody}><h2 id="crm-remove-advisor-title">Retirar a {removing.name} del CRM</h2><p>{removing.assigned} {removing.assigned === 1 ? "cliente asignado actualmente" : "clientes asignados actualmente"}.</p><p id="crm-remove-advisor-effect">Sus conversaciones abiertas quedarán pendientes para que administración o auditoría las reasigne. Las conversaciones cerradas conservarán su responsable y el historial.</p><p>No se eliminarán su usuario, perfil ni mensajes.</p><div className={styles.teamDialogActions}><Button variant="secondary" disabled={busy} onClick={() => setRemoving(null)}>Cancelar</Button><Button disabled={busy || !ready || !canManage} onClick={() => void remove()}>{busy ? "Retirando…" : "Confirmar retiro"}</Button></div></div></dialog>}
+  </section>;
+}

@@ -22,11 +22,6 @@ test('CRM permissions use nominal selected profile, never base administrator rol
   assert.equal(Object.hasOwn(core.publicCrmActor(advisor),'sessionKey'),false);
   assert.equal(Object.hasOwn(core.publicCrmActor(admin),'sessionKey'),false);
 });
-test('conversion weights use a minimum real sample and remain bounded with a baseline turn',()=>{
-  assert.equal(core.crmAssignmentWeight(0,0),1);assert.equal(core.crmAssignmentWeight(4,4),1);
-  assert.equal(core.crmAssignmentWeight(10,0),1);assert.equal(core.crmAssignmentWeight(10,5),3);
-  assert.equal(core.crmAssignmentWeight(5,5),5);assert.equal(core.crmAssignmentWeight(5,500),5);
-});
 test('strict filters and versioned mutations reject unknown fields and invalid commercial states',()=>{
   assert.equal(core.parseCrmFilters(new URLSearchParams('stage=venta_realizada&filter=open')).stage,'venta_realizada');
   assert.throws(()=>core.parseCrmFilters(new URLSearchParams('page=-1')));

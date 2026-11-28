@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderWorkspace, renderSalesRole, stages, ROOT } from "./helpers/crm-ui-harness.mjs";
+import { teamPanelProbe, workspaceAvailabilityProbe } from "./helpers/crm-composer-harness.mjs";
 
 test("asesor sólo recibe navegación CRM en el perfil VENDEDOR",()=>{
   assert.match(renderSalesRole("VENDEDOR"),/href="\/dashboard\/crm"/);
@@ -18,7 +19,7 @@ test("asesor muestra bandeja personal, disponibilidad y ficha sin reasignación"
 test("administración ve bandejas de asesores, reasignación y resultados reales de fixtures",()=>{
   const chat=renderWorkspace("admin-chat"),team=renderWorkspace("admin-team");
   assert.match(chat,/Asesor asignado/);assert.match(chat,/Bandeja de asesor/);assert.match(chat,/Atendidas/);
-  for(const label of ["Atendidos","Ventas","Conversión","Respuesta","Ver bandeja","Deshabilitar","Respuestas rápidas"])assert.ok(team.includes(label));
+  for(const label of ["Atendidos","Ventas","Conversión","Respuesta","Ver bandeja","Retirar","Agregar asesor","Respuestas rápidas"])assert.ok(team.includes(label));
 });
 test("auditor accede a todas las bandejas y asignación sin controles exclusivos de administración",()=>{
   const chat=renderWorkspace("auditor-chat"),team=renderWorkspace("auditor-team");
@@ -26,19 +27,84 @@ test("auditor accede a todas las bandejas y asignación sin controles exclusivos
   assert.match(chat,/<option value="unassigned">Sin asignar<\/option>/);
   assert.match(team,/Ver bandeja/);assert.match(team,/Atendidos/);
   assert.doesNotMatch(team,/>Deshabilitar<\/button>/);assert.doesNotMatch(team,/>Habilitar<\/button>/);
+  assert.doesNotMatch(team,/>Retirar<\/button>|Agregar asesor al CRM/);
   assert.doesNotMatch(team,/Crear respuesta|Guardar respuesta|Archivar<\/button>/);
 });
 
-test("gestores consultan el peso real del reparto y distinguen la cohorte de 30 días de la cartera actual",()=>{
+test("gestores ven asignación manual y métricas sin controles ni textos de reparto automático",()=>{
   for(const role of ["admin","auditor"]){
     const html=renderWorkspace(`${role}-team`);
-    assert.match(html,/<th>Peso de reparto<\/th>/);assert.match(html,/<td>2 \/ 5<\/td>/);
+    assert.match(html,/Los chats nuevos quedan pendientes hasta que administración o auditoría los asigne/);
     assert.match(html,/Atendidos · 30 días/);assert.match(html,/Conversión · 30 días/);
-    assert.match(html,/clientes únicos con una respuesta confirmada del asesor/);
-    assert.match(html,/Sin muestra suficiente, el peso es 1/);
-    assert.match(html,/Asignados muestra los clientes actualmente asignados/);
+    assert.match(html,/clientes únicos con respuesta confirmada/);
+    assert.match(html,/Asignados muestra la cartera actual/);
+    assert.doesNotMatch(html,/Peso de reparto|Round Robin|reparto considera|parte entera|pasar el turno|peso es/);
     assert.doesNotMatch(html,/Conversión = clientes actualmente/);
   }
+});
+test("el equipo muestra sólo integrantes y agrega únicamente un candidato real seleccionado",async()=>{
+  const p=teamPanelProbe();
+  assert.match(p.html(),/<th scope="row">Asesora del equipo · prueba/);
+  assert.doesNotMatch(p.html(),/<th scope="row">Asesor externo al equipo/);
+  assert.match(p.html(),/Desconectado/);assert.match(p.html(),/No disponible/);
+  await p.submitAdd();assert.deepEqual(p.actions,[]);
+  await p.chooseCandidate();await p.submitAdd();
+  assert.deepEqual(p.actions,[{profileId:4,enabled:true}]);
+  assert.equal(p.nodes(node=>node.type==="select")[0].props.value,"");
+});
+test("retirar exige confirmación concreta y conserva explicación de pendientes e historial",async()=>{
+  const p=teamPanelProbe();
+  await p.click("Retirar");
+  assert.deepEqual(p.actions,[]);
+  assert.match(p.html(),/<dialog[^>]*aria-labelledby="crm-remove-advisor-title"[^>]*aria-describedby="crm-remove-advisor-effect"/);
+  assert.match(p.html(),/4 clientes asignados actualmente/);
+  assert.match(p.html(),/conversaciones abiertas quedarán pendientes/);
+  assert.match(p.html(),/conversaciones cerradas conservarán su responsable y el historial/);
+  await p.click("Cancelar");assert.deepEqual(p.actions,[]);assert.doesNotMatch(p.html(),/<dialog/);
+  await p.click("Retirar");await p.click("Confirmar retiro");
+  assert.deepEqual(p.actions,[{profileId:2,enabled:false}]);assert.doesNotMatch(p.html(),/<dialog/);
+});
+test("un retiro rechazado conserva el modal y el integrante para poder corregir o cancelar",async()=>{
+  const p=teamPanelProbe({result:false});
+  await p.click("Retirar");await p.click("Confirmar retiro");
+  assert.deepEqual(p.actions,[{profileId:2,enabled:false}]);assert.match(p.html(),/<dialog/);
+  assert.match(p.html(),/<th scope="row">Asesora del equipo · prueba/);
+});
+test("auditor consulta equipo y bandejas sin controles de incorporación o retiro",async()=>{
+  const p=teamPanelProbe({canManage:false});
+  assert.doesNotMatch(p.html(),/Agregar asesor|>Retirar<|Seleccionar asesor/);
+  await p.click("Ver bandeja");assert.deepEqual(p.actions,[{inbox:2}]);
+});
+test("sin candidatos elegibles el selector y el alta quedan deshabilitados",()=>{
+  const p=teamPanelProbe({candidateCount:0});
+  assert.match(p.html(),/No hay otros perfiles de asesor elegibles/);
+  assert.equal(p.nodes(node=>node.type==="select")[0].props.disabled,true);
+});
+test("asignación manual ofrece integrantes activos aunque estén desconectados y no ofrece candidatos sin incorporar",()=>{
+  const html=renderWorkspace("admin-offline-chat");
+  assert.match(html,/<option value="2" selected="">Asesor · prueba aislada · desconectado<\/option>/);
+  assert.doesNotMatch(html,/<option value="4"/);
+});
+test("asesor retirado conserva lectura del historial cerrado con autor real y sin controles de escritura activos",()=>{
+  const html=renderWorkspace("advisor-retired");
+  assert.match(html,/Tu perfil no forma parte del equipo del CRM/);
+  assert.match(html,/Cerrada/);assert.match(html,/Enviado por<\/span><strong>Asesor · prueba aislada/);
+  assert.match(html,/<textarea[^>]*id="crm-reply"[^>]*disabled=""/);
+  assert.match(html,/<button[^>]*disabled=""[^>]*>Guardar nota<\/button>/);
+});
+test("administración conserva el responsable histórico retirado como referencia sin ofrecerlo para nuevas asignaciones",()=>{
+  const html=renderWorkspace("admin-retired-chat");
+  assert.match(html,/<option value="2" disabled="" selected="">Asesor · prueba aislada · fuera del equipo activo<\/option>/);
+});
+test("un retiro concurrente informado por presencia conserva el historial y desactiva disponibilidad",async()=>{
+  const p=workspaceAvailabilityProbe();await p.markAvailable();
+  assert.equal(p.states.get(2),"11111111-1111-4111-8111-111111111111");
+  assert.equal(p.states.get(1).conversation.status,"closed");assert.equal(p.states.get(17),false);
+  assert.match(p.html(),/Puedes consultar tu historial cerrado/);
+});
+test("otros errores de permiso de presencia mantienen la revocación global de datos",async()=>{
+  const p=workspaceAvailabilityProbe("FORBIDDEN");await p.markAvailable();
+  assert.equal(p.states.get(2),null);assert.equal(p.states.get(1),null);assert.equal(p.states.get(0),null);
 });
 test("cada mensaje saliente conserva el autor registrado, incluso documentos y tras reasignación",()=>{
   const html=renderWorkspace("advisor-authors");

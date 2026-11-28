@@ -25,6 +25,7 @@ app/dashboard/crm/loading.tsx
 app/dashboard/crm/page.tsx
 app/dashboard/crm/quick-replies.tsx
 app/dashboard/crm/template-composer.tsx
+app/dashboard/crm/team-panel.tsx
 app/dashboard/crm/workspace.tsx
 app/dashboard/page.tsx
 app/eliminacion-de-datos/page.tsx

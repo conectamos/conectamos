@@ -24,7 +24,7 @@ function transport(f,changes={}){
     async listManualTemplates(){return definitions;},...changes};
   return {calls,adapter,definitions,service:()=>createCrmMessaging(f.store,adapter,scope)};
 }
-async function conversation(t){const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);return {f,c:(await f.list()).conversations[0]};}
+async function conversation(t){const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=(await f.list()).conversations[0];await f.act(admin,c.id,'assign',{profileId:advisor.profileId});return {f,c:(await f.store.detail(advisor,c.id)).conversation};}
 const intent=(c,values={})=>({requestId:randomUUID(),version:c.version,text:'Respuesta de prueba',...values});
 
 test('author signature is persisted exactly as sent, quoted by ID and frozen across profile rename/retry',async t=>{
@@ -185,4 +185,34 @@ test('approved header signature rejects an authenticated name that exceeds its a
   const catalogue=await wire.service().templates(actor,c.id);assert.equal(catalogue.templates[0].available,false);assert.match(catalogue.templates[0].reason,/nombre.*excede/i);
   await assert.rejects(wire.service().sendTemplate(actor,c.id,{requestId:randomUUID(),version:c.version,templateKey:definition.key,revision:definition.revision,parameters:{},confirmed:true}),{code:'TEMPLATE_SIGNATURE_TOO_LONG'});
   assert.equal(wire.calls.template.length,0);assert.equal((await f.db.query(`SELECT count(*)::integer AS n FROM "CrmReply"`)).rows[0].n,0);
+});
+
+test('roster removal after the audio signature revokes unsent media and preserves the original author',async t=>{
+  const {f,c}=await conversation(t),wire=transport(f),upload=wire.adapter.uploadMedia;
+  wire.adapter.uploadMedia=async()=>{const receipt=await upload();await f.store.setAdvisor(admin,{profileId:advisor.profileId,enabled:false});return receipt;};
+  const input=intent(c,{text:'',attachment:audio});
+  await assert.rejects(wire.service().send(advisor,c.id,input),{code:'CRM_ADVISOR_NOT_IN_TEAM'});
+  assert.equal(wire.calls.text.length,1);assert.equal(wire.calls.media.length,0);
+  const rows=(await f.db.query(`SELECT status,fingerprint,"authorName",text FROM "CrmReply"`)).rows;
+  assert.equal(rows.find(row=>!row.fingerprint.startsWith('signature:')).status,'failed');
+  assert.equal(rows.find(row=>row.fingerprint.startsWith('signature:')).status,'accepted');
+  assert.ok(rows.every(row=>row.authorName==='Asesor A'));
+  const current=(await f.store.detail(admin,c.id)).conversation;assert.equal(current.assigneeProfileId,null);assert.equal(current.status,'pending');
+  await assert.rejects(wire.service().resume(advisor,c.id,input.requestId),{status:404});assert.equal(wire.calls.media.length,0);
+});
+
+test('retired sender cannot repeat an uncertain posted signature; its signed callback keeps history without counting attention',async t=>{
+  const {f,c}=await conversation(t),wire=transport(f);
+  wire.adapter.sendText=async(value,before)=>{await before();wire.calls.text.push(value);await f.store.setAdvisor(admin,{profileId:advisor.profileId,enabled:false});throw new AttentionMetaError('META_UNAVAILABLE','Sin confirmación',502,true);};
+  const input=intent(c,{text:'',attachment:audio});
+  await assert.rejects(wire.service().send(advisor,c.id,input),{status:404});
+  const [header]=(await f.db.query(`SELECT * FROM "CrmReply" WHERE fingerprint LIKE 'signature:%'`)).rows;
+  assert.equal(header.status,'uncertain');assert.equal(wire.calls.text.length,1);assert.equal(wire.calls.media.length,0);
+  await assert.rejects(wire.service().send(advisor,c.id,input),{code:'CRM_ADVISOR_NOT_IN_TEAM'});
+  const event={id:'wamid.retired_uncertain_header',requestId:header.id,recipient:c.contactId,timestamp:f.now().toISOString(),status:'delivered',errorCodes:[]};
+  await f.ingest([],{statuses:[event]});await f.ingest([],{statuses:[event]});
+  const detail=await f.store.detail(admin,c.id),record=detail.messages.find(row=>row.id===header.messageId);
+  assert.equal(record.author,'Asesor A');assert.equal(record.text,'Asesor A:\nNota de voz');assert.equal(record.deliveryStatus,'delivered');
+  assert.equal((await f.list()).metrics.attended,0);assert.equal(wire.calls.text.length,1);assert.equal(wire.calls.media.length,0);
+  assert.equal((await f.db.query(`SELECT count(*)::integer AS n FROM "CrmMessage" WHERE wamid=$1`,[event.id])).rows[0].n,1);
 });

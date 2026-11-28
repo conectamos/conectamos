@@ -11,12 +11,6 @@ export type CrmAccessRole = "admin" | "auditor" | "advisor";
 export type CrmAccessActor = CrmActor & { role: CrmAccessRole };
 export type CrmPublicAccessActor = CrmPublicActor & { role: CrmAccessRole; canManageAdvisors: boolean; canManageQuickReplies: boolean };
 export const CRM_CONVERSION_WINDOW_DAYS = 30;
-export const CRM_MINIMUM_CONVERSION_SAMPLE = 5;
-/** Each advisor keeps one turn; a reliable conversion sample adds at most four. */
-export function crmAssignmentWeight(attended: number, sales: number): number {
-  if (!Number.isSafeInteger(attended) || attended < CRM_MINIMUM_CONVERSION_SAMPLE || !Number.isSafeInteger(sales) || sales <= 0) return 1;
-  return Math.min(5, 1 + Math.floor(4 * Math.min(sales, attended) / attended));
-}
 /** CRM-only permission: a selected profile always takes precedence over its base login. */
 export function canManageCrm(session: Session | null | undefined): boolean {
   if (!session || session.activo === false) return false;

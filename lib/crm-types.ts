@@ -27,13 +27,14 @@ export type CrmQuickReply = { id: string; title: string; text: string; approvedB
 export type CrmAdvisor = {
   profileId: number; key: string; name: string; active: boolean; enabled: boolean; available: boolean; online: boolean;
   sedeIds: number[]; assigned: number; attended: number; sales: number; conversion: number; averageResponseSeconds: number | null;
-  assignmentWeight: number; conversionWindowDays: number; minimumConversionSample: number;
+  conversionWindowDays: number;
 };
+export type CrmAdvisorCandidate = { profileId: number; name: string; sedeIds: number[] };
 export type CrmFilters = { search: string; filter: "all" | "mine" | "pending" | "open" | "closed" | "unassigned" | "unanswered" | "attended";
   page: number; assigneeProfileId?: number; stage?: CrmStage; tag?: string };
 export type CrmInbox = { schemaReady: boolean; conversations: CrmConversation[]; total: number; page: number; pageSize: number;
   metrics: { pending: number; open: number; closed: number; mine: number; unassigned: number; unanswered: number; attended: number; sales: number; conversion: number };
-  team: CrmAdvisor[]; quickReplies: CrmQuickReply[]; actor: CrmPublicActor };
+  team: CrmAdvisor[]; advisorCandidates: CrmAdvisorCandidate[]; quickReplies: CrmQuickReply[]; actor: CrmPublicActor };
 export type CrmDetail = { conversation: CrmConversation; messages: CrmMessage[]; notes: CrmNote[]; tasks: CrmTask[];
   permissions: { manage: boolean; assign: boolean; canSend: boolean }; messaging: { canReply: boolean; windowExpiresAt: string | null; reason: string | null };
   historyTruncated: boolean; notesTruncated: boolean; tasksTruncated: boolean };

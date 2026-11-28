@@ -1,6 +1,6 @@
-# Revisión previa del CRM — CONECTAMOS
+# Revisión técnica del CRM — CONECTAMOS
 
-Revisión realizada el 28 de noviembre de 2026, antes de modificar la aplicación.
+La revisión de ambas aplicaciones se realizó el 28 de noviembre de 2026 antes de implementar el CRM. Este documento actualiza las decisiones al alcance final solicitado: asignación exclusivamente manual y equipo seleccionado por el administrador. La conexión WhatsApp ya está operativa; la nueva actualización de Equipo sigue en validación y pendiente de publicación.
 
 ## Fuentes revisadas
 
@@ -18,21 +18,27 @@ FINSERPAY se consulta exclusivamente en lectura. No se trasladan registros, secr
 | Mensajería | Adaptador Meta: HMAC, límites, validación de archivos, ventana de respuesta, identidad de cuenta | Reutilizar código con variables exclusivas `CRM_WHATSAPP_*`; eliminar constantes empresariales |
 | Persistencia | SQL transaccional, idempotencia, versiones, auditoría y outbox | Adaptar a tablas `Crm*` en PostgreSQL de CONECTAMOS |
 | Tiempo real | PostgreSQL LISTEN/NOTIFY y SSE con revalidación y reconexión | Adaptar canal exclusivo CONECTAMOS y alcance por perfil |
-| Usuarios | FINSERPAY asigna a analistas nominales | CONECTAMOS asigna a `PerfilVendedor.id`, tipo `VENDEDOR`, activo y con sede vigente |
-| Administración | Supervisión y asignación manual | Conservar, aplicando `esAdministradorCentral`; el rol heredado del login de sede no autoriza al vendedor como administrador |
-| Distribución | No hay Round Robin ni presencia de asesores en fuente | Añadir cursor persistente, bloqueo transaccional, heartbeat y disponibilidad |
+| Usuarios y equipo | FINSERPAY asigna a analistas nominales | Asignar a `PerfilVendedor.id`, tipo VENDEDOR, activo, con sede vigente e incorporado al equipo CRM; reutilizar `CrmAdvisor.enabled` como pertenencia |
+| Administración y auditoría | Supervisión y asignación manual | Administrador central y auditor consultan y asignan/reasignan; sólo administrador central agrega/retira integrantes y administra respuestas rápidas; el login base no eleva privilegios de un vendedor |
+| Asignación | Flujo de supervisión y asignación manual | Nuevos chats pendientes hasta asignación manual; conservar responsable recurrente vigente incluso offline; sin incorporación ni asignación automática por presencia |
+| Presencia | No hay la membresía ni presencia propia de CONECTAMOS | Heartbeat ligado a sesión real y disponibilidad informativa; no condiciona la asignación manual a integrantes activos |
 | Gestión | Estado pendiente/abierto/cerrado, notas, tareas, etiquetas y respuestas rápidas | Adaptar gestión y añadir siete etapas comerciales y conversión por asesor |
 | Finanzas FINSERPAY | Créditos, cobranza, cuotas, recibos, enrolamiento y bienvenida | Excluir dependencias ajenas; no cambiar finanzas ni registros comerciales existentes |
 | Dapta | Integraciones específicas y consulta de historial | No reutilizar workspace ni líneas FINSERPAY; canal CRM directo independiente de Meta |
 
 ## Reglas de implementación
 
-1. Autorización tanto en página como en cada lectura/escritura backend. Asesores ven únicamente asignaciones propias; administración central supervisa todo.
-2. Presencia ligada a sesión real, usuario, perfil y sede, con vencimiento corto. Desconexión, sesión reemplazada, cuenta/sede/perfil inactivos o indisponibilidad impiden nuevas asignaciones.
-3. Round Robin serializado y persistente. Un contacto recurrente conserva su responsable, incluso si está temporalmente desconectado. Sin candidatos permanece sin asignación y se procesa al volver a haber disponibilidad.
-4. Entrada y salida idempotentes. Un envío ambiguo conserva su estado y no se repite automáticamente. La reasignación revoca acceso a mensajes y archivos.
-5. Esquema SQL aditivo y paso de instalación explícito. No ejecutar migraciones sobre bases externas durante el desarrollo ni DDL en peticiones.
-6. Sin datos de demostración en la aplicación. Las pruebas aisladas pueden usar datos sintéticos identificados como pruebas.
-7. Conexión Meta, número y WABA propios; ningún fallback a credenciales de otras integraciones. La conexión no se considera verificada por la mera presencia de variables.
+1. Autorización en página y en cada lectura/escritura backend, con revalidación transaccional. El asesor gestiona sólo sus asignaciones; administrador central y auditor supervisan todas y asignan manualmente. Sólo administrador central configura la pertenencia al equipo y las respuestas rápidas. Un perfil seleccionado tiene prioridad sobre el rol del login base.
+2. Equipo muestra sólo integrantes incorporados mediante `CrmAdvisor.enabled`. El selector Agregar recibe candidatos VENDEDOR reales, activos, no incorporados y con sede vigente; no crea usuarios ni perfiles. Abrir el CRM, leer bandejas o anunciar presencia no incorpora automáticamente al asesor.
+3. Nuevas conversaciones sin responsable permanecen pendientes. Sólo administrador central o auditor las asigna o reasigna a integrantes activos con sede vigente, aunque estén desconectados o no disponibles. La entrada de mensajes, incorporación al equipo y presencia no distribuyen pendientes. El recurrente conserva responsable válido; si fue retirado o dejó de ser válido, el nuevo ingreso queda pendiente.
+4. Retirar un integrante devuelve sus chats abiertos/pendientes a `pending`, sin responsable, en la misma transacción. Se cancelan los intentos en cola cuyo POST no comenzó; envíos iniciados o inciertos permanecen para conciliación. Las conversaciones cerradas conservan responsable e historial y son de sólo consulta para el asesor retirado. No se eliminan usuarios, perfiles, mensajes ni autores históricos.
+5. Conexión y disponibilidad informan sobre la sesión real, con vencimiento de presencia en 90 segundos. No cambian la pertenencia ni la asignación. Las métricas por asesor mantienen la cohorte de 30 días como información de atención y conversión, sin decidir el responsable de los chats.
+6. Entrada y salida idempotentes. La firma usa la identidad autenticada y queda persistida. Un envío ambiguo no se repite automáticamente. Reasignar retira al anterior responsable el acceso al chat transferido y sus archivos; los permisos se comprueban nuevamente antes de enviar.
+7. El esquema inicial aditivo ya se instaló en producción mediante predeploy explícito. La actualización manual reutiliza las tablas existentes y no requiere DDL nuevo. No ejecutar DDL en peticiones ni alterar tablas financieras.
+8. Sin datos de demostración en la aplicación. Las pruebas aisladas usan fixtures identificados como QA y no se presentan como validación de integración real. Conexión Meta, número, WABA y secretos son propios, sin fallback a credenciales de otras integraciones.
 
-La matriz final de funciones, pruebas, archivos y pendientes se documenta en `CRM_IMPLEMENTACION.md` al terminar la validación.
+## Estado de la evidencia
+
+El código operativo de auditores, firmas y avisos aprobados corresponde a `bafa6bd94d293935d668550dd6e83743885ef0f4`, con informes posteriores en `c58e00466ea7e72fc884c56833b84b29352864a1`. El despliegue `55e0df63-a1fb-47cd-8e35-8f21d04b9644` terminó SUCCESS. Meta confirmó la publicación de la aplicación propia, los secretos están completos y se verificaron entrada real persistida, respuesta firmada enviada por el usuario desde una sesión administrativa y confirmación de lectura. Esta evidencia de texto se conserva; no acredita la nueva operación manual de Equipo ni adjuntos o plantillas reales.
+
+Para la actualización manual/equipo pasaron 141 pruebas consolidadas CRM y 163 regresiones, además de TypeScript independiente y ESLint sin advertencias. Las 29 pruebas focales de interfaz y recuperación están incluidas en esa cobertura. Build y publicación siguen en curso. Existen vistas HTML SSR para Equipo administrativo, auditor y confirmación de retiro; no se declara revisión visual de ese flujo nuevo. La matriz de archivos, pruebas, límites y pendientes está en [CRM_IMPLEMENTACION.md](CRM_IMPLEMENTACION.md); la evidencia operativa publicada se registra en [CRM_DESPLIEGUE_PRODUCCION.md](CRM_DESPLIEGUE_PRODUCCION.md).

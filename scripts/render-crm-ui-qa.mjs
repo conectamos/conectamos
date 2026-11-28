@@ -2,7 +2,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROOT, renderWorkspace, qaCss } from "../tests/helpers/crm-ui-harness.mjs";
-import { workspaceComposerProbe, templateComposerProbe, publicPolicyProbe } from "../tests/helpers/crm-composer-harness.mjs";
+import { workspaceComposerProbe, templateComposerProbe, publicPolicyProbe, teamPanelProbe } from "../tests/helpers/crm-composer-harness.mjs";
 const output=join(ROOT,"output/crm-qa");mkdirSync(output,{recursive:true});
 const css=qaCss();
 for(const name of ["advisor-chat","advisor-empty","advisor-contact","advisor-expired","advisor-uncertain","admin-chat","admin-team"]){
@@ -15,6 +15,9 @@ for(const [name,markup,styles] of [
   ["audio-identificacion-pendiente",workspaceComposerProbe().html(),css],
   ["audio-continuar-envio",workspaceComposerProbe({canResume:true,canCancel:true}).html(),css],
   ["plantilla-firma-asesor",templateComposerProbe().html().replace("<dialog ","<dialog open "),css],
+  ["equipo-asignacion-manual",teamPanelProbe().html(),css],
+  ["equipo-auditor",teamPanelProbe({canManage:false}).html(),css],
+  ["equipo-confirmar-retiro",renderWorkspace("admin-remove-team").replace("<dialog ","<dialog open "),css],
   ["privacidad-aprobada",publicPolicyProbe("privacidad").html,policyCss],
   ["eliminacion-aprobada",publicPolicyProbe("eliminacion-de-datos").html,policyCss],
 ]) {

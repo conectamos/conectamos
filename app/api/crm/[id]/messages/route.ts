@@ -10,7 +10,8 @@ export async function POST(request: Request, context: Context) {
   try {
     assertCrmOrigin(request); const actor = await getCrmAccess(), id = crmUuid((await context.params).id);
     // Deny unauthorized uploads before parsing bytes.
-    await crmStore.detail(actor, id);
+    const detail = await crmStore.detail(actor, id);
+    if (!detail.permissions.manage) throw new CrmError("Este historial sólo está disponible para consulta.",403,"CRM_ADVISOR_NOT_IN_TEAM");
     let result;
     if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json") {
       const body = await readCrmJson(request);

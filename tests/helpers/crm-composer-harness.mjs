@@ -40,7 +40,7 @@ function probe(path, seeds, props, respond) {
   const hooks = { ...React, useState(initial) { const key = stateIndex++; if (!states.has(key)) states.set(key, typeof initial === "function" ? initial() : initial); return [states.get(key), value => states.set(key, typeof value === "function" ? value(states.get(key)) : value)]; }, useRef(initial) { const key = refIndex++; return refs[key] ||= { current: initial }; }, useEffect() {}, useCallback: callback => callback };
   const imports = { react: hooks, "react/jsx-runtime": jsx, "next/link": Link, "next/image": Image, "../_components/dashboard-icon": Icon, "@/lib/crm-types": constants, "@/lib/crm-template-types": templateTypes };
   imports["./crm-ui"] = compile("app/dashboard/crm/crm-ui.tsx", imports);
-  for (const name of ["./image-viewer", "./composer-tools", "./quick-replies", "./template-composer"]) imports[name] = emptyModule;
+  for (const name of ["./image-viewer", "./composer-tools", "./quick-replies", "./template-composer", "./team-panel"]) imports[name] = emptyModule;
   const Component = compile(path, imports, { sessionStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) }, fetch: async (url, init = {}) => {
     const request = { url, ...init, method: init.method || "GET" }; calls.push(request);
     const response = url.startsWith("/api/crm?") ? inbox : url === `/api/crm/${id}` ? detail : await respond(request);
@@ -58,9 +58,24 @@ export function workspaceComposerProbe({ canResume = false, canCancel = false, r
     { ...pendingMessage, attachment: { id: pendingMessage.id, kind: "audio", mimeType: "audio/ogg", fileName: "audio-prueba.ogg", url: `/api/crm/${id}/messages/${pendingMessage.id}/media` } }] };
   return probe("app/dashboard/crm/workspace.tsx", { 0: inbox, 1: chat, 2: id, 10: false, 11: false, 16: { [id]: draft } }, { actor: actors.advisor }, respond);
 }
+export function workspaceAvailabilityProbe(code = "CRM_ADVISOR_NOT_IN_TEAM") {
+  const memberInbox = { ...inbox, team: [{ profileId: 2, enabled: true }] };
+  const chat = { ...detail, conversation: { ...detail.conversation, status: "closed" }, permissions: { manage: false, assign: false, canSend: false } };
+  const p = probe("app/dashboard/crm/workspace.tsx", { 0: memberInbox, 1: chat, 2: id, 10: false, 11: false }, { actor: actors.advisor }, () => Response.json({ error: "Cambio de acceso", code }, { status: 403 }));
+  return { ...p, async markAvailable() { const checkbox = p.nodes(node => node.type === "input" && node.props.type === "checkbox")[0]; assert.ok(!checkbox.props.disabled); checkbox.props.onChange({ target: { checked: true } }); await p.flush(); } };
+}
 export function templateComposerProbe({ pending = null, canResume = false, canCancel = false, serverName = "Asesora autenticada", respond = () => ({ message: { ...pendingMessage, deliveryStatus: "accepted" } }) } = {}) {
   const template = { key: "prueba", name: "atencion_prueba", language: "es", category: "MARKETING", revision: "revision-de-prueba", header: null, body: "Hola {{1}}\nAsesor: {{2}}", footer: null, buttons: [], available: true, reason: null, parameters: [{ key: "body:1", label: "Cliente", maxLength: 80 }, { key: "body:2", label: "Asesor", maxLength: 80, autoFill: "advisor", value: serverName }] };
   return probe("app/dashboard/crm/template-composer.tsx", { 0: true, 1: false, 2: { templates: [template], canSend: true, conversationVersion: 4 }, 3: "prueba", 4: { "body:1": "Cliente de prueba", "body:2": "Nombre manipulado" }, 5: true, 8: pending, 9: pending ? "pending" : null, 10: { canResume, canCancel } }, { actorKey: actors.advisor.key, detail, disabled: false, sent() {}, denied() {}, busyChanged() {} }, respond);
+}
+export function teamPanelProbe({ canManage = true, result = true, candidateCount = 1, assigned = 4 } = {}) {
+  const actions = [];
+  const team = [{ profileId: 2, name: "Asesora del equipo · prueba", active: true, enabled: true, online: false, available: false, assigned, attended: 3, sales: 1, conversion: 33.33, averageResponseSeconds: null }];
+  const candidates = candidateCount ? [{ profileId: 4, name: "Asesor externo al equipo · prueba", sedeIds: [1] }] : [];
+  const p = probe("app/dashboard/crm/team-panel.tsx", {}, { team, candidates, canManage, busy: false, ready: true, loading: false,
+    setMembership: async (profileId, enabled) => { actions.push({ profileId, enabled }); return result; }, openInbox: profileId => actions.push({ inbox: profileId }) }, () => { throw new Error("El panel no debe enviar solicitudes por sí solo"); });
+  return { ...p, actions, async chooseCandidate() { const select = p.nodes(node => node.type === "select")[0]; assert.ok(!select.props.disabled); select.props.onChange({ target: { value: "4" } }); await p.flush(); },
+    async submitAdd() { const form = p.nodes(node => node.type === "form")[0]; form.props.onSubmit({ preventDefault() {} }); await p.flush(); } };
 }
 export function publicPolicyProbe(name) {
   const content = compile("lib/crm-privacy-content.ts", {});

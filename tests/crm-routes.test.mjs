@@ -54,6 +54,26 @@ test("advisor enablement is administrator only and rejects advisors/auditors bef
   assert.equal(response.status,403);assert.equal(f.calls.advisors.length,0);
  }
 });
+
+test("only administrator can add/remove roster members and actor overrides are rejected",async()=>{
+ const f=setup(admin),route=f.loader.load("app/api/crm/advisors/route.ts");
+ for(const enabled of [true,false]){
+  const response=await route.PATCH(new Request("https://conectamos.test/api/crm/advisors",{method:"PATCH",headers:{origin:"https://conectamos.test","content-type":"application/json"},body:JSON.stringify({profileId:22,enabled})}));
+  assert.equal(response.status,200);assert.equal(f.calls.advisors.at(-1).actor.profileId,admin.perfilId);assert.deepEqual(f.calls.advisors.at(-1).input,{profileId:22,enabled});
+ }
+ const spoofed=await route.PATCH(new Request("https://conectamos.test/api/crm/advisors",{method:"PATCH",headers:{origin:"https://conectamos.test","content-type":"application/json"},body:JSON.stringify({profileId:22,enabled:true,central:true})}));
+ assert.equal(spoofed.status,400);assert.equal(f.calls.advisors.length,2);
+});
+
+test("removed advisor may read closed history but cannot upload or resume from it",async()=>{
+ const f=setup(seller,{store:{async detail(){return {permissions:{manage:false}};}}}),route=f.loader.load("app/api/crm/[id]/messages/route.ts");
+ for(const type of ["application/json","multipart/form-data; boundary=fixture"]){
+  const request=new Request(`https://conectamos.test/api/crm/${id}/messages`,{method:"POST",headers:{origin:"https://conectamos.test","content-type":type}});
+  let reads=0;Object.defineProperty(request,"body",{get(){reads++;throw new Error("Must not parse read-only history upload");}});
+  const response=await route.POST(request,context);assert.equal(response.status,403);assert.equal((await response.json()).code,"CRM_ADVISOR_NOT_IN_TEAM");assert.equal(reads,0);
+ }
+ assert.equal(f.calls.send.length,0);assert.equal(f.calls.resume.length,0);
+});
 test("unauthorized media upload is rejected before reading the submitted bytes",async()=>{
  const f=setup(seller);f.store.detail=async()=>{throw new (f.loader.load("lib/crm-core.ts").CrmError)("No encontrada",404);};
  const route=f.loader.load("app/api/crm/[id]/messages/route.ts"),request=new Request(`https://conectamos.test/api/crm/${id}/messages`,{method:"POST",headers:{origin:"https://conectamos.test","content-type":"multipart/form-data; boundary=fixture"}});

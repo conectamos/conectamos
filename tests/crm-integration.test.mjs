@@ -53,14 +53,17 @@ async function delivery(f,adapter,{wamid,contact,attemptId,status='read'}){
   const events=adapter.parseWebhook(...signed(body));assert.equal(events.statuses.length,1);return f.store.ingest(events);
 }
 
-test('signed inbound → persisted RR inbox → real text/document adapter sends → delivery/recovery → reassignment protection',async t=>{
+test('signed inbound → persisted pending inbox → manual assignment → real sends → recovery → reassignment protection',async t=>{
   const f=await fixture(t),provider=transport(f),service=createCrmMessaging(f.store,provider.adapter,scope);
   await f.connect(advisor);await f.connect(other);
   await incoming(f,provider.adapter);await incoming(f,provider.adapter);
   await incoming(f,provider.adapter,{contact:'573000000002',id:'wamid.integration_inbound_2'});
   const inbox=await f.list(admin);assert.equal(inbox.total,2);
-  const conversation=inbox.conversations.find(c=>c.contactId==='573000000001');assert.equal(conversation.assigneeProfileId,10);
-  assert.equal(inbox.conversations.find(c=>c.contactId==='573000000002').assigneeProfileId,11);
+  let conversation=inbox.conversations.find(c=>c.contactId==='573000000001');assert.equal(conversation.assigneeProfileId,null);
+  const second=inbox.conversations.find(c=>c.contactId==='573000000002');assert.equal(second.assigneeProfileId,null);
+  assert.equal((await f.list(advisor)).total,0);
+  await f.act(admin,conversation.id,'assign',{profileId:10});await f.act(admin,second.id,'assign',{profileId:11});
+  conversation=(await f.store.detail(advisor,conversation.id)).conversation;
   const initial=await f.store.detail(advisor,conversation.id);assert.equal(initial.messages.length,1);
   assert.equal((await f.list(advisor)).total,1);await assert.rejects(f.store.detail(other,conversation.id),{status:404});
   f.advance(30000);
@@ -92,7 +95,8 @@ test('signed inbound → persisted RR inbox → real text/document adapter sends
 
 test('real adapter lost acknowledgement remains durable/uncertain until a signed callback reconciles it without reposting',async t=>{
   const f=await fixture(t),provider=transport(f,{dropAcknowledgement:true}),service=createCrmMessaging(f.store,provider.adapter,scope);
-  await f.connect(advisor);await incoming(f,provider.adapter);const c=(await f.list(advisor)).conversations[0];
+  await f.connect(advisor);await incoming(f,provider.adapter);const pending=(await f.list(admin)).conversations[0];
+  assert.equal(pending.assigneeProfileId,null);await f.act(admin,pending.id,'assign',{profileId:10});const c=(await f.store.detail(advisor,pending.id)).conversation;
   const input={requestId:randomUUID(),version:c.version,text:'Respuesta con confirmación pendiente'};
   const result=await service.send(advisor,c.id,input);assert.equal(result.uncertain,true);assert.equal(result.message.deliveryStatus,'uncertain');assert.equal(provider.posts.length,1);
   await service.send(advisor,c.id,input);assert.equal(provider.posts.length,1);

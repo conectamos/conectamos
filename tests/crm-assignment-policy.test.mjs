@@ -1,110 +1,143 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import test from 'node:test';
-import {fixture,admin,advisor,other,auditor,directAuditor} from './crm-test-helpers.mjs';
+import {fixture,scope,admin,advisor,other,auditor,directAuditor} from './crm-test-helpers.mjs';
 
-async function training(f,actor,{count=5,sales=0,prefix='5736100'}={}){
-  const ids=[];
-  for(let i=0;i<count;i++){
-    const contact=`${prefix}${String(i).padStart(5,'0')}`;
-    await f.ingest([f.inbound(contact)]);
-    let conversation=(await f.db.query(`SELECT id FROM "CrmConversation" WHERE "contactId"=$1`,[contact])).rows[0];
-    await f.act(admin,conversation.id,'assign',{profileId:actor.profileId});
-    conversation=(await f.store.detail(actor,conversation.id)).conversation;
-    const reply=await f.store.queueReply(actor,conversation.id,{requestId:randomUUID(),version:conversation.version,text:'Atención confirmada de prueba'});
-    const claim=await f.store.claimReply(actor,conversation.id,reply.requestId);
-    await f.store.beforeSend(actor,reply.id,claim.reply.leaseToken);
-    await f.store.acceptReply(reply.id,claim.reply.leaseToken,`wamid.training_${reply.id}`);
-    if(i<sales)await f.act(auditor,conversation.id,'stage',{stage:'venta_realizada'});
-    ids.push(conversation.id);
-  }
-  return ids;
+// Deliberately call real ingest directly: fixtures must never hide an assignment.
+const ingest=(f,messages,extra={})=>f.store.ingest({scope,messages,statuses:[],ignored:0,...extra});
+const add=(f,actor=advisor)=>f.store.setAdvisor(admin,{profileId:actor.profileId,enabled:true});
+async function create(f,contact='573000000001',owner=null){
+  await ingest(f,[f.inbound(contact)]);
+  const c=(await f.db.query(`SELECT id FROM "CrmConversation" WHERE "contactId"=$1`,[contact])).rows[0];
+  if(owner)await f.act(admin,c.id,'assign',{profileId:owner.profileId});
+  return (await f.store.detail(admin,c.id)).conversation;
 }
-async function distribute(f,count=100,prefix='5738100'){
-  const messages=Array.from({length:count},(_,i)=>f.inbound(`${prefix}${String(i).padStart(5,'0')}`));
-  await f.ingest(messages);
-  const rows=(await f.db.query(`SELECT "assigneeProfileId",count(*)::integer AS count FROM "CrmConversation" WHERE "contactId"=ANY($1::text[]) GROUP BY "assigneeProfileId"`,[messages.map(m=>m.from)])).rows;
-  return {messages,counts:new Map(rows.map(r=>[r.assigneeProfileId,r.count]))};
+async function accepted(f,c,actor=advisor){
+  const row=await f.store.queueReply(actor,c.id,{version:c.version,requestId:randomUUID(),text:'Atención confirmada'}),claim=await f.store.claimReply(actor,c.id,row.requestId);
+  await f.store.beforeSend(actor,row.id,claim.reply.leaseToken);await f.store.acceptReply(row.id,claim.reply.leaseToken,`wamid.policy_${row.id}`);return row;
 }
 
-test('administrators and auditors manage every inbox and assignment; advisor and quick reply enablement remain administrator only',async t=>{
-  const f=await fixture(t);await f.ingest([f.inbound(),f.inbound('573000000002')]);
-  const pending=(await f.list()).conversations;
-  for(const actor of [auditor,directAuditor]){
-    const inbox=await f.list(actor);assert.equal(inbox.total,2);assert.equal(inbox.actor.central,true);assert.equal(inbox.actor.role,'auditor');
-    assert.equal(inbox.actor.canManageAdvisors,false);assert.equal(inbox.actor.canManageQuickReplies,false);assert.equal(inbox.team.length,2);
-    assert.equal((await f.store.detail(actor,pending[0].id)).permissions.assign,true);
-    await f.act(actor,pending[0].id,'assign',{profileId:10});
-    await f.act(actor,pending[1].id,'assign',{profileId:11});
-    assert.equal((await f.list(actor,{assigneeProfileId:11})).total,1);
-    await assert.rejects(f.store.setAdvisor({...actor,role:'admin'}, {profileId:10,enabled:true}),{status:403});
-    await assert.rejects(f.store.saveQuickReply({...actor,role:'admin'}, {title:'Bloqueada',text:'Sin permiso',requestId:randomUUID()}),{status:403});
+test('new inbound, presence and adding members never auto-assign or drain pending conversations',async t=>{
+  const f=await fixture(t);assert.equal((await f.list()).team.length,0);
+  await ingest(f,Array.from({length:100},(_,i)=>f.inbound(`5738100${String(i).padStart(5,'0')}`)));
+  await add(f);await add(f,other);await Promise.all([f.store.presence(advisor,{available:true}),f.store.presence(advisor,{available:true}),f.store.presence(other,{available:true})]);
+  const rows=(await f.db.query(`SELECT status,"assigneeProfileId" FROM "CrmConversation"`)).rows;
+  assert.equal(rows.length,100);assert.ok(rows.every(c=>c.status==='pending'&&c.assigneeProfileId===null));
+  assert.equal((await f.list(advisor)).total,0);assert.equal((await f.list(other)).total,0);assert.equal((await f.list()).metrics.unassigned,100);
+  assert.equal((await f.db.query(`SELECT count(*)::integer AS n FROM "CrmAudit" WHERE action='ROUND_ROBIN_ASSIGNED'`)).rows[0].n,0);
+  assert.equal((await f.db.query(`SELECT count(*)::integer AS n FROM "CrmAdvisor"`)).rows[0].n,2);
+});
+
+test('administrators manage membership; administrators and auditors manually assign every inbox',async t=>{
+  const f=await fixture(t);await add(f);await add(f,other);const a=await create(f),b=await create(f,'573000000002');
+  for(const manager of [auditor,directAuditor]){
+    const inbox=await f.list(manager);assert.equal(inbox.total,2);assert.equal(inbox.actor.role,'auditor');assert.equal(inbox.actor.canManageAdvisors,false);
+    await f.act(manager,a.id,'assign',{profileId:10});await f.act(manager,b.id,'assign',{profileId:11});
+    await assert.rejects(f.store.setAdvisor({...manager,role:'admin'},{profileId:10,enabled:false}),{status:403});
+    await assert.rejects(f.store.saveQuickReply({...manager,role:'admin'},{title:'Sin permiso',text:'Texto',requestId:randomUUID()}),{status:403});
   }
-  await f.act(auditor,pending[0].id,'assign',{profileId:11});
-  assert.equal((await f.list(advisor)).total,0);assert.equal((await f.list(other)).total,2);
-  await assert.rejects(f.store.detail(advisor,pending[0].id),{status:404});
-  await assert.rejects(f.act(other,pending[0].id,'assign',{profileId:10}),{status:403});
-  await f.store.setAdvisor(admin,{profileId:10,enabled:true});
+  await assert.rejects(f.act(advisor,a.id,'assign',{profileId:11}),{status:403});await f.act(auditor,a.id,'assign',{profileId:11});
+  assert.equal((await f.list(other)).total,2);await assert.rejects(f.store.detail(advisor,a.id),{status:404});
+  await f.store.setAdvisor(admin,{profileId:10,enabled:false});assert.equal((await f.list()).team.length,1);
   await f.store.saveQuickReply(admin,{title:'Permitida',text:'Hola',requestId:randomUUID()});
-  const quick=(await f.list(auditor)).quickReplies[0];await assert.rejects(f.store.deleteQuickReply(auditor,quick.id,randomUUID()),{status:403});
+  const quick=(await f.list()).quickReplies[0];await assert.rejects(f.store.deleteQuickReply(auditor,quick.id,randomUUID()),{status:403});
   await assert.rejects(f.list({...advisor,central:true,role:'admin'}),{status:403});
 });
 
-test('transaction role changes revoke administrative capabilities without trusting stale or forged public role fields',async t=>{
+test('manual assignment requires active membership and a valid sede, including when the advisor is offline',async t=>{
+  const f=await fixture(t),c=await create(f);await assert.rejects(f.act(admin,c.id,'assign',{profileId:10}),{code:'INVALID_ADVISOR'});
+  await add(f);assert.equal((await f.list()).team[0].online,false);await f.act(admin,c.id,'assign',{profileId:10});
+  assert.equal((await f.store.detail(advisor,c.id)).conversation.assigneeProfileId,10);
+  await f.db.query(`UPDATE "PerfilVendedor" SET activo=false WHERE id=11`);await assert.rejects(add(f,other),{status:404});
+  await assert.rejects(f.act(admin,c.id,'assign',{profileId:11}),{code:'INVALID_ADVISOR'});
+  await f.db.query(`UPDATE "PerfilVendedor" SET activo=true WHERE id=11`);await add(f,other);await f.db.query(`DELETE FROM "PerfilVendedorSede" WHERE "perfilVendedorId"=11`);
+  await assert.rejects(f.act(admin,c.id,'assign',{profileId:11}),{code:'INVALID_ADVISOR'});
+});
+
+test('returning clients preserve their valid manual owner while offline and webhook retries stay unique',async t=>{
+  const f=await fixture(t);await add(f);await add(f,other);const c=await create(f,'573000000001',advisor),pending=await create(f,'573000000002');
+  await f.store.presence(advisor,{available:false});await f.store.presence(other,{available:true});
+  const message=f.inbound(c.contactId);await Promise.all([ingest(f,[message]),ingest(f,[message]),ingest(f,[message])]);
+  const returned=(await f.store.detail(advisor,c.id)).conversation;assert.equal(returned.assigneeProfileId,10);assert.equal(returned.status,'open');
+  const untouched=(await f.store.detail(admin,pending.id)).conversation;assert.equal(untouched.assigneeProfileId,null);assert.equal(untouched.status,'pending');
+  assert.equal((await f.db.query(`SELECT count(*)::integer AS n FROM "CrmMessage" WHERE wamid=$1`,[message.id])).rows[0].n,1);
+});
+
+test('removal makes open chats pending, preserves users and closed authors, and forbids self-rejoining',async t=>{
+  const f=await fixture(t);await add(f);await add(f,other);const open=await create(f,'573000000001',advisor),closed=await create(f,'573000000002',advisor);
+  const sent=await accepted(f,closed);await f.act(advisor,closed.id,'status',{status:'closed'});
+  const removed=await f.store.setAdvisor(admin,{profileId:10,enabled:false});assert.equal(removed.unassignedCount,1);
+  const current=(await f.store.detail(admin,open.id)).conversation;assert.equal(current.status,'pending');assert.equal(current.assigneeProfileId,null);
+  assert.equal((await f.list()).team.some(a=>a.profileId===10),false);assert.equal((await f.db.query(`SELECT activo FROM "PerfilVendedor" WHERE id=10`)).rows[0].activo,true);
+  const history=await f.store.detail(advisor,closed.id);assert.equal(history.permissions.manage,false);assert.equal(history.messages.find(m=>m.id===sent.messageId).author,'Asesor A');
+  await assert.rejects(f.store.detail(advisor,open.id),{status:404});await assert.rejects(f.store.presence(advisor,{available:true}),{code:'CRM_ADVISOR_NOT_IN_TEAM'});
+  await assert.rejects(f.store.queueReply(advisor,closed.id,{version:history.conversation.version,requestId:randomUUID(),text:'Retirado'}),{code:'CRM_ADVISOR_NOT_IN_TEAM'});
+  await assert.rejects(f.act(advisor,closed.id,'stage',{stage:'en_atencion'}),{code:'CRM_ADVISOR_NOT_IN_TEAM'});
+  await assert.rejects(f.store.setAdvisor({...advisor,central:true,role:'admin'},{profileId:10,enabled:true}),{status:403});
+  assert.equal((await f.store.setAdvisor(admin,{profileId:10,enabled:false})).unassignedCount,0);
+  await f.act(auditor,closed.id,'status',{status:'open'});
+  const reopened=(await f.store.detail(admin,closed.id)).conversation;assert.equal(reopened.status,'pending');assert.equal(reopened.assigneeProfileId,null);
+  await assert.rejects(f.store.detail(advisor,closed.id),{status:404});
+  await f.act(auditor,open.id,'assign',{profileId:11});assert.equal((await f.store.detail(other,open.id)).conversation.assigneeProfileId,11);
+});
+
+test('reopening a retired or inactive historical owner leaves the conversation pending without a replacement',async t=>{
+  for(const mode of ['retired','inactive']){
+    const f=await fixture(t);await add(f);await add(f,other);const c=await create(f,'573000000001',advisor);
+    f.advance(1000);await f.act(advisor,c.id,'status',{status:'closed'});
+    if(mode==='retired')await f.store.setAdvisor(admin,{profileId:10,enabled:false});else await f.db.query(`UPDATE "PerfilVendedor" SET activo=false WHERE id=10`);
+    f.advance(1000);await ingest(f,[f.inbound(c.contactId)]);const reopened=(await f.store.detail(admin,c.id)).conversation;
+    assert.equal(reopened.status,'pending');assert.equal(reopened.assigneeProfileId,null);assert.equal((await f.list(other)).total,0);
+    if(mode==='retired')await assert.rejects(f.store.detail(advisor,c.id),{status:404});
+  }
+});
+
+test('removal cancels leased unsent media and its auxiliary but preserves posted/uncertain attempts and author snapshots',async t=>{
+  const f=await fixture(t);await add(f);await add(f,other);
+  const queued=await create(f,'573000000001',advisor),sending=await create(f,'573000000002',advisor),uncertain=await create(f,'573000000003',advisor);
+  const bytes=Buffer.from('ID3\x04\x00\x00\x00\x00\x00\x00fixture');
+  const media=await f.store.queueReply(advisor,queued.id,{version:queued.version,requestId:randomUUID(),text:'',attachment:{kind:'audio',mimeType:'audio/mpeg',fileName:'prueba.mp3',bytes,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')}});
+  const lease=await f.store.claimReply(advisor,queued.id,media.requestId);assert.equal(lease.claimed,true);const posted=[];
+  for(const c of [sending,uncertain]){
+    const row=await f.store.queueReply(advisor,c.id,{version:c.version,requestId:randomUUID(),text:'Respuesta original'}),claim=await f.store.claimReply(advisor,c.id,row.requestId);
+    await f.store.beforeSend(advisor,row.id,claim.reply.leaseToken);posted.push(row);
+    if(c===uncertain)await f.store.failReply(row.id,claim.reply.leaseToken,{code:'ACK_PENDING',uncertain:true});
+  }
+  assert.equal((await f.store.setAdvisor(admin,{profileId:10,enabled:false})).unassignedCount,3);
+  const rows=(await f.db.query(`SELECT id,status,"errorCode","authorName",text FROM "CrmReply"`)).rows,unsent=rows.filter(row=>!posted.some(p=>p.id===row.id));
+  assert.equal(unsent.length,2);assert.ok(unsent.every(row=>row.status==='failed'&&row.errorCode==='ADVISOR_REMOVED'));
+  assert.equal(rows.find(row=>row.id===posted[0].id).status,'sending');assert.equal(rows.find(row=>row.id===posted[1].id).status,'uncertain');
+  assert.ok(rows.every(row=>row.authorName==='Asesor A'));assert.ok(rows.filter(row=>row.text).every(row=>row.text.startsWith('Asesor A:')));
+  await assert.rejects(f.store.beforeSend(advisor,media.id,lease.reply.leaseToken),{code:'CRM_ADVISOR_NOT_IN_TEAM'});
+  await f.act(auditor,queued.id,'assign',{profileId:11});const c=(await f.store.detail(other,queued.id)).conversation;
+  await f.store.queueReply(other,c.id,{version:c.version,requestId:randomUUID(),text:'Nueva atención'});
+  for(const [index,row] of posted.entries()){
+    const contact=(await f.db.query(`SELECT "contactId" FROM "CrmConversation" WHERE id=$1`,[row.conversationId])).rows[0].contactId;
+    const event={id:`wamid.retired_${index}`,requestId:row.id,recipient:contact,timestamp:f.now().toISOString(),status:'delivered',errorCodes:[]};
+    await ingest(f,[],{statuses:[event]});await ingest(f,[],{statuses:[event]});
+    assert.equal((await f.db.query(`SELECT count(*)::integer AS n FROM "CrmMessage" WHERE wamid=$1`,[event.id])).rows[0].n,1);
+    assert.equal((await f.db.query(`SELECT "authorName" FROM "CrmReply" WHERE id=$1`,[row.id])).rows[0].authorName,'Asesor A');
+    assert.equal((await f.store.detail(admin,row.conversationId)).conversation.assigneeProfileId,null);
+  }
+});
+
+test('candidates and active roster are distinct; stale administrative public fields never elevate a changed role',async t=>{
   const f=await fixture(t),profileAdmin={...auditor,profileId:13,key:'profile:13',name:'Admin de perfil',role:'admin',sessionKey:'admin-profile-session'};
-  assert.equal((await f.list(profileAdmin)).actor.canManageAdvisors,true);
-  await f.db.query(`UPDATE "PerfilVendedor" SET tipo='AUDITOR' WHERE id=13`);
-  const changed=(await f.list(profileAdmin)).actor;assert.equal(changed.role,'auditor');assert.equal(changed.canManageAdvisors,false);
-  await assert.rejects(f.store.setAdvisor(profileAdmin,{profileId:10,enabled:true}),{status:403});
-  await f.db.query(`UPDATE "PerfilVendedor" SET activo=false WHERE id=14`);await assert.rejects(f.store.authorize(auditor),{status:403});
+  const initial=await f.list(admin);assert.equal(initial.team.length,0);assert.deepEqual(initial.advisorCandidates.map(a=>a.profileId).sort(),[10,11]);
+  await add(f);const after=await f.list(admin);assert.deepEqual(after.team.map(a=>a.profileId),[10]);assert.deepEqual(after.advisorCandidates.map(a=>a.profileId),[11]);
+  const auditView=await f.list(auditor);assert.equal(auditView.advisorCandidates.length,0);assert.deepEqual(auditView.team.map(a=>a.profileId),[10]);
+  await f.db.query(`UPDATE "PerfilVendedor" SET tipo='AUDITOR' WHERE id=13`);assert.equal((await f.list(profileAdmin)).actor.role,'auditor');
+  await assert.rejects(f.store.setAdvisor(profileAdmin,{profileId:11,enabled:true}),{status:403});
   await f.db.query(`UPDATE "Usuario" SET "activeSessionKey"='replacement' WHERE id=3`);await assert.rejects(f.store.authorize(directAuditor),{status:401});
 });
 
-test('100 assignments favor higher verified 30-day conversion with bounded turns and no starvation',async t=>{
-  const f=await fixture(t);await f.connect(advisor);await f.connect(other);
-  await training(f,advisor,{count:10,sales:10,prefix:'5736100'});await training(f,other,{count:10,sales:0,prefix:'5736200'});
-  const team=(await f.list(auditor)).team,high=team.find(a=>a.profileId===10),low=team.find(a=>a.profileId===11);
-  assert.deepEqual([high.attended,high.sales,high.conversion,high.assignmentWeight],[10,10,100,5]);
-  assert.deepEqual([low.attended,low.sales,low.conversion,low.assignmentWeight],[10,0,0,1]);
-  assert.equal(high.conversionWindowDays,30);assert.equal(high.minimumConversionSample,5);
-  const result=await distribute(f);assert.ok(result.counts.get(10)>result.counts.get(11));assert.ok(result.counts.get(11)>=16);
-  assert.equal([...result.counts.values()].reduce((a,b)=>a+b,0),100);
-  const sequence=(await f.db.query(`SELECT (a.metadata->>'profileId')::integer AS profile FROM "CrmAudit" a JOIN "CrmConversation" c ON c.id=a."conversationId" WHERE a.action='ROUND_ROBIN_ASSIGNED' AND c."contactId"=ANY($1::text[]) ORDER BY a.id`,[result.messages.map(m=>m.from)])).rows;
-  let previous=null,run=0;for(const item of sequence){run=item.profile===previous?run+1:1;previous=item.profile;assert.ok(run<=(item.profile===10?5:1));}
-  await f.store.presence(advisor,{available:false});const availableOnly=await distribute(f,12,'5738400');
-  assert.equal(availableOnly.counts.get(11),12);assert.equal(availableOnly.counts.has(10),false,'conversion bonus never overrides availability');
-});
-
-test('without history 100 assignments remain equal RR, ineligible advisors are skipped, and retries preserve one sticky owner',async t=>{
-  const f=await fixture(t);await f.connect(advisor);await f.connect(other);
-  const result=await distribute(f,100,'5738200');assert.equal(result.counts.get(10),50);assert.equal(result.counts.get(11),50);
-  const first=result.messages[0],original=(await f.db.query(`SELECT id,"assigneeProfileId" FROM "CrmConversation" WHERE "contactId"=$1`,[first.from])).rows[0];
-  await f.store.presence(advisor,{available:false});
-  const sticky=f.inbound(first.from);await Promise.all([f.ingest([sticky]),f.ingest([sticky]),f.ingest([sticky])]);
-  const retained=(await f.db.query(`SELECT id,"assigneeProfileId" FROM "CrmConversation" WHERE "contactId"=$1`,[first.from])).rows[0];assert.deepEqual(retained,original);
-  await f.db.query(`UPDATE "PerfilVendedor" SET activo=false WHERE id=10`);
-  const next=await distribute(f,12,'5738300');assert.equal(next.counts.get(11),12);assert.equal(next.counts.has(10),false);
-  assert.equal((await f.db.query(`SELECT count(*)::integer AS count FROM "CrmMessage" WHERE wamid=$1`,[sticky.id])).rows[0].count,1);
-});
-
-test('conversion keeps event owner, excludes unauthenticated or failed replies and expires old evidence',async t=>{
-  const f=await fixture(t);await f.connect(advisor);await f.connect(other);
-  const ids=await training(f,advisor,{count:5,sales:5});await training(f,other,{count:5,sales:0,prefix:'5736200'});
-  await f.act(auditor,ids[0],'assign',{profileId:11});await f.act(auditor,ids[0],'stage',{stage:'venta_realizada'});
-  let team=(await f.list()).team;assert.equal(team.find(a=>a.profileId===10).sales,5);assert.equal(team.find(a=>a.profileId===11).sales,0);
-  await f.ingest([f.inbound('573640000001')]);const row=(await f.db.query(`SELECT id FROM "CrmConversation" WHERE "contactId"='573640000001'`)).rows[0];await f.act(admin,row.id,'assign',{profileId:10});
-  const current=(await f.store.detail(advisor,row.id)).conversation,q=await f.store.queueReply(advisor,row.id,{version:current.version,requestId:randomUUID(),text:'Fallido'}),claim=await f.store.claimReply(advisor,row.id,q.requestId);
-  await f.store.failReply(q.id,claim.reply.leaseToken,{code:'REJECTED',uncertain:false});await f.act(admin,row.id,'stage',{stage:'venta_realizada'});
-  team=(await f.list()).team;assert.equal(team.find(a=>a.profileId===10).attended,5);assert.equal(team.find(a=>a.profileId===10).sales,5);
-  f.advance(31*86400000);await f.refreshSessions();team=(await f.list()).team;
-  for(const entry of team){assert.equal(entry.attended,0);assert.equal(entry.sales,0);assert.equal(entry.assignmentWeight,1);}
-});
-
-test('legacy sale state without dated owner evidence is not fabricated into the conversion cohort',async t=>{
-  const f=await fixture(t);await f.connect(advisor);const ids=await training(f,advisor,{count:5,sales:0});
-  await f.db.query(`UPDATE "CrmConversation" SET stage='venta_realizada' WHERE id=ANY($1::uuid[])`,[ids]);
-  let entry=(await f.list()).team.find(a=>a.profileId===10);assert.equal(entry.attended,5);assert.equal(entry.sales,0);assert.equal(entry.assignmentWeight,1);
-  await f.act(auditor,ids[0],'stage',{stage:'venta_realizada'});entry=(await f.list()).team.find(a=>a.profileId===10);assert.equal(entry.sales,0,'saving the unchanged stage does not invent a new sale event');
-  await f.act(auditor,ids[0],'stage',{stage:'en_atencion'});await f.act(auditor,ids[0],'stage',{stage:'venta_realizada'});
-  entry=(await f.list()).team.find(a=>a.profileId===10);assert.equal(entry.sales,1);assert.equal(entry.conversion,20);
+test('commercial conversion remains historical reporting and never controls assignment',async t=>{
+  const f=await fixture(t);await add(f);await add(f,other);const c=await create(f,'573000000001',advisor);
+  await accepted(f,c);await f.act(auditor,c.id,'stage',{stage:'venta_realizada'});
+  let entry=(await f.list()).team.find(a=>a.profileId===10);assert.equal(entry.attended,1);assert.equal(entry.sales,1);assert.equal(entry.conversion,100);
+  const pending=await create(f,'573000000002');assert.equal(pending.assigneeProfileId,null);await f.act(auditor,pending.id,'assign',{profileId:11});
+  assert.equal((await f.store.detail(other,pending.id)).conversation.assigneeProfileId,11);
+  await f.act(auditor,c.id,'assign',{profileId:11});entry=(await f.list()).team.find(a=>a.profileId===10);assert.equal(entry.sales,1);
+  assert.equal((await f.list()).team.find(a=>a.profileId===11).sales,0);f.advance(31*86400000);await f.refreshSessions();
+  entry=(await f.list()).team.find(a=>a.profileId===10);assert.equal(entry.attended,0);assert.equal(entry.sales,0);
 });

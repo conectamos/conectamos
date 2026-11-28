@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import prisma from "@/lib/prisma";
-import { assertCrmActor, CrmError, crmText, crmUuid, parseCrmMutation, publicCrmActor, crmAssignmentWeight, CRM_CONVERSION_WINDOW_DAYS, CRM_MINIMUM_CONVERSION_SAMPLE } from "./crm-core";
+import { assertCrmActor, CrmError, crmText, crmUuid, parseCrmMutation, publicCrmActor, CRM_CONVERSION_WINDOW_DAYS } from "./crm-core";
 import type { CrmAccessRole } from "./crm-core";
-import type { CrmActor, CrmAdvisor, CrmConversation, CrmDetail, CrmFilters, CrmInbox, CrmMessage, CrmMutation, CrmQuickReply, CrmReply, CrmReplyAttachment, CrmReplyInput } from "./crm-types";
+import type { CrmActor, CrmAdvisor, CrmAdvisorCandidate, CrmConversation, CrmDetail, CrmFilters, CrmInbox, CrmMessage, CrmMutation, CrmQuickReply, CrmReply, CrmReplyAttachment, CrmReplyInput } from "./crm-types";
 import type { MetaScope, MetaWebhookEvents, MetaDeliveryStatus, MetaInboundMessage } from "./crm-meta";
 import { isMetaRecipient, isMetaBusinessUserId, metaRecipientPhone } from "./crm-meta-identity";
 import { compileMetaTemplate } from "./crm-meta-templates";
@@ -29,7 +29,7 @@ const safeCode = (v:unknown) => typeof v==="string"&&/^[A-Z0-9_:-]{1,80}$/.test(
 const scopeKey = (s:MetaScope) => `${s.wabaId}:${s.phoneNumberId}`;
 const hash = (v:unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const replyCancellationFingerprint = (conversationId:string,requestId:string) => hash({action:'cancel_reply',conversationId,requestId});
-const scoped = (actor:CrmActor,alias="c") => ({sql:`($1::boolean OR ${alias}."assigneeProfileId"=$2::integer)`,values:[actor.central,actor.profileId]});
+const scoped = (actor:CrmActor,alias="c") => ({sql:`($1::boolean OR (${alias}."assigneeProfileId"=$2::integer AND (${alias}.status='closed' OR EXISTS(SELECT 1 FROM "CrmAdvisor" membership WHERE membership."profileId"=$2::integer AND membership.enabled=true))))`,values:[actor.central,actor.profileId]});
 // A name header accompanying audio/stickers is delivered, but it is not the
 // customer's substantive response. Its marker is generated only by queueReply.
 const substantiveReplySql = (alias:string) => `NOT EXISTS(SELECT 1 FROM "CrmReply" auxiliary WHERE auxiliary."messageId"=${alias}.id AND auxiliary.fingerprint LIKE 'signature:%')`;
@@ -60,7 +60,7 @@ async function audit(tx:CrmDb,actor:CrmActor|string,action:string,id:string|null
   await tx.$queryRawUnsafe(`INSERT INTO "CrmAudit"("conversationId","actorKey",action,metadata,"createdAt") VALUES($1::uuid,$2,$3,$4::jsonb,COALESCE($5::timestamptz,now())) RETURNING id`,id,typeof actor==="string"?actor:actor.key,action,JSON.stringify(metadata),at??null);
 }
 /** Re-check DB roles, active session and scope, even after a valid HTTP cookie. */
-async function currentActor(tx:CrmDb,actor:CrmActor,now:Date) {
+async function currentActor(tx:CrmDb,actor:CrmActor,now:Date,membershipWrite=false) {
   assertCrmActor(actor);
   const [user]=await tx.$queryRawUnsafe<{role:string;sessionKey:string|null;lastSeen:Date|string|null}[]>(`SELECT upper(trim(r.nombre)) AS role,u."activeSessionKey" AS "sessionKey",u."activeSessionLastSeenAt" AS "lastSeen"
     FROM "Usuario" u JOIN "Rol" r ON r.id=u."rolId" JOIN "Sede" s ON s.id=u."sedeId"
@@ -77,10 +77,22 @@ async function currentActor(tx:CrmDb,actor:CrmActor,now:Date) {
     role=user.role==='ADMIN'?'admin':'auditor';
   }
   if(state.sessionKey!==actor.sessionKey||!state.lastSeen||new Date(state.lastSeen).getTime()<=now.getTime()-3600000)throw new CrmError("La sesión del CRM ha vencido.",401,"SESSION_EXPIRED");
+  // Membership precedes conversation locks. Removing an advisor therefore waits
+  // for an already authorised operation, and revokes every subsequent write.
+  if(role==='advisor')await tx.$queryRawUnsafe(`SELECT "profileId" FROM "CrmAdvisor" WHERE "profileId"=$1 ${membershipWrite?'FOR NO KEY UPDATE':'FOR SHARE'}`,actor.profileId);
   return role;
+}
+async function isTeamMember(tx:CrmDb,actor:CrmActor):Promise<boolean> {
+  if(actor.central)return true;
+  const [row]=await tx.$queryRawUnsafe<{enabled:boolean}[]>(`SELECT enabled FROM "CrmAdvisor" WHERE "profileId"=$1`,actor.profileId);
+  return row?.enabled===true;
+}
+async function assertTeamMember(tx:CrmDb,actor:CrmActor) {
+  if(!await isTeamMember(tx,actor))throw new CrmError("Este asesor no forma parte del equipo CRM. Solicita su incorporación al administrador.",403,"CRM_ADVISOR_NOT_IN_TEAM");
 }
 const previewSql=`(SELECT CASE WHEN m.text<>'' THEN left(m.text,160) ELSE COALESCE(m.attachment->>'fileName',CASE m.attachment->>'kind' WHEN 'image' THEN 'Imagen' WHEN 'audio' THEN 'Audio' WHEN 'video' THEN 'Video' WHEN 'document' THEN 'Documento' WHEN 'sticker' THEN 'Sticker' ELSE '' END) END FROM "CrmMessage" m WHERE m."conversationId"=c.id ORDER BY m."sentAt" DESC,m.id DESC LIMIT 1)`;
 async function loadConversation(tx:CrmDb,actor:CrmActor,id:string,lock=false):Promise<ConversationRow> {
+  if(lock)await assertTeamMember(tx,actor);
   const access=scoped(actor);const [row]=await tx.$queryRawUnsafe<ConversationRow[]>(`SELECT c.*,${previewSql} AS preview FROM "CrmConversation" c WHERE ${access.sql} AND c.id=$3::uuid ${lock?'FOR UPDATE OF c':'FOR SHARE OF c'}`,...access.values,crmUuid(id));
   if(!row)throw new CrmError("Conversación no encontrada o no autorizada.",404,"NOT_FOUND");return row;
 }
@@ -94,7 +106,7 @@ async function requestLedger(tx:CrmDb,actor:CrmActor,requestId:string,input:unkn
 }
 function assertManager(actor:CrmActor) {if(!actor.central)throw new CrmError("Solo administración o auditoría pueden realizar esta operación.",403,"FORBIDDEN");}
 function assertAdmin(role:CrmAccessRole) {if(role!=='admin')throw new CrmError("Solo el administrador puede realizar esta operación.",403,"FORBIDDEN");}
-async function rotationLock(tx:CrmDb) {await tx.$queryRawUnsafe(`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended('conectamos:crm:round-robin',0::bigint))`);}
+async function teamLock(tx:CrmDb) {await tx.$queryRawUnsafe(`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended('conectamos:crm:team',0::bigint))`);}
 async function eligibleAdvisors(tx:CrmDb,now:Date,lock=true):Promise<{profileId:number;name:string;sedeId:number}[]> {
   return tx.$queryRawUnsafe(`SELECT a."profileId",p.nombre AS name,a."sedeId" FROM "CrmAdvisor" a
     JOIN "PerfilVendedor" p ON p.id=a."profileId" JOIN "Usuario" u ON u.id=a."userId" JOIN "Sede" s ON s.id=a."sedeId"
@@ -105,7 +117,7 @@ async function eligibleAdvisors(tx:CrmDb,now:Date,lock=true):Promise<{profileId:
     AND upper(trim(r.nombre)) NOT IN ('BODEGA','FACTURADOR') AND s.activa=true AND s."eliminadoEn" IS NULL
     ORDER BY a."profileId" ${lock?'FOR SHARE OF a,p,u,s,r,ps':''}`,new Date(now.getTime()-90000),new Date(now.getTime()-3600000));
 }
-type CrmPerformance = {profileId:number;attended:number;sales:number;conversion:number;assignmentWeight:number};
+type CrmPerformance = {profileId:number;attended:number;sales:number;conversion:number};
 /** Only attributed sale events recorded by this version are evidence. We do not
  * infer past sale dates/owners from a conversation's frequently changing updatedAt. */
 async function performance(tx:CrmDb,profileIds:number[],now:Date):Promise<Map<number,CrmPerformance>> {
@@ -125,29 +137,10 @@ async function performance(tx:CrmDb,profileIds:number[],now:Date):Promise<Map<nu
     FROM attended JOIN "CrmConversation" c ON c.id=attended."conversationId" LEFT JOIN latest_sale ON latest_sale."conversationId"=c.id
     GROUP BY attended."profileId"`,profileIds,since,now);
   return new Map(profileIds.map(profileId=>{const row=rows.find(r=>r.profileId===profileId),attended=row?.attended??0,sales=row?.sales??0;
-    return [profileId,{profileId,attended,sales,conversion:attended?Math.round(sales/attended*10000)/100:0,assignmentWeight:crmAssignmentWeight(attended,sales)}];}));
-}
-async function assignNext(tx:CrmDb,id:string,now:Date,performanceCache?:Map<number,CrmPerformance>) {
-  const [conversation]=await tx.$queryRawUnsafe<{assigneeProfileId:number|null;status:string}[]>(`SELECT "assigneeProfileId",status FROM "CrmConversation" WHERE id=$1::uuid FOR UPDATE`,id);
-  if(!conversation||conversation.assigneeProfileId!==null||conversation.status==='closed')return false;
-  const advisors=await eligibleAdvisors(tx,now);if(!advisors.length)return false;
-  const [cursor]=await tx.$queryRawUnsafe<{lastProfileId:number}[]>(`SELECT "lastProfileId" FROM "CrmRoundRobin" WHERE id=1 FOR UPDATE`);
-  const stats=performanceCache??await performance(tx,advisors.map(a=>a.profileId),now),previous=advisors.find(a=>a.profileId===cursor?.lastProfileId);
-  const recent=await tx.$queryRawUnsafe<{profileId:number}[]>(`SELECT (metadata->>'profileId')::integer AS "profileId" FROM "CrmAudit" WHERE action='ROUND_ROBIN_ASSIGNED' ORDER BY id DESC LIMIT 5`);
-  let consecutive=0;for(const event of recent){if(event.profileId!==cursor?.lastProfileId)break;consecutive++;}
-  const selected=previous&&consecutive<(stats.get(previous.profileId)?.assignmentWeight??1)?previous:advisors.find(a=>a.profileId>(cursor?.lastProfileId||0))||advisors[0];
-  await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "assigneeProfileId"=$2,"assigneeName"=$3,"sedeId"=$4,status='open',version=version+1,"updatedAt"=$5::timestamptz WHERE id=$1::uuid AND "assigneeProfileId" IS NULL RETURNING id`,id,selected.profileId,selected.name,selected.sedeId,now);
-  await tx.$queryRawUnsafe(`UPDATE "CrmRoundRobin" SET "lastProfileId"=$1 WHERE id=1 RETURNING id`,selected.profileId);
-  await audit(tx,"system","ROUND_ROBIN_ASSIGNED",id,{profileId:selected.profileId,assignmentWeight:stats.get(selected.profileId)?.assignmentWeight??1,conversionWindowDays:CRM_CONVERSION_WINDOW_DAYS},now);return true;
-}
-async function drainPending(tx:CrmDb,now:Date) {
-  await rotationLock(tx);const pending=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmConversation" WHERE "assigneeProfileId" IS NULL AND status='pending' ORDER BY "createdAt",id LIMIT 100 FOR UPDATE`);
-  const stats=pending.length?await performance(tx,(await eligibleAdvisors(tx,now)).map(a=>a.profileId),now):new Map<number,CrmPerformance>();
-  for(const row of pending)if(!await assignNext(tx,row.id,now,stats))break;
+    return [profileId,{profileId,attended,sales,conversion:attended?Math.round(sales/attended*10000)/100:0}];}));
 }
 async function team(tx:CrmDb,actor:CrmActor,now:Date):Promise<CrmAdvisor[]> {
-  // Pure team reads must not take advisor locks after inbox conversation locks:
-  // presence writes advisor first, then drains pending conversations.
+  // Presence is informational. It never assigns conversations or adds members.
   const online=new Set((await eligibleAdvisors(tx,now,false)).map(a=>a.profileId));
   const rows=await tx.$queryRawUnsafe<(Omit<CrmAdvisor,'attended'|'sales'|'conversion'>&{lastSeenAt:Date|string|null;sessionKey:string|null;profileSession:string|null;validSession:boolean})[]>(`SELECT p.id AS "profileId",'profile:'||p.id::text AS key,p.nombre AS name,(p.activo AND p."eliminadoEn" IS NULL) AS active,
     COALESCE(a.enabled,false) AS enabled,COALESCE(a.available,false) AS available,a."lastSeenAt",a."sessionKey",p."activeSessionKey" AS "profileSession",
@@ -156,12 +149,30 @@ async function team(tx:CrmDb,actor:CrmActor,now:Date):Promise<CrmAdvisor[]> {
     (SELECT count(*)::integer FROM "CrmConversation" c WHERE c."assigneeProfileId"=p.id) AS assigned,
     (SELECT avg(rs.seconds)::double precision FROM "CrmResponseSample" rs WHERE rs."profileId"=p.id) AS "averageResponseSeconds"
     FROM "PerfilVendedor" p LEFT JOIN "CrmAdvisor" a ON a."profileId"=p.id LEFT JOIN "Usuario" u ON u.id=a."userId" LEFT JOIN "Sede" s ON s.id=a."sedeId"
-    WHERE p.tipo::text='VENDEDOR' AND ($1::boolean OR p.id=$2::integer) ORDER BY p.nombre,p.id`,actor.central,actor.profileId,new Date(now.getTime()-3600000));
+    WHERE p.tipo::text='VENDEDOR' AND a.enabled=true AND ($1::boolean OR p.id=$2::integer) ORDER BY p.nombre,p.id`,actor.central,actor.profileId,new Date(now.getTime()-3600000));
   const stats=await performance(tx,rows.map(row=>row.profileId),now);
   return rows.map(({lastSeenAt,sessionKey,profileSession,validSession,...row})=>({...row,attended:stats.get(row.profileId)?.attended??0,sales:stats.get(row.profileId)?.sales??0,
     online:Boolean(row.active&&validSession&&sessionKey&&sessionKey===profileSession&&lastSeenAt&&new Date(lastSeenAt).getTime()>now.getTime()-90000),
-    available:online.has(row.profileId),conversion:stats.get(row.profileId)?.conversion??0,assignmentWeight:stats.get(row.profileId)?.assignmentWeight??1,
-    conversionWindowDays:CRM_CONVERSION_WINDOW_DAYS,minimumConversionSample:CRM_MINIMUM_CONVERSION_SAMPLE}));
+    available:online.has(row.profileId),conversion:stats.get(row.profileId)?.conversion??0,conversionWindowDays:CRM_CONVERSION_WINDOW_DAYS}));
+}
+async function advisorCandidates(tx:CrmDb,role:CrmAccessRole):Promise<CrmAdvisorCandidate[]> {
+  if(role!=='admin')return [];
+  return tx.$queryRawUnsafe(`SELECT p.id AS "profileId",p.nombre AS name,
+    ARRAY(SELECT ps."sedeId" FROM "PerfilVendedorSede" ps JOIN "Sede" s ON s.id=ps."sedeId" WHERE ps."perfilVendedorId"=p.id AND s.activa=true AND s."eliminadoEn" IS NULL ORDER BY ps."sedeId") AS "sedeIds"
+    FROM "PerfilVendedor" p WHERE p.tipo::text='VENDEDOR' AND p.activo=true AND p."eliminadoEn" IS NULL
+    AND NOT EXISTS(SELECT 1 FROM "CrmAdvisor" a WHERE a."profileId"=p.id AND a.enabled=true)
+    AND EXISTS(SELECT 1 FROM "PerfilVendedorSede" ps JOIN "Sede" s ON s.id=ps."sedeId" WHERE ps."perfilVendedorId"=p.id AND s.activa=true AND s."eliminadoEn" IS NULL) ORDER BY p.nombre,p.id`);
+}
+async function assignmentTarget(tx:CrmDb,profileId:number) {
+  const [row]=await tx.$queryRawUnsafe<{id:number;name:string;sedeId:number}[]>(`SELECT p.id,p.nombre AS name,site."sedeId"
+    FROM "CrmAdvisor" a JOIN "PerfilVendedor" p ON p.id=a."profileId"
+    JOIN LATERAL(SELECT ps."sedeId" FROM "PerfilVendedorSede" ps JOIN "Sede" s ON s.id=ps."sedeId" WHERE ps."perfilVendedorId"=p.id AND s.activa=true AND s."eliminadoEn" IS NULL ORDER BY ps."sedeId" LIMIT 1 FOR SHARE OF ps,s) site ON true
+    WHERE p.id=$1 AND a.enabled=true AND p.tipo::text='VENDEDOR' AND p.activo=true AND p."eliminadoEn" IS NULL FOR SHARE OF a,p`,profileId);
+  return row?.sedeId?row:null;
+}
+async function cancelUnsent(tx:CrmDb,id:string,at:Date,code:string) {
+  await tx.$queryRawUnsafe(`WITH cancelled AS (UPDATE "CrmReply" SET status='failed',"errorCode"=$3,"leaseToken"=NULL,"leaseUntil"=NULL,"updatedAt"=$2::timestamptz WHERE "conversationId"=$1::uuid AND status='queued' AND "sendStartedAt" IS NULL RETURNING "messageId")
+    UPDATE "CrmMessage" m SET "deliveryStatus"='failed',"errorCode"=$3 FROM cancelled WHERE m.id=cancelled."messageId" RETURNING m.id`,id,at,code);
 }
 async function quickReplies(tx:CrmDb):Promise<CrmQuickReply[]> {
   const rows=await tx.$queryRawUnsafe<(Omit<CrmQuickReply,"approvedAt">&{approvedAt:Date|string})[]>(`SELECT id,title,text,"approvedBy","approvedAt" FROM "CrmQuickReply" WHERE active=true ORDER BY title,id LIMIT 200`);
@@ -174,6 +185,7 @@ function capability(row:ConversationRow,now:Date) {
 }
 async function detail(tx:CrmDb,actor:CrmActor,id:string,now:Date):Promise<CrmDetail> {
   const row=await loadConversation(tx,actor,id),messages=await tx.$queryRawUnsafe<MessageRow[]>(`SELECT * FROM "CrmMessage" WHERE "conversationId"=$1::uuid ORDER BY "sentAt" DESC,id DESC LIMIT 201`,id);
+  const manage=await isTeamMember(tx,actor),messaging=manage?capability(row,now):{...capability(row,now),canReply:false,reason:"El asesor fue retirado del equipo CRM. El historial cerrado permanece disponible sólo para consulta."};
   const notes=await tx.$queryRawUnsafe<{id:string;text:string;author:string;createdAt:Date|string}[]>(`SELECT id,text,author,"createdAt" FROM "CrmNote" WHERE "conversationId"=$1::uuid ORDER BY "createdAt" DESC,id DESC LIMIT 101`,id);
   const tasks=await tx.$queryRawUnsafe<{id:string;title:string;author:string;dueAt:Date|string|null;completedAt:Date|string|null}[]>(`SELECT id,title,author,"dueAt","completedAt" FROM "CrmTask" WHERE "conversationId"=$1::uuid ORDER BY "createdAt" DESC,id DESC LIMIT 101`,id);
   const selected=messages.slice(0,200).reverse(),serialized=selected.map(serializeMessage);
@@ -181,12 +193,12 @@ async function detail(tx:CrmDb,actor:CrmActor,id:string,now:Date):Promise<CrmDet
     if(quoted)serialized[i].replyTo={id:quoted.id,text:quoted.text.slice(0,1000),author:quoted.author,...(quoted.attachment?{attachment:{kind:quoted.attachment.kind,fileName:quoted.attachment.fileName}}:{})};}
   return {conversation:serializeConversation(row),messages:serialized,notes:notes.slice(0,100).map(n=>({...n,createdAt:iso(n.createdAt)})),
     tasks:tasks.slice(0,100).map(t=>({...t,dueAt:t.dueAt?iso(t.dueAt):null,completedAt:t.completedAt?iso(t.completedAt):null})),
-    permissions:{manage:true,assign:actor.central,canSend:capability(row,now).canReply},messaging:capability(row,now),historyTruncated:messages.length>200,notesTruncated:notes.length>100,tasksTruncated:tasks.length>100};
+    permissions:{manage,assign:actor.central,canSend:messaging.canReply},messaging,historyTruncated:messages.length>200,notesTruncated:notes.length>100,tasksTruncated:tasks.length>100};
 }
 
 export function createCrmStore(database:CrmDatabase = prisma,options:Options={}) {
   const now=options.now||(()=>new Date()),transact=<T>(fn:(tx:CrmDb)=>Promise<T>)=>database.$transaction(fn,transactionOptions);
-  const userTransaction=<T>(actor:CrmActor,fn:(tx:CrmDb,role:CrmAccessRole)=>Promise<T>)=>transact(async tx=>{await requireSchema(tx);const role=await currentActor(tx,actor,now());return fn(tx,role);});
+  const userTransaction=<T>(actor:CrmActor,fn:(tx:CrmDb,role:CrmAccessRole)=>Promise<T>,membershipWrite=false)=>transact(async tx=>{await requireSchema(tx);const role=await currentActor(tx,actor,now(),membershipWrite);return fn(tx,role);});
   async function loadReply(tx:CrmDb,actor:CrmActor,conversationId:string,requestId:string,lock=false):Promise<ReplyRow> {
     await loadConversation(tx,actor,conversationId,lock);
     const [row]=await tx.$queryRawUnsafe<ReplyRow[]>(`SELECT * FROM "CrmReply" WHERE "conversationId"=$1::uuid AND "actorKey"=$2 AND "requestId"=$3::uuid ${lock?'FOR UPDATE':''}`,crmUuid(conversationId),actor.key,crmUuid(requestId));
@@ -243,28 +255,30 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         count(*) FILTER(WHERE EXISTS(SELECT 1 FROM "CrmMessage" m WHERE m."conversationId"=c.id AND m.direction='outbound' AND m."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('m')}))::integer AS attended,
         count(*) FILTER(WHERE c.stage='venta_realizada')::integer AS sales FROM "CrmConversation" c WHERE ${access.sql}`,...access.values);
       const totalScoped=metrics.pending+metrics.open+metrics.closed;metrics.conversion=totalScoped?Math.round(metrics.sales/totalScoped*10000)/100:0;
-      return {schemaReady:true,conversations:rows.map(serializeConversation),total:count.total,page,pageSize:40,metrics,team:await team(tx,actor,now()),quickReplies:await quickReplies(tx),actor:publicCrmActor(actor,role)};
+      return {schemaReady:true,conversations:rows.map(serializeConversation),total:count.total,page,pageSize:40,metrics,team:await team(tx,actor,now()),advisorCandidates:await advisorCandidates(tx,role),quickReplies:await quickReplies(tx),actor:publicCrmActor(actor,role)};
     });},
     detail:(actor:CrmActor,id:string)=>userTransaction(actor,tx=>detail(tx,actor,crmUuid(id),now())),
     async mutate(actor:CrmActor,id:string,input:CrmMutation) {const change=parseCrmMutation(input);return userTransaction(actor,async tx=>{
       if(change.action==='assign')assertManager(actor);
-      // Assignment and ingestion take the same lock order: rotation then conversation.
-      if(change.action==='assign')await rotationLock(tx);
+      // Team membership, manual assignment and ingestion serialize before chats.
+      if(change.action==='assign'||actor.central&&change.action==='status')await teamLock(tx);
       const row=await loadConversation(tx,actor,crmUuid(id),true),request=await requestLedger(tx,actor,change.requestId,{id,...change});
       if(request.replay)return detail(tx,actor,id,now());
       if(row.version!==change.version)throw new CrmError("La conversación cambió. Actualiza antes de guardar.",409,"VERSION_CONFLICT");
       if(change.action==='assign') {
         if(change.profileId===null)await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "assigneeProfileId"=NULL,"assigneeName"=NULL,"sedeId"=NULL,status='pending',"closedAt"=NULL WHERE id=$1::uuid RETURNING id`,id);
-        else {const [advisor]=await tx.$queryRawUnsafe<{id:number;name:string;sedeId:number}[]>(`SELECT p.id,p.nombre AS name,(SELECT ps."sedeId" FROM "PerfilVendedorSede" ps JOIN "Sede" s ON s.id=ps."sedeId" WHERE ps."perfilVendedorId"=p.id AND s.activa=true AND s."eliminadoEn" IS NULL ORDER BY ps."sedeId" LIMIT 1) AS "sedeId" FROM "PerfilVendedor" p WHERE p.id=$1 AND p.tipo::text='VENDEDOR' AND p.activo=true AND p."eliminadoEn" IS NULL FOR SHARE OF p`,change.profileId);
-          if(!advisor?.sedeId)throw new CrmError("El asesor debe estar activo y tener una sede vigente.",409,"INVALID_ADVISOR");
+        else {const advisor=await assignmentTarget(tx,change.profileId!);
+          if(!advisor)throw new CrmError("El asesor debe pertenecer al equipo CRM, estar activo y tener una sede vigente.",409,"INVALID_ADVISOR");
           await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "assigneeProfileId"=$2,"assigneeName"=$3,"sedeId"=$4,status=CASE WHEN status='closed' THEN 'closed' ELSE 'open' END WHERE id=$1::uuid RETURNING id`,id,advisor.id,advisor.name,advisor.sedeId);}
         // A revoked owner cannot recover an unsent attempt. Cancel only work
         // that never crossed beforeSend, preserving all uncertain/posted sends.
-        await tx.$queryRawUnsafe(`WITH cancelled AS (UPDATE "CrmReply" SET status='failed',"errorCode"='ASSIGNMENT_CHANGED',"leaseToken"=NULL,"leaseUntil"=NULL,"updatedAt"=$2::timestamptz WHERE "conversationId"=$1::uuid AND status='queued' AND "sendStartedAt" IS NULL RETURNING "messageId")
-          UPDATE "CrmMessage" m SET "deliveryStatus"='failed',"errorCode"='ASSIGNMENT_CHANGED' FROM cancelled WHERE m.id=cancelled."messageId" RETURNING m.id`,id,now());
+        await cancelUnsent(tx,id,now(),'ASSIGNMENT_CHANGED');
       }
       if(change.action==='status') {if(change.status==='open'&&row.assigneeProfileId===null)throw new CrmError("Asigna un asesor antes de abrir la conversación.",409,"ASSIGNMENT_REQUIRED");
-        await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET status=$2,"closedAt"=CASE WHEN $2='closed' THEN $3::timestamptz ELSE NULL END WHERE id=$1::uuid RETURNING id`,id,change.status,now());}
+        if(change.status==='open'&&row.assigneeProfileId!==null&&!await assignmentTarget(tx,row.assigneeProfileId)) {
+          await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "assigneeProfileId"=NULL,"assigneeName"=NULL,"sedeId"=NULL,status='pending',"closedAt"=NULL WHERE id=$1::uuid RETURNING id`,id);
+          await cancelUnsent(tx,id,now(),'ADVISOR_REMOVED');
+        } else await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET status=$2,"closedAt"=CASE WHEN $2='closed' THEN $3::timestamptz ELSE NULL END WHERE id=$1::uuid RETURNING id`,id,change.status,now());}
       if(change.action==='stage')await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET stage=$2 WHERE id=$1::uuid RETURNING id`,id,change.stage);
       if(change.action==='tags')await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET tags=$2::text[] WHERE id=$1::uuid RETURNING id`,id,change.tags);
       if(change.action==='note')await tx.$queryRawUnsafe(`INSERT INTO "CrmNote"("conversationId",text,author,"actorKey") VALUES($1::uuid,$2,$3,$4) RETURNING id`,id,change.text,actor.name,actor.key);
@@ -275,17 +289,20 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
     });},
     async presence(actor:CrmActor,input:{available:boolean}) {if(typeof input.available!=="boolean")throw new CrmError("Disponibilidad inválida.");return userTransaction(actor,async tx=>{
       if(actor.central||!actor.profileId)throw new CrmError("La disponibilidad corresponde a los asesores.",403,"FORBIDDEN");
-      await rotationLock(tx);
-      await tx.$queryRawUnsafe(`INSERT INTO "CrmAdvisor"("profileId",available,"userId","sedeId","sessionKey","lastSeenAt","updatedAt") VALUES($1,$2,$3,$4,$5,$6::timestamptz,$6::timestamptz)
-        ON CONFLICT("profileId") DO UPDATE SET available=excluded.available,"userId"=excluded."userId","sedeId"=excluded."sedeId","sessionKey"=excluded."sessionKey","lastSeenAt"=excluded."lastSeenAt","updatedAt"=excluded."updatedAt" RETURNING "profileId"`,actor.profileId,input.available,actor.userId,actor.sedeId,actor.sessionKey,now());
-      if(input.available)await drainPending(tx,now());return {team:await team(tx,actor,now())};
-    });},
+      if(!await isTeamMember(tx,actor)){if(input.available)await assertTeamMember(tx,actor);return {team:[]};}
+      await tx.$queryRawUnsafe(`UPDATE "CrmAdvisor" SET available=$2,"userId"=$3,"sedeId"=$4,"sessionKey"=$5,"lastSeenAt"=$6::timestamptz,"updatedAt"=$6::timestamptz WHERE "profileId"=$1 AND enabled=true RETURNING "profileId"`,actor.profileId,input.available,actor.userId,actor.sedeId,actor.sessionKey,now());
+      return {team:await team(tx,actor,now())};
+    },true);},
     async setAdvisor(actor:CrmActor,input:{profileId:number;enabled:boolean}) {assertManager(actor);if(!Number.isSafeInteger(input.profileId)||input.profileId<1||typeof input.enabled!=="boolean")throw new CrmError("Asesor inválido.");return userTransaction(actor,async (tx,role)=>{
       assertAdmin(role);
-      await rotationLock(tx);const [profile]=await tx.$queryRawUnsafe<{id:number}[]>(`SELECT id FROM "PerfilVendedor" WHERE id=$1 AND tipo::text='VENDEDOR' AND "eliminadoEn" IS NULL FOR SHARE`,input.profileId);
+      await teamLock(tx);const [profile]=await tx.$queryRawUnsafe<{id:number}[]>(`SELECT p.id FROM "PerfilVendedor" p WHERE p.id=$1 AND (NOT $2::boolean OR (p.tipo::text='VENDEDOR' AND p.activo=true AND p."eliminadoEn" IS NULL AND EXISTS(SELECT 1 FROM "PerfilVendedorSede" ps JOIN "Sede" s ON s.id=ps."sedeId" WHERE ps."perfilVendedorId"=p.id AND s.activa=true AND s."eliminadoEn" IS NULL))) FOR SHARE OF p`,input.profileId,input.enabled);
       if(!profile)throw new CrmError("Perfil de asesor no encontrado.",404,"NOT_FOUND");
-      await tx.$queryRawUnsafe(`INSERT INTO "CrmAdvisor"("profileId",enabled) VALUES($1,$2) ON CONFLICT("profileId") DO UPDATE SET enabled=excluded.enabled,"updatedAt"=$3::timestamptz RETURNING "profileId"`,input.profileId,input.enabled,now());
-      await audit(tx,actor,"ADVISOR_ENABLED",null,{profileId:input.profileId,enabled:input.enabled});if(input.enabled)await drainPending(tx,now());return {team:await team(tx,actor,now())};
+      await tx.$queryRawUnsafe(`INSERT INTO "CrmAdvisor"("profileId",enabled) VALUES($1,$2) ON CONFLICT("profileId") DO UPDATE SET enabled=excluded.enabled,available=CASE WHEN excluded.enabled THEN "CrmAdvisor".available ELSE false END,"sessionKey"=CASE WHEN excluded.enabled THEN "CrmAdvisor"."sessionKey" ELSE NULL END,"lastSeenAt"=CASE WHEN excluded.enabled THEN "CrmAdvisor"."lastSeenAt" ELSE NULL END,"updatedAt"=$3::timestamptz RETURNING "profileId"`,input.profileId,input.enabled,now());
+      let unassignedCount=0;
+      if(!input.enabled){const chats=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmConversation" WHERE "assigneeProfileId"=$1 AND status IN ('open','pending') ORDER BY id FOR UPDATE`,input.profileId);
+        for(const chat of chats){await cancelUnsent(tx,chat.id,now(),'ADVISOR_REMOVED');await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "assigneeProfileId"=NULL,"assigneeName"=NULL,"sedeId"=NULL,status='pending',"closedAt"=NULL,version=version+1,"updatedAt"=$2::timestamptz WHERE id=$1::uuid RETURNING id`,chat.id,now());await audit(tx,actor,'ADVISOR_REMOVED_UNASSIGNED',chat.id,{previousProfileId:input.profileId},now());}unassignedCount=chats.length;}
+      await audit(tx,actor,input.enabled?'ADVISOR_ADDED':'ADVISOR_REMOVED',null,{profileId:input.profileId,unassignedCount},now());
+      return {team:await team(tx,actor,now()),advisorCandidates:await advisorCandidates(tx,role),unassignedCount};
     });},
     async saveQuickReply(actor:CrmActor,input:{id?:string;title:string;text:string;requestId:string}) {assertManager(actor);const title=crmText(input.title,100),text=crmText(input.text,4096),id=input.id?crmUuid(input.id):null;return userTransaction(actor,async (tx,role)=>{
       assertAdmin(role);
@@ -397,8 +414,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       await audit(tx,actor,'REPLY_CANCELLED',conversationId,{replyId:row.id},now());return serializeReply(updated);
     });},
     async ingest(events:MetaWebhookEvents) {return transact(async tx=>{await requireSchema(tx);const s=events.scope;if(!s||!/^\d{5,30}$/.test(s.phoneNumberId)||!/^\d{5,30}$/.test(s.wabaId)||options.scope&&(s.phoneNumberId!==options.scope.phoneNumberId||s.wabaId!==options.scope.wabaId))throw new CrmError("Canal CRM no autorizado.",403,"SCOPE_MISMATCH");
-      await rotationLock(tx);const scope=scopeKey(s);let received=0,echoed=0,statuses=0;
-      const stats=events.messages.length?await performance(tx,(await eligibleAdvisors(tx,now())).map(a=>a.profileId),now()):new Map<number,CrmPerformance>();
+      await teamLock(tx);const scope=scopeKey(s);let received=0,echoed=0,statuses=0;
       async function contact(message:MetaInboundMessage) {
         if(!isMetaRecipient(message.from)||message.phone!==metaRecipientPhone(message.from)||message.userId&&!isMetaBusinessUserId(message.userId))throw new CrmError("Identidad de WhatsApp inválida.",403,"IDENTITY_MISMATCH");
         const aliases=[...new Set([message.from,...(message.userId?[message.userId]:[])])];
@@ -412,12 +428,19 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       }
       for(const message of events.messages){strictWamid(message.id);const [existing]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmMessage" WHERE scope=$1 AND wamid=$2`,scope,message.id);if(existing)continue;
         const at=new Date(message.timestamp);if(!Number.isFinite(at.getTime())||at.getTime()>now().getTime()+300000)throw new CrmError("Fecha de mensaje inválida.");const id=await contact(message);
+        const [prior]=await tx.$queryRawUnsafe<{assigneeProfileId:number|null;status:string;closedAt:Date|string|null}[]>(`SELECT "assigneeProfileId",status,"closedAt" FROM "CrmConversation" WHERE id=$1::uuid FOR UPDATE`,id);
+        const staysClosed=prior.status==='closed'&&prior.closedAt&&at<=new Date(prior.closedAt);
+        if(prior.assigneeProfileId!==null&&!staysClosed&&!await assignmentTarget(tx,prior.assigneeProfileId)) {
+          await cancelUnsent(tx,id,now(),'ADVISOR_REMOVED');
+          await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "assigneeProfileId"=NULL,"assigneeName"=NULL,"sedeId"=NULL WHERE id=$1::uuid RETURNING id`,id);
+          await audit(tx,'system','INVALID_ADVISOR_UNASSIGNED',id,{previousProfileId:prior.assigneeProfileId},now());
+        }
         const attachment=message.media?{kind:message.type,mediaId:message.media.id,mimeType:message.media.mimeType,fileName:message.media.fileName||null,sha256:message.media.sha256}:null;
         await tx.$queryRawUnsafe(`INSERT INTO "CrmMessage"("conversationId",scope,wamid,direction,text,"sentAt",attachment,"replyToWamid") VALUES($1::uuid,$2,$3,'inbound',$4,$5::timestamptz,$6::jsonb,$7) RETURNING id`,id,scope,message.id,crmText(message.text||message.media?.caption||'',16000,true),at,attachment?JSON.stringify(attachment):null,message.replyToId?strictWamid(message.replyToId):null);
         await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET name=COALESCE(NULLIF($2,''),name),phone=COALESCE(phone,$3),"lastInboundAt"=GREATEST("lastInboundAt",$4::timestamptz),"lastContactAt"=GREATEST("lastContactAt",$4::timestamptz),
           "waitingSince"=CASE WHEN $4::timestamptz>COALESCE((SELECT max(m."sentAt") FROM "CrmMessage" m WHERE m."conversationId"=$1::uuid AND m.direction='outbound' AND m."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('m')}),'-infinity'::timestamptz) THEN LEAST(COALESCE("waitingSince",$4::timestamptz),$4::timestamptz) ELSE "waitingSince" END,
           status=CASE WHEN status='closed' AND $4::timestamptz<="closedAt" THEN 'closed' WHEN "assigneeProfileId" IS NULL THEN 'pending' ELSE 'open' END,"closedAt"=CASE WHEN status='closed' AND $4::timestamptz<="closedAt" THEN "closedAt" ELSE NULL END,version=version+1,"updatedAt"=$5::timestamptz WHERE id=$1::uuid RETURNING id`,id,message.name?crmText(message.name,160):'',message.phone,at,now());
-        await assignNext(tx,id,now(),stats);received++;
+        received++;
       }
       for(const echo of events.echoes||[]){strictWamid(echo.id);const [existing]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmMessage" WHERE scope=$1 AND wamid=$2`,scope,echo.id);if(existing)continue;
         const [reply]=await tx.$queryRawUnsafe<ReplyRow[]>(`SELECT * FROM "CrmReply" WHERE "phoneNumberId"=$1 AND wamid=$2`,s.phoneNumberId,echo.id);if(reply){await accepted(tx,await systemReply(tx,reply.id),echo.id);continue;}

@@ -5,7 +5,7 @@ import {fixture,admin,advisor,other} from './crm-test-helpers.mjs';
 
 const audioBytes=Buffer.concat([Buffer.from('OggS'),Buffer.alloc(24),Buffer.from('OpusHead'),Buffer.alloc(24)]);
 const attachment=()=>({kind:'audio',mimeType:'audio/ogg',fileName:'audio.ogg',bytes:audioBytes,size:audioBytes.length,sha256:createHash('sha256').update(audioBytes).digest('hex')});
-async function setup(t){const f=await fixture(t);await f.connect(advisor);await f.ingest([f.inbound()]);const c=(await f.list(advisor)).conversations[0];return {...f,c};}
+async function setup(t){const f=await fixture(t);await f.connect(advisor);await f.store.setAdvisor(admin,{profileId:other.profileId,enabled:true});await f.ingest([f.inbound()]);const pending=(await f.list()).conversations[0];const c=(await f.act(admin,pending.id,'assign',{profileId:advisor.profileId})).conversation;return {...f,c};}
 async function queuedAudio(f){return f.store.queueReply(advisor,f.c.id,{requestId:randomUUID(),version:f.c.version,text:'',attachment:attachment()});}
 
 test('audio requires its own confirmed header; header ACK/callback does not count attention, response time or cleared waiting',async t=>{
@@ -16,7 +16,7 @@ test('audio requires its own confirmed header; header ACK/callback does not coun
   const headerClaim=await f.store.claimReply(advisor,f.c.id,header.requestId);await f.store.beforeSend(advisor,header.id,headerClaim.reply.leaseToken);
   await f.store.failReply(header.id,headerClaim.reply.leaseToken,{code:'ACK_LOST',uncertain:true});
   await assert.rejects(f.store.cancelReply(advisor,f.c.id,audio.requestId),{code:'SIGNATURE_PENDING'});
-  assert.equal((await f.db.query(`SELECT count(*)::integer AS count FROM "CrmRequest"`)).rows[0].count,0,'a rejected cancellation leaves no tombstone');
+  assert.equal((await f.db.query(`SELECT count(*)::integer AS count FROM "CrmRequest" WHERE "actorKey"=$1`,[advisor.key])).rows[0].count,0,'a rejected cancellation leaves no advisor tombstone; the administrator assignment retains its own ledger');
   await f.ingest([],{statuses:[{id:'wamid.signature_callback',recipient:f.c.contactId,timestamp:f.now().toISOString(),status:'delivered',errorCodes:[],requestId:header.id}]});
   const inbox=await f.list();assert.equal(inbox.metrics.attended,0);assert.equal(inbox.team[0].attended,0);assert.equal(inbox.team[0].averageResponseSeconds,null);
   assert.equal((await f.list(advisor,{filter:'attended'})).total,0);assert.equal((await f.store.detail(advisor,f.c.id)).conversation.waitingSince,f.c.waitingSince);
