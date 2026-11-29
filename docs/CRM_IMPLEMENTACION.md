@@ -46,6 +46,10 @@ Las plantillas sólo se habilitan si contienen una variable aprobada inequívoca
 
 ## Arrastre y nombre de clientes
 
+Publicado en [`9b16aedf6999af958a7571f91c83d51b7640c2aa`](https://github.com/conectamos/conectamos/commit/9b16aedf6999af958a7571f91c83d51b7640c2aa), con 22 archivos, deployment `5bc2a6ff-6ca3-445f-8b6f-f450b6b84464` SUCCESS. El predeploy aplicó el cambio de `customName` y su verificador estricto confirmó trece tablas y tres triggers. Linux aprobó compilación, TypeScript, las 155 páginas y el PDF compilado.
+
+La comprobación CUA posterior vio la nueva interfaz y la sesión real PRUEBAS activa, ahora con cero chats asignados. La API autenticada confirmó `schemaReady=true`, canal configurado, envío habilitado y `missing=[]`. No se cambiaron etapas ni nombres de clientes reales para simular una prueba. Los gestos de arrastre y la edición se verificaron en las pruebas automatizadas; falta su comprobación operativa con un chat autorizado asignado a esa sesión. La revisión anterior de una tarjeta real corresponde a la base publicada previamente, no a un arrastre o renombrado real de esta entrega.
+
 En computador, cada tarjeta autorizada tiene un control **Arrastrar**. Soltarla sobre otra columna guarda automáticamente la etapa comercial mediante el mismo PATCH versionado del selector **Mover a etapa**, que se conserva para teclado y pantallas táctiles. El destino se resalta durante el gesto. Los conteos y la tarjeta se actualizan con la respuesta real del servidor; un conflicto obliga a revisar el estado vigente y un intento sin confirmación conserva su identificador para reintentar.
 
 El nombre del cliente puede editarlo un asesor sobre sus chats asignados o un administrador/auditor sobre su cobertura. El nombre elegido se guarda como `CrmConversation.customName`, separado del nombre recibido de WhatsApp, y no se sobrescribe al recibir nuevos mensajes. La opción **Usar nombre de WhatsApp** elimina ese nombre personalizado. El teléfono, la identidad del contacto y los autores históricos se conservan. La búsqueda admite el nombre personalizado, el nombre de WhatsApp y el teléfono.

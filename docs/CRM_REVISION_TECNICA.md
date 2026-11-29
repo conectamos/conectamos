@@ -1,5 +1,7 @@
 # Revisión técnica del CRM — CONECTAMOS
 
+La ampliación posterior de arrastre y nombres se publicó en `9b16aedf6999af958a7571f91c83d51b7640c2aa` (22 archivos), deployment `5bc2a6ff-6ca3-445f-8b6f-f450b6b84464` SUCCESS, con migración y verificador de `customName` aprobados. CUA confirmó la nueva interfaz y configuración; la sesión de prueba ya no tiene chats asignados, de modo que no se presentan arrastres o renombrados reales como realizados. Esos flujos tienen cobertura automatizada dentro de las 205 pruebas aprobadas.
+
 La revisión de ambas aplicaciones se realizó el 28 de noviembre de 2026 antes de implementar el CRM. El alcance actual está publicado en `4883bbbfe0f1288c6a877576e4b0945035930d14` (31 archivos), deployment `7a82ec4b-56ac-4938-b5ce-0f2e8204cfb0` SUCCESS: asignación manual, gestión de Equipo por administrador/auditor, Tablero comercial, eliminación confirmada del contenido activo y ayuda de presencia. Respuestas rápidas sigue reservado al administrador. La versión manual anterior `1175b0e4eb9faab2b9267e1d342b5eb477497f5c` tuvo despliegue `58b5a9af-9136-4b32-bc3c-c412af70d811` SUCCESS; sus informes `c53c6bf4a244a720d7b74d8170a942bde1be7413` tuvieron despliegue posterior `3196bcc7-4b7c-4dc5-b5a2-3f4c82bbd126` SUCCESS, sin cambiar aquel código.
 
 ## Fuentes revisadas

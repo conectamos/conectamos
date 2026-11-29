@@ -29,6 +29,10 @@ En el despliegue actual, Linux completó compilación en 8,3 segundos, TypeScrip
 
 ## Ampliación de arrastre y nombres
 
+Código [`9b16aedf6999af958a7571f91c83d51b7640c2aa`](https://github.com/conectamos/conectamos/commit/9b16aedf6999af958a7571f91c83d51b7640c2aa); deployment `5bc2a6ff-6ca3-445f-8b6f-f450b6b84464` terminó en **SUCCESS**. Linux compiló en 8,4 segundos, verificó TypeScript en 24,4 segundos, generó 155/155 páginas y aprobó el PDF compilado. El predeploy volvió a verificar trece tablas y tres triggers con `customName` incluido en el verificador estricto.
+
+CUA comprobó la interfaz desplegada y la configuración autenticada completa: envío habilitado, `schemaReady=true`, `missing=[]`. PRUEBAS está activo y conectado, pero al terminar esta entrega tiene cero chats asignados. Por ello no se ejecutaron arrastres o renombrados reales en producción ni se alteraron otros clientes para presentar esa prueba como completada. La cobertura de esos gestos y del guardado corresponde a las pruebas automatizadas; la revisión de la tarjeta real en la base anterior sigue siendo evidencia histórica diferenciada.
+
 El arrastre de tarjetas guarda la etapa mediante el PATCH existente; renombrar usa la acción `rename` con versión e identificador de intento. Ambos conservan los permisos del chat y requieren confirmación positiva del servidor. Se conservan el selector de etapa y la opción de recuperar el nombre de WhatsApp.
 
 Validación de esta ampliación: **205/205 pruebas CRM**, ESLint sin avisos, Prisma válido y cliente regenerado, build Webpack con TypeScript y 155/155 páginas, y PDF compilado correctos. El inventario acumulado comprende 94 archivos; esta entrega modifica o añade estos **22**:
