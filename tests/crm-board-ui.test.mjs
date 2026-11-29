@@ -69,6 +69,11 @@ test("abrir una tarjeta dirige al chat y el aviso de éxito del canal está ocul
   assert.doesNotMatch(renderWorkspace("advisor-chat"),/Canal configurado en el escenario de prueba aislado/);
   assert.match(renderWorkspace("advisor-pending"),/Conexión de WhatsApp pendiente/);
 });
+test("abrir una tarjeta cerrada comunica su estado real para dirigir al apartado Cerrados",()=>{
+  const board=boardFixture(actors.advisor);board.columns[0].conversations[0].status="closed";
+  const p=boardProbe({board}),button=p.nodes(node=>node.props?.["aria-label"]==="Abrir conversación de Contacto de tablero · prueba")[0];
+  button.props.onClick();assert.deepEqual(p.actions,[{open:cardId,status:"closed"}]);
+});
 
 test("arrastrar una tarjeta propia guarda sólo etapa y versión; los conteos esperan ACK y la consulta real",async()=>{
   const ack=deferred(),refresh=deferred();

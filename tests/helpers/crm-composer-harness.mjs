@@ -92,7 +92,7 @@ export function boardDragEvent(dataTransfer = boardDataTransfer()) {
   };
 }
 export function boardProbe({actor=actors.advisor,canMove=true,enabled=true,board=boardFixture(actor),seeds={},respond}={}) {
-  const actions=[],props={actorKey:actor.key,central:actor.central,canMove,enabled,team:[],refreshToken:null,openChat:id=>actions.push({open:id}),changed:()=>actions.push({changed:true}),denied:(message,status)=>actions.push({denied:status,message})};
+  const actions=[],props={actorKey:actor.key,central:actor.central,canMove,enabled,team:[],refreshToken:null,openChat:(id,status)=>actions.push({open:id,status}),changed:()=>actions.push({changed:true}),denied:(message,status)=>actions.push({denied:status,message})};
   const p=probe("app/dashboard/crm/commercial-board.tsx",{0:board,...seeds},props,respond|| (request=>{
     const url=new URL(request.url,"https://qa.invalid"),stage=url.searchParams.get("stage"),page=Number(url.searchParams.get("page")||1);
     const result=boardFixture(actor,{page});if(stage)result.columns=result.columns.filter(column=>column.stage===stage);return result;

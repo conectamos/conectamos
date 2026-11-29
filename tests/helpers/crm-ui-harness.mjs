@@ -59,7 +59,7 @@ export function renderWorkspace(name) {
     chat.messages.push({...chat.messages[1],id:"99999999-9999-4999-8999-999999999999",author:"Asesora de documentos · prueba",text:"",attachment:{id:"99999999-9999-4999-8999-999999999999",kind:"document",mimeType:"application/pdf",fileName:"documento-prueba.pdf",url:`/api/crm/${id}/messages/99999999-9999-4999-8999-999999999999/media`}});
     chat.messages.push({...chat.messages[1],id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",author:actors.advisor.name,text:"Otro mensaje de la misma persona."});
   }
-  const fixtureStates = {0:data,1:hasDetail?chat:null,2:hasDetail?id:null,4:actor.central?"all":"mine",8:name.endsWith("-team")?"team":"inbox",9:name==="advisor-contact",10:false,11:false,19:"connected",21:now};
+  const fixtureStates = {0:data,1:hasDetail?chat:null,2:hasDetail?id:null,4:actor.central?"all":"mine",8:name.endsWith("-team")?"team":["advisor-retired","admin-retired-chat"].includes(name)?"closed":"inbox",9:name==="advisor-contact",10:false,11:false,19:"connected",21:now};
   if (name.endsWith("-board")) { fixtureStates[8]="board";fixtureStates[22]=boardFixture(actor); }
   if (name==="advisor-retired-board") { data.team=[];fixtureStates[22]=boardFixture(actor);fixtureStates[22].columns[0].conversations[0].status="closed"; }
   if (name === "admin-remove-team") fixtureStates[23] = team[0];
@@ -101,14 +101,16 @@ function visit(node, predicate) {
 const text = node => Array.isArray(node) ? node.map(text).join("") : node && typeof node === "object" ? text(node.props?.children) : typeof node === "string" ? node : "";
 function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = []) {
   const states = new Map(Object.entries(seeds).map(([key,value])=>[Number(key),value])), refs = [...refSeeds];
-  let stateIndex = 0, refIndex = 0;
-  const hooks = { ...React, useState(initial) { const index=stateIndex++; if(!states.has(index)) states.set(index,typeof initial==="function"?initial():initial); return [states.get(index),next=>states.set(index,typeof next==="function"?next(states.get(index)):next)]; }, useRef(initial) { const index=refIndex++; return refs[index] ||= {current:initial}; }, useEffect(){},useCallback:callback=>callback };
+  const effects=[],callbacks=[];
+  let stateIndex = 0, refIndex = 0, effectIndex=0, callbackIndex=0;
+  const sameDeps=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((value,index)=>Object.is(value,b[index]));
+  const hooks = { ...React, useState(initial) { const index=stateIndex++; if(!states.has(index)) states.set(index,typeof initial==="function"?initial():initial); return [states.get(index),next=>states.set(index,typeof next==="function"?next(states.get(index)):next)]; }, useRef(initial) { const index=refIndex++; return refs[index] ||= {current:initial}; }, useEffect(callback,deps){effects[effectIndex++]={callback,deps};},useCallback(callback,deps){const index=callbackIndex++,previous=callbacks[index];if(previous&&sameDeps(previous.deps,deps))return previous.callback;callbacks[index]={callback,deps};return callback;} };
   const imports={...modules(),react:hooks,"@/lib/crm-types":constantModule};
   imports["./crm-ui"]=compile(`${uiRoot}crm-ui.tsx`,imports);
   for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags"]) imports[`./${name}`]={__esModule:true,default:()=>null};
   const Component=compile(path,imports,globals).default;
-  const tree=()=>{stateIndex=0;refIndex=0;return Component(props);};
-  return {states,refs,tree,nodes:predicate=>visit(tree(),predicate),html:()=>renderToStaticMarkup(tree()),updateProps(next){Object.assign(props,next);return tree();},async flush(){for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));},
+  const tree=()=>{stateIndex=0;refIndex=0;effectIndex=0;callbackIndex=0;return Component(props);};
+  return {states,refs,effects,tree,nodes:predicate=>visit(tree(),predicate),html:()=>renderToStaticMarkup(tree()),updateProps(next){Object.assign(props,next);return tree();},async flush(){for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));},
     async click(label){const node=visit(tree(),node=>typeof node.props?.onClick==="function"&&text(node.props.children)===label)[0];if(!node||node.props.disabled)throw new Error(`Unavailable button: ${label}`);node.props.onClick();await this.flush();},
   };
 }
@@ -134,5 +136,24 @@ export function workspaceRenameProbe({role="advisor",manage=true,respond=()=>({o
   }},[{current:id}]);
   return {...p,calls,otherId,mutate(input){const panel=p.nodes(node=>typeof node.props?.mutate==="function")[0];return panel.props.mutate(input);},setServerConversation(patch){chat={...chat,conversation:{...chat.conversation,...patch}};},setConversation(patch){chat={...chat,conversation:{...chat.conversation,...patch}};p.states.set(1,chat);p.tree();},
     openOther(){const button=p.nodes(node=>node.type==="button"&&node.props["aria-pressed"]===false&&text(node.props.children).includes(other.name))[0];button.props.onClick();chat={...chat,conversation:other};p.states.set(1,chat);p.tree();},
+  };
+}
+export function workspaceSectionProbe({role="advisor",view="inbox",status=view==="closed"?"closed":"open",retired=false,seeds={},respond=(_request,body)=>body}={}) {
+  const actor=actors[role],calls=[],otherId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",draft={text:"Borrador de otro cliente",locked:false};
+  let serverStatus=status;
+  const serverDetail=()=>({...detail(actor.central),conversation:{...conversation,status:serverStatus},permissions:{manage:!retired,assign:actor.central,canSend:!retired&&serverStatus!=="closed",canDelete:actor.central}});
+  const serverInbox=section=>{const data=inbox(actor);if(retired)data.team=[];data.conversations=(section==="closed")===(serverStatus==="closed")?[serverDetail().conversation]:[];data.total=data.conversations.length;return data;};
+  const p=hookProbe(`${uiRoot}workspace.tsx`,{actor},{0:serverInbox(view==="closed"?"closed":"active"),1:serverDetail(),2:id,8:view,10:false,11:false,16:{[otherId]:draft},...seeds},{fetch:async(url,init={})=>{
+    const request={url,...init,method:init.method||"GET"};calls.push(request);
+    const parsed=new URL(url,"https://qa.invalid"),base=request.method==="PATCH"?{ok:true}:parsed.pathname==="/api/crm"?serverInbox(parsed.searchParams.get("section")):serverDetail();
+    const body=await respond(request,base);return body instanceof Response?body:Response.json(body);
+  },sessionStorage:{getItem:()=>null} },[{current:id}]);
+  const executed=new Map(),cleanups=new Map();
+  async function readEffect(index,delay){p.tree();const effect=p.effects[index],previous=executed.get(index);if(previous&&previous.length===effect.deps.length&&previous.every((value,i)=>Object.is(value,effect.deps[i])))return false;cleanups.get(index)?.();executed.set(index,effect.deps);cleanups.set(index,effect.callback());await new Promise(resolve=>setTimeout(resolve,delay));await p.flush();return true;}
+  return {...p,calls,otherId,setStatus(next){serverStatus=next;},runList:()=>readEffect(1,265),runDetail:()=>readEffect(2,5),dispose(){for(const cleanup of cleanups.values())cleanup?.();},
+    mutate(input){return p.nodes(node=>typeof node.props?.mutate==="function")[0].props.mutate(input);},
+    openBoardCard(status){p.nodes(node=>typeof node.props?.openChat==="function")[0].props.openChat(id,status);p.tree();},
+    openTeamInbox(profileId){p.nodes(node=>typeof node.props?.openInbox==="function")[0].props.openInbox(profileId);p.tree();},
+    selectCurrent(){const button=p.nodes(node=>node.type==="button"&&typeof node.props?.["aria-pressed"]==="boolean"&&text(node.props.children).includes(conversation.name))[0];button.props.onClick();p.tree();},
   };
 }

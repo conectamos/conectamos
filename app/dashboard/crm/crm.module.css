@@ -6,7 +6,7 @@
 .brand { display:flex; align-items:center; gap:10px; flex-shrink:0; text-decoration:none; color:white; }
 .brand img { border-radius:50%; }
 .brand strong { font-size:17px; letter-spacing:.04em; }
-.topbar nav { display:flex; align-items:center; gap:8px; }
+.topbar nav { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; }
 .topbar nav a,.topbar nav button { display:flex; align-items:center; justify-content:center; gap:8px; min-height:44px; padding:8px 14px; border:0; border-radius:10px; color:#cbd5e1; background:transparent; font-weight:700; cursor:pointer; }
 .topbar nav button[aria-pressed=true] { color:white; background:#e30613; }
 .topbar nav a:hover,.topbar nav button:hover { color:white; background:#ffffff1a; }

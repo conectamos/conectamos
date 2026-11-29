@@ -32,7 +32,7 @@ export type CrmAdvisor = {
 export type CrmAdvisorCandidate = { profileId: number; name: string; sedeIds: number[] };
 export type CrmTagOption = { id: number; name: string };
 export type CrmFilters = { search: string; filter: "all" | "mine" | "pending" | "open" | "closed" | "unassigned" | "unanswered" | "attended";
-  page: number; assigneeProfileId?: number; stage?: CrmStage; tag?: string };
+  page: number; assigneeProfileId?: number; stage?: CrmStage; tag?: string; section?: "active" | "closed" };
 export type CrmInbox = { schemaReady: boolean; conversations: CrmConversation[]; total: number; page: number; pageSize: number;
   metrics: { pending: number; open: number; closed: number; mine: number; unassigned: number; unanswered: number; attended: number; sales: number; conversion: number };
   team: CrmAdvisor[]; advisorCandidates: CrmAdvisorCandidate[]; tagOptions: CrmTagOption[]; tagOptionsError: string | null; quickReplies: CrmQuickReply[]; actor: CrmPublicActor };

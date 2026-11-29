@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderWorkspace, renderSalesRole, stages, actors, ROOT, clientNameProbe, workspaceRenameProbe, financialTagsProbe, financialOptions } from "./helpers/crm-ui-harness.mjs";
+import { renderWorkspace, renderSalesRole, stages, actors, ROOT, clientNameProbe, workspaceRenameProbe, financialTagsProbe, financialOptions, workspaceSectionProbe } from "./helpers/crm-ui-harness.mjs";
 import { teamPanelProbe, workspaceAvailabilityProbe } from "./helpers/crm-composer-harness.mjs";
 
 test("asesor sólo recibe navegación CRM en el perfil VENDEDOR",()=>{
@@ -256,4 +256,38 @@ test("etiquetas conserva selección mientras guarda o falla y confirma persisten
   assert.deepEqual(workspace.states.get(1).conversation.tags,patch.tags);
   const bodies=workspace.calls.filter(call=>call.method==="PATCH").map(call=>JSON.parse(call.body));assert.deepEqual(bodies[0],bodies[1]);assert.equal(bodies[0].version,4);
   assert.ok(workspace.calls.some(call=>call.method==="GET"&&call.url.startsWith("/api/crm?")));assert.ok(workspace.calls.some(call=>call.method==="GET"&&call.url===`/api/crm/${workspace.states.get(1).conversation.id}`));
+});
+
+test("Cerrados consulta su sección y vuelve a cargar Bandeja desde Tablero o Equipo, sin mezclar filas ni perder metadata y borradores",async()=>{
+  const p=workspaceSectionProbe({role:"admin",seeds:{3:"prueba",4:"open",5:"en_estudio_credito",6:"2",7:3}});
+  try{
+    assert.match(p.html(),/>Cerrados<\/button>/);await p.runList();const team=p.states.get(0).team;
+    await p.click("Cerrados");assert.equal(p.states.get(8),"closed");assert.equal(p.states.get(7),1);assert.equal(p.states.get(2),null);
+    assert.deepEqual(p.states.get(0).conversations,[]);assert.equal(p.states.get(0).schemaReady,true);assert.equal(p.states.get(0).team,team);assert.match(p.html(),/Cargando conversaciones/);
+    await p.runList();const query=new URL(p.calls.at(-1).url,"https://qa.invalid").searchParams;
+    assert.equal(query.get("section"),"closed");assert.equal(query.get("page"),"1");assert.equal(query.get("search"),"prueba");assert.equal(query.get("stage"),"en_estudio_credito");assert.equal(query.get("assigneeProfileId"),"2");assert.equal(query.get("filter"),"all");
+    await p.click("Tablero");await p.runList();await p.click("Bandeja");assert.equal(await p.runList(),true);assert.equal(p.states.get(0).conversations[0].status,"open");
+    await p.click("Equipo");await p.runList();p.openTeamInbox(2);assert.equal(await p.runList(),true);assert.equal(p.states.get(8),"inbox");assert.equal(p.states.get(6),"2");assert.equal(new URL(p.calls.at(-1).url,"https://qa.invalid").searchParams.get("section"),"active");
+    assert.equal(p.states.get(16)[p.otherId].text,"Borrador de otro cliente");
+  }finally{p.dispose();}
+});
+test("cerrar o reabrir confirmado limpia la selección del apartado y una tarjeta cerrada abre Cerrados con el historial permitido",async()=>{
+  for(const [view,next] of [["inbox","closed"],["closed","open"]]){
+    let p;p=workspaceSectionProbe({view,respond:(request,base)=>{if(request.method==="PATCH")p.setStatus(JSON.parse(request.body).status);return base;}});
+    try{assert.equal(await p.mutate({action:"status",status:next}),true);await p.flush();assert.equal(p.states.get(8),view);assert.equal(p.states.get(2),null);assert.equal(p.states.get(1),null);assert.equal(p.states.get(0).total,0);assert.equal(p.states.get(16)[p.otherId].text,"Borrador de otro cliente");}finally{p.dispose();}
+  }
+  const p=workspaceSectionProbe({view:"board",status:"closed",retired:true});
+  try{p.openBoardCard("closed");assert.equal(p.states.get(8),"closed");await p.runList();await p.runDetail();assert.equal(p.states.get(1).conversation.status,"closed");assert.equal(p.states.get(1).permissions.manage,false);assert.equal(p.states.get(16)[p.otherId].text,"Borrador de otro cliente");}finally{p.dispose();}
+});
+test("lecturas tardías de lista o detalle no reintroducen un chat que cerró ni reemplazan otra sección",async()=>{
+  let resolveList,firstList=true;const p=workspaceSectionProbe({respond:(request,base)=>{if(request.url.startsWith("/api/crm?")&&firstList){firstList=false;return new Promise(resolve=>{resolveList=()=>resolve(base);});}return base;}});
+  try{
+    await p.runList();p.setStatus("closed");await p.runDetail();await p.flush();assert.equal(p.states.get(2),null);assert.equal(p.states.get(0).total,0);
+    resolveList();await p.flush();assert.deepEqual(p.states.get(0).conversations,[]);assert.equal(p.states.get(0).total,0);
+  }finally{p.dispose();}
+  let resolveDetail,firstDetail=true;const q=workspaceSectionProbe({respond:(request,base)=>{if(!request.url.includes("?")&&firstDetail){firstDetail=false;return new Promise(resolve=>{resolveDetail=()=>resolve(base);});}return base;}});
+  try{
+    await q.runDetail();await q.click("Cerrados");await q.runDetail();q.setStatus("closed");await q.runList();q.selectCurrent();await q.runDetail();assert.equal(q.states.get(1).conversation.status,"closed");
+    resolveDetail();await q.flush();assert.equal(q.states.get(8),"closed");assert.equal(q.states.get(1).conversation.status,"closed");assert.equal(q.states.get(16)[q.otherId].text,"Borrador de otro cliente");
+  }finally{q.dispose();}
 });

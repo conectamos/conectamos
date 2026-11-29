@@ -275,7 +275,9 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
     authorize:(actor:CrmActor)=>transact(async tx=>{await currentActor(tx,actor,now());}),
     async inbox(actor:CrmActor,filters:CrmFilters):Promise<CrmInbox> {return userTransaction(actor,async (tx,role)=>{
       const access=scoped(actor),page=Math.max(1,Math.min(100000,Number(filters.page)||1));
-      const {where,values}=conversationConditions(actor,filters),[count]=await tx.$queryRawUnsafe<{total:number}[]>(`SELECT count(*)::integer AS total FROM "CrmConversation" c WHERE ${where}`,...values);
+      if(filters.section!==undefined&&filters.section!=='active'&&filters.section!=='closed')throw new CrmError("Sección de conversaciones inválida.");
+      const {where:baseWhere,values}=conversationConditions(actor,filters);
+      const where=baseWhere+(filters.section==='active'?` AND c.status<>'closed'`:filters.section==='closed'?` AND c.status='closed'`:''),[count]=await tx.$queryRawUnsafe<{total:number}[]>(`SELECT count(*)::integer AS total FROM "CrmConversation" c WHERE ${where}`,...values);
       const rows=await tx.$queryRawUnsafe<ConversationRow[]>(`SELECT c.*,${previewSql} AS preview FROM "CrmConversation" c WHERE ${where} ORDER BY c."lastContactAt" DESC NULLS LAST,c.id LIMIT 40 OFFSET $${values.length+1} FOR SHARE OF c`,...values,(page-1)*40);
       const [metrics]=await tx.$queryRawUnsafe<CrmInbox['metrics'][]>(`SELECT count(*) FILTER(WHERE c.status='pending')::integer AS pending,count(*) FILTER(WHERE c.status='open')::integer AS open,count(*) FILTER(WHERE c.status='closed')::integer AS closed,
         count(*) FILTER(WHERE c."assigneeProfileId"=$2::integer)::integer AS mine,count(*) FILTER(WHERE c."assigneeProfileId" IS NULL)::integer AS unassigned,count(*) FILTER(WHERE c."waitingSince" IS NOT NULL)::integer AS unanswered,

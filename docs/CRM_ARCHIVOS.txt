@@ -69,6 +69,7 @@ tests/crm-assignment-policy.test.mjs
 tests/crm-audio.test.mjs
 tests/crm-board.test.mjs
 tests/crm-board-ui.test.mjs
+tests/crm-closed-section.test.mjs
 tests/crm-composer-recovery-ui.test.mjs
 tests/crm-core.test.mjs
 tests/crm-deletion.test.mjs

@@ -44,6 +44,10 @@ El autor del mensaje es el usuario autenticado que lo envió, conservado en el h
 
 Las plantillas sólo se habilitan si contienen una variable aprobada inequívoca en una línea `Asesor: {{n}}` o `Asesora: {{n}}`. El catálogo muestra ese valor de sólo lectura, la vista previa conserva las demás variables y el servidor vuelve a completar la firma con la identidad autenticada al enviar. No se modifica el texto fijo aprobado por Meta para añadir una firma arbitraria.
 
+## Bandeja y Cerrados
+
+**Bandeja** reúne los chats pendientes y en atención. **Cerrados** permite buscar y consultar el historial de los chats cerrados dentro del alcance de cada usuario. Cerrar o reabrir un chat cambia de apartado la conversación existente. Los filtros y la paginación se aplican dentro del apartado elegido. El tablero comercial conserva su vista por etapas. El cambio reutiliza el estado de conversación existente y no requiere migración.
+
 ## Etiquetas desde el catálogo de financieras
 
 La ficha del cliente ofrece un selector **Financiera** y el botón **Añadir etiqueta**. Las opciones proceden de las filas `FINANCIERA` del catálogo vigente `CatalogoPersonalVenta`, el mismo que utiliza ventas. Sólo se exponen identificador y nombre, sin personas de otros grupos ni porcentajes de intermediación. El catálogo es global y no tiene campos de activación o sede: la disponibilidad corresponde a las filas existentes.

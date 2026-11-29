@@ -76,13 +76,14 @@ function positiveId(value: unknown): number {
   if (!Number.isSafeInteger(value) || Number(value) < 1) throw new CrmError("Perfil inválido."); return Number(value);
 }
 export function parseCrmFilters(params: URLSearchParams): CrmFilters {
-  const keys = ["search","filter","page","assigneeProfileId","stage","tag"];
+  const keys = ["search","filter","page","assigneeProfileId","stage","tag","section"];
   for (const key of params.keys()) if (!keys.includes(key) || params.getAll(key).length > 1) throw new CrmError("Filtro inválido.");
-  const filter = params.get("filter") || "all", page = Number(params.get("page") || 1), stage = params.get("stage"), profile = params.get("assigneeProfileId");
+  const filter = params.get("filter") || "all", page = Number(params.get("page") || 1), stage = params.get("stage"), profile = params.get("assigneeProfileId"), section = params.get("section");
   if (!["all","mine","pending","open","closed","unassigned","unanswered","attended"].includes(filter) || !Number.isSafeInteger(page) || page < 1 || page > 100000 || stage && !Object.hasOwn(CRM_STAGES,stage)) throw new CrmError("Filtro inválido.");
+  if (section !== null && section !== "active" && section !== "closed") throw new CrmError("Sección de conversaciones inválida.");
   return { search: crmText(params.get("search"),120,true), filter: filter as CrmFilters["filter"], page,
     ...(profile ? { assigneeProfileId: positiveId(Number(profile)) } : {}), ...(stage ? { stage: stage as CrmFilters["stage"] } : {}),
-    ...(params.get("tag") ? { tag: crmTag(params.get("tag")) } : {}) };
+    ...(params.get("tag") ? { tag: crmTag(params.get("tag")) } : {}), ...(section ? { section } : {}) };
 }
 export function parseCrmMutation(input: unknown): CrmMutation {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new CrmError("Solicitud inválida.");
