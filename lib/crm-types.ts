@@ -8,7 +8,7 @@ export type CrmStatus = "pending" | "open" | "closed";
 export type CrmActor = { userId: number; profileId: number | null; key: string; name: string; central: boolean; sedeId: number; sessionKey: string };
 export type CrmPublicActor = Omit<CrmActor, "sessionKey">;
 export type CrmConversation = {
-  id: string; contactId: string; phone: string | null; name: string; status: CrmStatus; stage: CrmStage;
+  id: string; contactId: string; phone: string | null; name: string; customName: string | null; status: CrmStatus; stage: CrmStage;
   channel: "whatsapp"; assigneeProfileId: number | null; assigneeName: string | null; sedeId: number | null;
   version: number; lastInboundAt: string | null; waitingSince: string | null; lastContactAt: string | null;
   createdAt: string; updatedAt: string; preview: string | null; tags: string[];
@@ -41,9 +41,9 @@ export type CrmDetail = { conversation: CrmConversation; messages: CrmMessage[];
   permissions: { manage: boolean; assign: boolean; canSend: boolean; canDelete: boolean }; messaging: { canReply: boolean; windowExpiresAt: string | null; reason: string | null };
   historyTruncated: boolean; notesTruncated: boolean; tasksTruncated: boolean };
 export type CrmDeleteInput = { version: number; requestId: string; confirmation: 'ELIMINAR' };
-export type CrmMutation = { action: "assign" | "status" | "stage" | "note" | "tags" | "task" | "complete_task";
+export type CrmMutation = { action: "assign" | "status" | "stage" | "rename" | "note" | "tags" | "task" | "complete_task";
   version: number; requestId: string; profileId?: number | null; status?: CrmStatus; stage?: CrmStage;
-  text?: string; tags?: string[]; dueAt?: string | null; taskId?: string };
+  text?: string; name?: string | null; tags?: string[]; dueAt?: string | null; taskId?: string };
 export type CrmReplyAttachment = { kind: CrmMediaKind; mimeType: string; fileName: string | null; bytes: Uint8Array; sha256: string; size: number;
   /** Server-only durable dependency for media types without a caption. Never accept from HTTP. */
   signatureRequestId?: string };

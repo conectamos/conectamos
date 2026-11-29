@@ -37,3 +37,12 @@ test('strict filters and versioned mutations reject unknown fields and invalid c
   for(const dueAt of ['2026-11-29','2026-11-29T15:00:00','2026-02-30T15:00:00Z'])assert.throws(()=>core.parseCrmMutation({action:'task',version:1,requestId:randomUUID(),text:'Llamar',dueAt}));
   assert.equal(core.parseCrmMutation({action:'task',version:1,requestId:randomUUID(),text:'Llamar',dueAt:'2026-11-29T10:00:00-05:00'}).dueAt,'2026-11-29T15:00:00.000Z');
 });
+
+test('customer rename normalizes visible names, supports reset and rejects empty or oversized input',()=>{
+  const rename=name=>core.parseCrmMutation({action:'rename',name,version:1,requestId:randomUUID()});
+  assert.equal(rename('  Jose\u0301\n\t de\u00a0la  Cruz\u0000 ').name,'José de la Cruz');
+  assert.equal(rename('Cliente <em>especial</em> 👩‍💼').name,'Cliente <em>especial</em> 👩‍💼');
+  assert.equal(rename('X'.repeat(160)).name.length,160);assert.equal(rename(null).name,null);
+  for(const name of [undefined,1,{},'',' \n\t ','\u0000\u0007','\u200b','X'.repeat(161)])assert.throws(()=>rename(name),{status:400});
+  assert.throws(()=>core.parseCrmMutation({action:'rename',name:'Cliente',customName:'Otro',version:1,requestId:randomUUID()}),{status:400});
+});

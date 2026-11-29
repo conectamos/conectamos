@@ -1,6 +1,6 @@
 # CRM de CONECTAMOS
 
-28 de noviembre de 2026. El CRM y WhatsApp propio están operativos en producción. La actualización actual está publicada en [`4883bbbfe0f1288c6a877576e4b0945035930d14`](https://github.com/conectamos/conectamos/commit/4883bbbfe0f1288c6a877576e4b0945035930d14), con 31 archivos modificados o añadidos, y desplegada SUCCESS en `7a82ec4b-56ac-4938-b5ce-0f2e8204cfb0`. Incluye gestión de Equipo por administrador/auditor, Tablero comercial, eliminación del contenido activo con confirmación y retirada del aviso de canal sano. El predeploy aplicó la migración y verificó trece tablas y tres triggers.
+28 de noviembre de 2026. El CRM y WhatsApp propio están operativos en producción. Esta ampliación añade arrastre entre columnas y nombres personalizados para clientes, descritos más abajo. La base de gestión de Equipo, Tablero, borrado confirmado y retirada del aviso técnico se publicó en [`4883bbbfe0f1288c6a877576e4b0945035930d14`](https://github.com/conectamos/conectamos/commit/4883bbbfe0f1288c6a877576e4b0945035930d14), con 31 archivos modificados o añadidos, y terminó en SUCCESS en `7a82ec4b-56ac-4938-b5ce-0f2e8204cfb0`. Su predeploy verificó trece tablas y tres triggers; el renombrado amplía ese esquema con `customName`, sin nuevas tablas.
 
 La versión anterior de asignación manual y equipo seleccionado se publicó en `1175b0e4eb9faab2b9267e1d342b5eb477497f5c` (22 archivos), deployment `58b5a9af-9136-4b32-bc3c-c412af70d811` SUCCESS. Los informes posteriores `c53c6bf4a244a720d7b74d8170a942bde1be7413` tuvieron deployment `3196bcc7-4b7c-4dc5-b5a2-3f4c82bbd126` SUCCESS, sin cambios de código. Esa versión no necesitó DDL adicional; la actual sí añadió el soporte de borrado.
 
@@ -43,6 +43,18 @@ Los resultados por asesor utilizan una ventana de 30 días y son **informativos*
 El autor del mensaje es el usuario autenticado que lo envió, conservado en el historial; no se sustituye por el asesor al que se reasigne después la conversación. Si un mensaje histórico carece de autor, la interfaz indica “Autor no disponible”. El texto y las captions compatibles incluyen el nombre normalizado por el servidor. Audio y sticker utilizan dos mensajes: primero la identificación y después el archivo, que espera la aceptación de esa identificación. Un intento incierto conserva el borrador bloqueado; GET sólo consulta y “Continuar envío” utiliza el mismo intento y los bytes persistidos mediante POST explícito, sin volver a cargar el archivo. La cancelación depende de las capacidades comprobadas por el servidor.
 
 Las plantillas sólo se habilitan si contienen una variable aprobada inequívoca en una línea `Asesor: {{n}}` o `Asesora: {{n}}`. El catálogo muestra ese valor de sólo lectura, la vista previa conserva las demás variables y el servidor vuelve a completar la firma con la identidad autenticada al enviar. No se modifica el texto fijo aprobado por Meta para añadir una firma arbitraria.
+
+## Arrastre y nombre de clientes
+
+En computador, cada tarjeta autorizada tiene un control **Arrastrar**. Soltarla sobre otra columna guarda automáticamente la etapa comercial mediante el mismo PATCH versionado del selector **Mover a etapa**, que se conserva para teclado y pantallas táctiles. El destino se resalta durante el gesto. Los conteos y la tarjeta se actualizan con la respuesta real del servidor; un conflicto obliga a revisar el estado vigente y un intento sin confirmación conserva su identificador para reintentar.
+
+El nombre del cliente puede editarlo un asesor sobre sus chats asignados o un administrador/auditor sobre su cobertura. El nombre elegido se guarda como `CrmConversation.customName`, separado del nombre recibido de WhatsApp, y no se sobrescribe al recibir nuevos mensajes. La opción **Usar nombre de WhatsApp** elimina ese nombre personalizado. El teléfono, la identidad del contacto y los autores históricos se conservan. La búsqueda admite el nombre personalizado, el nombre de WhatsApp y el teléfono.
+
+Esta ampliación requiere añadir la columna nullable `CrmConversation.customName` con `db:apply-crm`; conserva las trece tablas y sus triggers. El borrado definitivo elimina también el nombre personalizado. La auditoría registra la operación sin almacenar el nombre del cliente.
+
+**Sin responder** indica que existe un mensaje entrante posterior a la última respuesta sustantiva confirmada. Un mensaje nuevo, incluso una confirmación breve del cliente, vuelve a activar la marca. El estado En atención y la etapa comercial son controles separados.
+
+El número conservado en WhatsApp Business puede participar en grupos desde el celular. En esta modalidad de coexistencia, Meta no sincroniza los grupos con Cloud API: el CRM no ofrece recepción ni envío a esos grupos con firma del asesor. Véase la [comparación oficial de funciones de Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users#feature-comparison).
 
 ## Tablero y eliminación definitiva
 
@@ -138,11 +150,13 @@ Contratos: [colección oficial WhatsApp de Meta](https://www.postman.com/meta/wh
 | Pruebas/QA | `tests/crm-*.test.mjs`, `crm-test-helpers.mjs`, `tests/helpers/crm-ui-harness.mjs`, `crm-composer-harness.mjs`, `scripts/render-crm-ui-qa.mjs`; regresiones de sesión, bodega y navegación |
 | Operación | `package.json`, `package-lock.json`, `DEPLOYMENT-RAILWAY.md`, este informe y revisión técnica |
 
-Inventario completo: [CRM_ARCHIVOS.txt](CRM_ARCHIVOS.txt), con 92 archivos del CRM. La actualización funcional `4883bbbfe0f1288c6a877576e4b0945035930d14` modifica o añade 31 de ellos; su lista exacta está en [CRM_DESPLIEGUE_PRODUCCION.md](CRM_DESPLIEGUE_PRODUCCION.md). No se confunde el inventario acumulado con el tamaño de ese commit. También se adaptó `tests/proveedores-recibo-build.cjs` para verificar el generador PDF compilado con Turbopack y Webpack conservando sus comprobaciones. El harness de ventas se ajustó al import de permisos introducido previamente por CIERRE; no se modificaron su página ni sus reglas financieras.
+Inventario completo: [CRM_ARCHIVOS.txt](CRM_ARCHIVOS.txt), con 94 archivos del CRM. La actualización funcional `4883bbbfe0f1288c6a877576e4b0945035930d14` modifica o añade 31 de ellos; su lista exacta está en [CRM_DESPLIEGUE_PRODUCCION.md](CRM_DESPLIEGUE_PRODUCCION.md). No se confunde el inventario acumulado con el tamaño de ese commit. También se adaptó `tests/proveedores-recibo-build.cjs` para verificar el generador PDF compilado con Turbopack y Webpack conservando sus comprobaciones. El harness de ventas se ajustó al import de permisos introducido previamente por CIERRE; no se modificaron su página ni sus reglas financieras.
 
 La modificación previa en `tests/payjoy-dapta-ui.test.mjs` y los archivos preexistentes sin seguimiento no pertenecen a este trabajo.
 
 ## Validación automatizada y de producción
+
+Para la ampliación de arrastre y nombres se aprobó la ejecución completa de `npm run test:crm`: **205/205**, sin fallos ni omisiones. Incluye las 19 pruebas de tablero/arrastre, 27 de interfaz y ocho SQL de renombrado, que se solapan con ese total. ESLint de los archivos de código modificados terminó sin errores ni advertencias. Prisma se validó y se regeneró usando una URL local de validación, sin conexión a una base real. El build final Webpack completó compilación en 63 segundos, TypeScript en 93 segundos, 155/155 páginas y trazas; la prueba del PDF compilado produjo 271607 bytes, dos lecturas de fuentes, cero AFM y ningún acceso a base de datos. Las pruebas SQL comprobaron aplicación repetida de la migración y rechazo del esquema si falta `customName`.
 
 La actualización actual aprobó suite global, regresión seleccionada, TypeScript, ESLint, builds local/Linux y PDF compilado; está desplegada con la migración verificada y QA real del tablero de asesor. Los contadores se solapan y no deben sumarse como pruebas únicas. Estas comprobaciones no acreditan adjuntos, plantillas, movimientos de etapa, gestión global de integrantes o borrados reales en producción.
 

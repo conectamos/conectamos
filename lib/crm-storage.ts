@@ -40,7 +40,7 @@ function conversationConditions(actor:CrmActor,filters:CrmFilters,includeStage=t
   if(!actor.central&&filters.assigneeProfileId!==undefined&&filters.assigneeProfileId!==actor.profileId)throw new CrmError("Solo puedes consultar tu bandeja.",403,"FORBIDDEN");
   const access=scoped(actor),conditions=[access.sql],values:unknown[]=[...access.values];
   const add=(sql:string,value:unknown)=>{values.push(value);conditions.push(sql.replaceAll('?',`$${values.length}`));};
-  if(filters.search)add(`(c.name ILIKE ? ESCAPE '\\' OR c.phone ILIKE ? ESCAPE '\\')`,`%${crmText(filters.search,120).replace(/[\\%_]/g,'\\$&')}%`);
+  if(filters.search)add(`(COALESCE(c."customName",c.name) ILIKE ? ESCAPE '\\' OR c.name ILIKE ? ESCAPE '\\' OR c.phone ILIKE ? ESCAPE '\\')`,`%${crmText(filters.search,120).replace(/[\\%_]/g,'\\$&')}%`);
   if(['pending','open','closed'].includes(filters.filter))add(`c.status=?`,filters.filter);
   if(filters.filter==='mine')add(`c."assigneeProfileId"=?::integer`,actor.profileId);
   if(filters.filter==='unassigned')conditions.push(`c."assigneeProfileId" IS NULL`);
@@ -52,7 +52,7 @@ function conversationConditions(actor:CrmActor,filters:CrmFilters,includeStage=t
   return {where:conditions.join(' AND '),values};
 }
 function serializeConversation(row:ConversationRow):CrmConversation {
-  return {id:row.id,contactId:row.contactId,phone:row.phone,name:row.name,status:row.status,stage:row.stage,channel:"whatsapp",
+  return {id:row.id,contactId:row.contactId,phone:row.phone,name:row.customName??row.name,customName:row.customName,status:row.status,stage:row.stage,channel:"whatsapp",
     assigneeProfileId:row.assigneeProfileId,assigneeName:row.assigneeName,sedeId:row.sedeId,version:row.version,tags:row.tags,
     createdAt:iso(row.createdAt),updatedAt:iso(row.updatedAt),lastInboundAt:row.lastInboundAt?iso(row.lastInboundAt):null,
     waitingSince:row.waitingSince?iso(row.waitingSince):null,lastContactAt:row.lastContactAt?iso(row.lastContactAt):null,preview:row.preview??null};
@@ -69,7 +69,7 @@ function serializeReply(row:ReplyRow):CrmReply {
   return {...fields,attachment:attachment?{...attachment,bytes:new Uint8Array(attachmentBytes||[])}:null};
 }
 async function schemaReady(db:CrmDb):Promise<boolean> {
-  const [row]=await db.$queryRawUnsafe<{ready:boolean}[]>(`SELECT bool_and(to_regclass('public.'||quote_ident(t)) IS NOT NULL) AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='CrmConversation' AND column_name='deletedAt' AND data_type='timestamp with time zone' AND is_nullable='YES') AS ready FROM unnest(ARRAY['CrmAdvisor','CrmRoundRobin','CrmConversation','CrmDeletedEvent','CrmContactAlias','CrmMessage','CrmNote','CrmTask','CrmQuickReply','CrmAudit','CrmRequest','CrmReply','CrmResponseSample']) t`);
+  const [row]=await db.$queryRawUnsafe<{ready:boolean}[]>(`SELECT bool_and(to_regclass('public.'||quote_ident(t)) IS NOT NULL) AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='CrmConversation' AND column_name='deletedAt' AND data_type='timestamp with time zone' AND is_nullable='YES') AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='CrmConversation' AND column_name='customName' AND data_type='text' AND is_nullable='YES') AS ready FROM unnest(ARRAY['CrmAdvisor','CrmRoundRobin','CrmConversation','CrmDeletedEvent','CrmContactAlias','CrmMessage','CrmNote','CrmTask','CrmQuickReply','CrmAudit','CrmRequest','CrmReply','CrmResponseSample']) t`);
   return row?.ready===true;
 }
 async function requireSchema(db:CrmDb) {if(!await schemaReady(db))throw new CrmError("El CRM requiere aplicar su migración de base de datos.",503,"SCHEMA_REQUIRED");}
@@ -300,7 +300,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         for(const table of ['CrmResponseSample','CrmReply','CrmMessage','CrmNote','CrmTask','CrmContactAlias']){
           const rows=await tx.$queryRawUnsafe<unknown[]>(`DELETE FROM "${table}" WHERE "conversationId"=$1::uuid RETURNING 1`,conversationId);counts[table]=rows.length;
         }
-        await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "contactId"='deleted:'||id::text,phone=NULL,name='Conversación eliminada',status='closed',stage='nuevo_cliente',"assigneeProfileId"=NULL,"assigneeName"=NULL,"sedeId"=NULL,tags=ARRAY[]::text[],"lastInboundAt"=NULL,"lastContactAt"=NULL,"waitingSince"=NULL,"closedAt"=NULL,"deletedAt"=$2::timestamptz,"createdAt"=$2::timestamptz,"updatedAt"=$2::timestamptz,version=version+1 WHERE id=$1::uuid RETURNING id`,conversationId,now());
+        await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "contactId"='deleted:'||id::text,phone=NULL,name='Conversación eliminada',"customName"=NULL,status='closed',stage='nuevo_cliente',"assigneeProfileId"=NULL,"assigneeName"=NULL,"sedeId"=NULL,tags=ARRAY[]::text[],"lastInboundAt"=NULL,"lastContactAt"=NULL,"waitingSince"=NULL,"closedAt"=NULL,"deletedAt"=$2::timestamptz,"createdAt"=$2::timestamptz,"updatedAt"=$2::timestamptz,version=version+1 WHERE id=$1::uuid RETURNING id`,conversationId,now());
         await audit(tx,actor,'CONVERSATION_DELETED',conversationId,{counts,deletedEventCount:events.length},now());
         return {ok:true,deleted:true};
       });
@@ -327,12 +327,13 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
           await cancelUnsent(tx,id,now(),'ADVISOR_REMOVED');
         } else await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET status=$2,"closedAt"=CASE WHEN $2='closed' THEN $3::timestamptz ELSE NULL END WHERE id=$1::uuid RETURNING id`,id,change.status,now());}
       if(change.action==='stage')await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET stage=$2 WHERE id=$1::uuid RETURNING id`,id,change.stage);
+      if(change.action==='rename')await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "customName"=$2 WHERE id=$1::uuid RETURNING id`,id,change.name);
       if(change.action==='tags')await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET tags=$2::text[] WHERE id=$1::uuid RETURNING id`,id,change.tags);
       if(change.action==='note')await tx.$queryRawUnsafe(`INSERT INTO "CrmNote"("conversationId",text,author,"actorKey") VALUES($1::uuid,$2,$3,$4) RETURNING id`,id,change.text,actor.name,actor.key);
       if(change.action==='task')await tx.$queryRawUnsafe(`INSERT INTO "CrmTask"("conversationId",title,author,"actorKey","dueAt") VALUES($1::uuid,$2,$3,$4,$5::timestamptz) RETURNING id`,id,change.text,actor.name,actor.key,change.dueAt??null);
       if(change.action==='complete_task'){const completed=await tx.$queryRawUnsafe(`UPDATE "CrmTask" SET "completedAt"=COALESCE("completedAt",$3::timestamptz) WHERE id=$1::uuid AND "conversationId"=$2::uuid RETURNING id`,change.taskId,id,now());if(!Array.isArray(completed)||!completed.length)throw new CrmError("Tarea no encontrada.",404,"NOT_FOUND");}
       await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET version=version+1,"updatedAt"=$2::timestamptz WHERE id=$1::uuid RETURNING id`,id,now());
-      await audit(tx,actor,`CONVERSATION_${change.action.toUpperCase()}`,id,{profileId:change.profileId??null,...(change.action==='stage'?{stage:change.stage,previousStage:row.stage,changed:change.stage!==row.stage,assigneeProfileId:row.assigneeProfileId}:{})},now());return detail(tx,actor,id,now());
+      await audit(tx,actor,`CONVERSATION_${change.action.toUpperCase()}`,id,{profileId:change.profileId??null,...(change.action==='stage'?{stage:change.stage,previousStage:row.stage,changed:change.stage!==row.stage,assigneeProfileId:row.assigneeProfileId}:{}),...(change.action==='rename'?{customNameSet:change.name!==null}:{})},now());return detail(tx,actor,id,now());
     });},
     async presence(actor:CrmActor,input:{available:boolean}) {if(typeof input.available!=="boolean")throw new CrmError("Disponibilidad inválida.");return userTransaction(actor,async tx=>{
       if(actor.central||!actor.profileId)throw new CrmError("La disponibilidad corresponde a los asesores.",403,"FORBIDDEN");

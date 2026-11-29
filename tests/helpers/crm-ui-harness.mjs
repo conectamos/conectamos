@@ -10,14 +10,14 @@ const { renderToStaticMarkup } = require("react-dom/server");
 export const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const uiRoot = "app/dashboard/crm/";
 function cssPrefix(name) { return name.split(/[\\/]/).at(-1).replace(".module.css", "").replace(/[^a-z0-9_]/gi,"_"); }
-function compile(path, imports) {
+function compile(path, imports, globals = {}) {
   const output = ts.transpileModule(readFileSync(join(ROOT, path), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
   const testModule = { exports: {} };
-  new Function("require", "module", "exports", output)(name => {
+  new Function("require", "module", "exports", ...Object.keys(globals), output)(name => {
     if (name.endsWith(".module.css")) return { __esModule:true, default:new Proxy({}, { get:(_target,key)=>`${cssPrefix(name)}_${String(key)}` }) };
     if (!(name in imports)) throw new Error(`Unexpected UI test import: ${name} in ${path}`);
     return imports[name];
-  }, testModule, testModule.exports);
+  }, testModule, testModule.exports, ...Object.values(globals));
   return testModule.exports;
 }
 const Link = { __esModule:true, default:({ children,...props }) => React.createElement("a", props, children) };
@@ -33,7 +33,7 @@ export const actors = {
   advisor:{userId:2,profileId:2,key:"profile:2",name:"Asesor · prueba aislada",central:false,sedeId:1,role:"advisor",canManageAdvisors:false,canManageQuickReplies:false},
   auditor:{userId:3,profileId:3,key:"profile:3",name:"Auditor · prueba aislada",central:true,sedeId:1,role:"auditor",canManageAdvisors:true,canManageQuickReplies:false},
 };
-const conversation = { id, contactId:"22222222-2222-4222-8222-222222222222",name:"Contacto de prueba aislada con nombre extenso",phone:"573000000000",status:"open",stage:"en_estudio_credito",channel:"whatsapp",assigneeProfileId:2,assigneeName:actors.advisor.name,sedeId:1,version:4,lastInboundAt:"2026-11-28T16:59:00Z",waitingSince:"2026-11-28T16:59:00Z",lastContactAt:"2026-11-28T16:59:00Z",createdAt:"2026-11-26T16:00:00Z",updatedAt:"2026-11-28T16:59:00Z",preview:"Mensaje de prueba para validar líneas extensas y distribución responsive.",tags:["Prueba de presentación"] };
+const conversation = { id, contactId:"22222222-2222-4222-8222-222222222222",name:"Contacto de prueba aislada con nombre extenso",customName:null,phone:"573000000000",status:"open",stage:"en_estudio_credito",channel:"whatsapp",assigneeProfileId:2,assigneeName:actors.advisor.name,sedeId:1,version:4,lastInboundAt:"2026-11-28T16:59:00Z",waitingSince:"2026-11-28T16:59:00Z",lastContactAt:"2026-11-28T16:59:00Z",createdAt:"2026-11-26T16:00:00Z",updatedAt:"2026-11-28T16:59:00Z",preview:"Mensaje de prueba para validar líneas extensas y distribución responsive.",tags:["Prueba de presentación"] };
 const team = [{ profileId:2,key:"profile:2",name:actors.advisor.name,active:true,enabled:true,available:true,online:true,sedeIds:[1],assigned:4,attended:5,sales:2,conversion:40,averageResponseSeconds:83,conversionWindowDays:30 }];
 function inbox(actor) { return {schemaReady:true,conversations:[conversation],total:1,page:1,pageSize:40,metrics:{pending:1,open:1,closed:0,mine:1,unassigned:0,unanswered:1,attended:3,sales:1,conversion:25},team,advisorCandidates:actor.canManageAdvisors?[{profileId:4,name:"Asesora por incorporar · prueba",sedeIds:[1]}]:[],quickReplies:[{id:"33333333-3333-4333-8333-333333333333",title:"Saludo de prueba",text:"Respuesta de prueba para verificar el selector.",approvedBy:"Administración de prueba",approvedAt:"2026-11-28T12:00:00Z"}],actor,integration:{configured:true,canSend:true,canAudio:false,canTemplates:true,message:"Canal configurado en el escenario de prueba aislado."}}; }
 function detail(central=false) { return {conversation,messages:[{id:"44444444-4444-4444-8444-444444444444",direction:"inbound",text:"Mensaje de prueba recibido, con suficiente contenido para revisar el ajuste del texto.",author:null,sentAt:"2026-11-28T16:58:00Z",deliveryStatus:"delivered",deliveryError:null,canReplyTo:true},{id:"55555555-5555-4555-8555-555555555555",direction:"outbound",text:"Respuesta de prueba con estado real de entrega representado por el fixture.",author:actors.advisor.name,sentAt:"2026-11-28T16:59:00Z",deliveryStatus:"delivered",deliveryError:null,canReplyTo:true}],notes:[{id:"66666666-6666-4666-8666-666666666666",text:"Nota de prueba para revisar el panel lateral.",author:actors.advisor.name,createdAt:"2026-11-28T16:50:00Z"}],tasks:[{id:"77777777-7777-4777-8777-777777777777",title:"Tarea de prueba aislada",dueAt:"2026-11-29T16:00:00Z",completedAt:null,author:actors.advisor.name}],permissions:{manage:true,assign:central,canSend:true,canDelete:central},messaging:{canReply:true,windowExpiresAt:"2026-11-29T16:59:00Z",reason:null},historyTruncated:false,notesTruncated:false,tasksTruncated:false}; }
@@ -75,6 +75,7 @@ export function renderWorkspace(name) {
   imports["./team-panel"] = compile(`${uiRoot}team-panel.tsx`,imports);
   imports["./commercial-board"] = compile(`${uiRoot}commercial-board.tsx`,imports);
   imports["./delete-conversation"] = compile(`${uiRoot}delete-conversation.tsx`,imports);
+  imports["./client-name-editor"] = compile(`${uiRoot}client-name-editor.tsx`,imports);
   imports["@/lib/crm-template-types"] = compile("lib/crm-template-types.ts",{});
   imports["./template-composer"] = compile(`${uiRoot}template-composer.tsx`,imports);
   const Component = compile(`${uiRoot}workspace.tsx`,imports).default;
@@ -88,4 +89,43 @@ export function renderSalesRole(role) {
 }
 export function qaCss() {
   return ["crm.module.css","composer-tools.module.css","image-viewer.module.css"].map(name=>readFileSync(join(ROOT,uiRoot,name),"utf8").replace(/\.([_a-zA-Z][\w-]*)/g,(_full,key)=>`.${cssPrefix(name)}_${key}`).replace(/:global\(([^)]+)\)/g,"$1")).join("\n");
+}
+
+function visit(node, predicate) {
+  if (Array.isArray(node)) return node.flatMap(item => visit(item, predicate));
+  if (!node || typeof node !== "object") return [];
+  return [...(predicate(node) ? [node] : []), ...visit(node.props?.children, predicate)];
+}
+const text = node => Array.isArray(node) ? node.map(text).join("") : node && typeof node === "object" ? text(node.props?.children) : typeof node === "string" ? node : "";
+function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = []) {
+  const states = new Map(Object.entries(seeds).map(([key,value])=>[Number(key),value])), refs = [...refSeeds];
+  let stateIndex = 0, refIndex = 0;
+  const hooks = { ...React, useState(initial) { const index=stateIndex++; if(!states.has(index)) states.set(index,typeof initial==="function"?initial():initial); return [states.get(index),next=>states.set(index,typeof next==="function"?next(states.get(index)):next)]; }, useRef(initial) { const index=refIndex++; return refs[index] ||= {current:initial}; }, useEffect(){},useCallback:callback=>callback };
+  const imports={...modules(),react:hooks,"@/lib/crm-types":constantModule};
+  imports["./crm-ui"]=compile(`${uiRoot}crm-ui.tsx`,imports);
+  for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor"]) imports[`./${name}`]={__esModule:true,default:()=>null};
+  const Component=compile(path,imports,globals).default;
+  const tree=()=>{stateIndex=0;refIndex=0;return Component(props);};
+  return {states,refs,tree,nodes:predicate=>visit(tree(),predicate),html:()=>renderToStaticMarkup(tree()),updateProps(next){Object.assign(props,next);return tree();},async flush(){for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));},
+    async click(label){const node=visit(tree(),node=>typeof node.props?.onClick==="function"&&text(node.props.children)===label)[0];if(!node||node.props.disabled)throw new Error(`Unavailable button: ${label}`);node.props.onClick();await this.flush();},
+  };
+}
+export function clientNameProbe({canManage=true,busy=false,customName=null,result=true,mutate}={}) {
+  const actions=[],props={conversation:{...conversation,...(customName!==null?{name:customName}:{}),customName},canManage,busy,mutate:async input=>{actions.push(input);return mutate?mutate(input):result;}};
+  const p=hookProbe(`${uiRoot}client-name-editor.tsx`,props);
+  return {...p,actions,async edit(value){const input=p.nodes(node=>node.type==="input"&&node.props.id==="crm-client-name")[0];if(!input||input.props.disabled)throw new Error("Name input unavailable");input.props.onChange({target:{value}});await p.flush();},async submit(){const form=p.nodes(node=>node.type==="form")[0];if(!form)throw new Error("Name editor unavailable");form.props.onSubmit({preventDefault(){}});await p.flush();}};
+}
+export function workspaceRenameProbe({role="advisor",manage=true,respond=()=>({ok:true})}={}) {
+  const actor=actors[role],calls=[],data=inbox(actor);
+  let chat={...detail(actor.central),permissions:{...detail(actor.central).permissions,manage}};
+  const otherId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",other={...conversation,id:otherId,name:"Otro cliente · prueba",version:8};
+  data.conversations=[conversation,other];
+  const p=hookProbe(`${uiRoot}workspace.tsx`,{actor},{0:data,1:chat,2:id,10:false,11:false,16:{[otherId]:{text:"Borrador del otro cliente",file:null,quote:null,requestId:null,version:null,locked:false,outcome:null,error:"",canResume:false,canCancel:false}}},{fetch:async(url,init={})=>{
+    const request={url,...init,method:init.method||"GET"};calls.push(request);
+    const response=request.method==="PATCH"?await respond(request):url.startsWith("/api/crm?")?data:url===`/api/crm/${id}`?chat:{...chat,conversation:other};
+    return response instanceof Response?response:Response.json(response);
+  }},[{current:id}]);
+  return {...p,calls,otherId,mutate(input){const panel=p.nodes(node=>typeof node.props?.mutate==="function")[0];return panel.props.mutate(input);},setServerConversation(patch){chat={...chat,conversation:{...chat.conversation,...patch}};},setConversation(patch){chat={...chat,conversation:{...chat.conversation,...patch}};p.states.set(1,chat);p.tree();},
+    openOther(){const button=p.nodes(node=>node.type==="button"&&node.props["aria-pressed"]===false&&text(node.props.children).includes(other.name))[0];button.props.onClick();chat={...chat,conversation:other};p.states.set(1,chat);p.tree();},
+  };
 }

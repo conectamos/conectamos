@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderWorkspace, renderSalesRole, stages, actors, ROOT } from "./helpers/crm-ui-harness.mjs";
+import { renderWorkspace, renderSalesRole, stages, actors, ROOT, clientNameProbe, workspaceRenameProbe } from "./helpers/crm-ui-harness.mjs";
 import { teamPanelProbe, workspaceAvailabilityProbe } from "./helpers/crm-composer-harness.mjs";
 
 test("asesor sólo recibe navegación CRM en el perfil VENDEDOR",()=>{
@@ -161,4 +161,61 @@ test("realtime revoca datos y layout ofrece navegación móvil y foco visible",(
   assert.match(source,/addEventListener\("unauthorized"/);assert.match(source,/selectedRef\.current === id/);
   assert.match(css,/@media\(max-width:650px\)/);assert.match(css,/\.hasSelection \.inbox \{ display:none/);
   assert.match(css,/:focus-visible/);assert.match(css,/prefers-reduced-motion/);
+});
+
+test("editar y restaurar nombre respeta validación, cancelación, permisos y bloqueo durante guardado",async()=>{
+  const p=clientNameProbe();
+  assert.match(p.html(),/Editar nombre/);assert.doesNotMatch(p.html(),/Usar nombre de WhatsApp/);
+  await p.click("Editar nombre");
+  assert.match(p.html(),/<label for="crm-client-name">Nombre del cliente/);
+  assert.match(p.html(),/<input[^>]*maxLength="160"[^>]*required=""/);
+  assert.match(p.html(),/no cambia el perfil de WhatsApp ni el teléfono/);
+  assert.match(p.html(),/value="Contacto de prueba aislada con nombre extenso"/);
+  for(const value of ["   ","a".repeat(161)]){await p.edit(value);await p.submit();assert.deepEqual(p.actions,[]);assert.match(p.html(),/entre 1 y 160 caracteres/);}
+  await p.edit("   Nombre elegido   ");await p.submit();
+  assert.deepEqual(p.actions,[{action:"rename",name:"Nombre elegido"}]);assert.doesNotMatch(p.html(),/<form/);
+  const reset=clientNameProbe({customName:"Nombre CRM"});
+  await reset.click("Editar nombre");await reset.edit("Edición descartada");await reset.click("Cancelar");assert.deepEqual(reset.actions,[]);
+  await reset.click("Usar nombre de WhatsApp");assert.deepEqual(reset.actions,[{action:"rename",name:null}]);
+  assert.doesNotMatch(renderWorkspace("advisor-retired"),/Editar nombre|Usar nombre de WhatsApp/);
+  const revoked=clientNameProbe();await revoked.click("Editar nombre");await revoked.edit("No autorizado");
+  const revokedSubmit=revoked.nodes(node=>node.type==="form")[0].props.onSubmit;
+  revoked.updateProps({canManage:false});revokedSubmit({preventDefault(){}});await revoked.flush();
+  assert.deepEqual(revoked.actions,[]);assert.equal(revoked.html(),"");
+  let resolve;const result=new Promise(done=>{resolve=done;});
+  const pending=clientNameProbe({customName:"Nombre CRM",mutate:()=>result});
+  await pending.click("Editar nombre");await pending.edit("Cambio pendiente");const submit=pending.nodes(node=>node.type==="form")[0].props.onSubmit;
+  submit({preventDefault(){}});submit({preventDefault(){}});await pending.flush();
+  assert.equal(pending.actions.length,1);assert.match(pending.html(),/Guardando…/);assert.equal(pending.nodes(node=>node.type==="input")[0].props.disabled,true);
+  resolve(false);await pending.flush();assert.match(pending.html(),/value="Cambio pendiente"/);assert.match(pending.html(),/No se confirmó el nombre/);
+});
+test("renombrado confirmado respeta roles, conserva identidad y autores, y recarga bandeja y detalle tras ACK",async()=>{
+  let resolve;const ack=new Promise(done=>{resolve=done;});
+  const p=workspaceRenameProbe({respond:()=>ack});
+  const initial=p.states.get(1).conversation,author=p.states.get(1).messages[1].author;
+  const pending=p.mutate({action:"rename",name:"Cliente renombrado"});assert.equal(p.states.get(1).conversation.name,initial.name);
+  p.setServerConversation({name:"Cliente renombrado",customName:"Cliente renombrado",version:5});resolve({ok:true});assert.equal(await pending,true);
+  assert.equal(p.states.get(1).conversation.name,"Cliente renombrado");assert.equal(p.states.get(1).messages[1].author,author);
+  assert.equal(p.states.get(1).conversation.phone,initial.phone);assert.equal(p.states.get(1).conversation.contactId,initial.contactId);
+  assert.ok(p.calls.some(call=>call.method==="GET"&&call.url.startsWith("/api/crm?")));
+  assert.ok(p.calls.some(call=>call.method==="GET"&&call.url===`/api/crm/${initial.id}`));
+  const body=JSON.parse(p.calls.find(call=>call.method==="PATCH").body);
+  assert.deepEqual(Object.keys(body).sort(),["action","name","requestId","version"]);assert.equal(body.version,4);
+  for(const role of ["advisor","admin","auditor"]){const allowed=workspaceRenameProbe({role});assert.equal(await allowed.mutate({action:"rename",name:"Nombre permitido"}),true);assert.equal(allowed.calls.filter(call=>call.method==="PATCH").length,1);}
+  const denied=workspaceRenameProbe({manage:false});assert.equal(await denied.mutate({action:"rename",name:"No autorizado"}),false);assert.deepEqual(denied.calls,[]);
+});
+test("renombrado sin ACK conserva UUID/version y un conflicto tardío no altera otro chat ni su borrador",async()=>{
+  for(const invalid of [null,{}, {ok:false}, "malformed", "network"]){
+    let count=0;const p=workspaceRenameProbe({respond:()=>{if(++count>1)return {ok:true};if(invalid==="network")throw new Error("Conexión perdida");return invalid==="malformed"?new Response("no-json",{status:200}):invalid;}});
+    assert.equal(await p.mutate({action:"rename",name:"Nombre por confirmar"}),false);
+    assert.notEqual(p.states.get(15),"Gestión guardada.");assert.match(p.states.get(14),invalid==="network"?/Conexión perdida/:/no confirmó el cambio/);
+    p.setConversation({version:5});assert.equal(await p.mutate({action:"rename",name:"Nombre por confirmar"}),true);
+    const bodies=p.calls.filter(call=>call.method==="PATCH").map(call=>JSON.parse(call.body));assert.deepEqual(bodies[0],bodies[1]);assert.equal(bodies[0].version,4);
+  }
+  let resolve;const response=new Promise(done=>{resolve=done;});const p=workspaceRenameProbe({respond:()=>response});
+  const pending=p.mutate({action:"rename",name:"Cambio anterior"});p.openOther();
+  resolve(Response.json({error:"La conversación cambió"},{status:409}));assert.equal(await pending,false);
+  assert.equal(p.states.get(2),p.otherId);assert.equal(p.states.get(1).conversation.id,p.otherId);
+  assert.equal(p.states.get(16)[p.otherId].text,"Borrador del otro cliente");assert.equal(p.states.get(14),"");
+  assert.equal(p.calls.filter(call=>call.method==="GET").length,0);
 });

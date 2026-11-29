@@ -59,6 +59,13 @@ export function crmText(value: unknown, max = 4096, optional = false): string {
   if (typeof value !== "string" || value.length > max || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value) || (!optional && !value.trim())) throw new CrmError("Texto inválido o demasiado largo.");
   return value.trim();
 }
+export function crmCustomerName(value: unknown): string | null {
+  if (value === null) return null;
+  if (typeof value !== "string") throw new CrmError("El nombre del cliente debe tener entre 1 y 160 caracteres.");
+  const name = value.normalize("NFC").replace(/\p{White_Space}+/gu," ").replace(/[\p{Cc}\p{Cs}]/gu,"").replace(/ +/g," ").trim();
+  if (!name || name.length > 160 || !name.replace(/\p{Cf}/gu,"").trim()) throw new CrmError("El nombre del cliente debe tener entre 1 y 160 caracteres.");
+  return name;
+}
 function positiveId(value: unknown): number {
   if (!Number.isSafeInteger(value) || Number(value) < 1) throw new CrmError("Perfil inválido."); return Number(value);
 }
@@ -74,12 +81,13 @@ export function parseCrmFilters(params: URLSearchParams): CrmFilters {
 export function parseCrmMutation(input: unknown): CrmMutation {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new CrmError("Solicitud inválida.");
   const b = input as Record<string, unknown>, action = b.action;
-  const fields: Record<string,string[]> = { assign:["profileId"], status:["status"], stage:["stage"], note:["text"], tags:["tags"], task:["text","dueAt"], complete_task:["taskId"] };
+  const fields: Record<string,string[]> = { assign:["profileId"], status:["status"], stage:["stage"], rename:["name"], note:["text"], tags:["tags"], task:["text","dueAt"], complete_task:["taskId"] };
   if (typeof action !== "string" || !Object.hasOwn(fields,action) || Object.keys(b).some(k=>!["action","version","requestId",...fields[action]].includes(k)) || !Number.isSafeInteger(b.version) || Number(b.version)<1) throw new CrmError("Solicitud inválida.");
   const result: CrmMutation = {action: action as CrmMutation["action"],version:Number(b.version),requestId:crmUuid(b.requestId)};
   if (action === "assign") result.profileId = b.profileId === null ? null : positiveId(b.profileId);
   if (action === "status") { if (!["pending","open","closed"].includes(String(b.status))) throw new CrmError("Estado inválido."); result.status = b.status as CrmMutation["status"]; }
   if (action === "stage") { if (typeof b.stage !== "string" || !Object.hasOwn(CRM_STAGES,b.stage)) throw new CrmError("Etapa comercial inválida."); result.stage = b.stage as CrmMutation["stage"]; }
+  if (action === "rename") result.name = crmCustomerName(b.name);
   if (action === "note" || action === "task") result.text=crmText(b.text, action === "task" ? 240 : 4000);
   if (action === "tags") { if (!Array.isArray(b.tags) || b.tags.length>15) throw new CrmError("Máximo 15 etiquetas."); result.tags=[...new Set(b.tags.map(t=>crmText(t,40)))]; }
   if (action === "task") {

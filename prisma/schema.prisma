@@ -1231,6 +1231,7 @@ model CrmConversation {
   contactId String
   phone String?
   name String
+  customName String?
   status String @default("pending")
   stage String @default("nuevo_cliente")
   assigneeProfileId Int?

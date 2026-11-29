@@ -40,7 +40,7 @@ function probe(path, seeds, props, respond, rawRequests = false, refSeeds = []) 
   const hooks = { ...React, useState(initial) { const key = stateIndex++; if (!states.has(key)) states.set(key, typeof initial === "function" ? initial() : initial); return [states.get(key), value => states.set(key, typeof value === "function" ? value(states.get(key)) : value)]; }, useRef(initial) { const key = refIndex++; return refs[key] ||= { current: initial }; }, useEffect() {}, useCallback: callback => callback };
   const imports = { react: hooks, "react/jsx-runtime": jsx, "next/link": Link, "next/image": Image, "../_components/dashboard-icon": Icon, "@/lib/crm-types": constants, "@/lib/crm-template-types": templateTypes };
   imports["./crm-ui"] = compile("app/dashboard/crm/crm-ui.tsx", imports);
-  for (const name of ["./image-viewer", "./composer-tools", "./quick-replies", "./template-composer", "./team-panel", "./commercial-board", "./delete-conversation"]) imports[name] = emptyModule;
+  for (const name of ["./image-viewer", "./composer-tools", "./quick-replies", "./template-composer", "./team-panel", "./commercial-board", "./delete-conversation", "./client-name-editor"]) imports[name] = emptyModule;
   const Component = compile(path, imports, { sessionStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) }, fetch: async (url, init = {}) => {
     const request = { url, ...init, method: init.method || "GET" }; calls.push(request);
     const response = rawRequests ? await respond(request) : url.startsWith("/api/crm?") ? inbox : url === `/api/crm/${id}` && request.method === "GET" ? detail : await respond(request);
@@ -48,6 +48,7 @@ function probe(path, seeds, props, respond, rawRequests = false, refSeeds = []) 
   } }).default;
   const tree = () => { stateIndex = 0; refIndex = 0; return Component(props); };
   return { calls, states, storage, tree, html: () => renderToStaticMarkup(tree()), nodes: predicate => visit(tree(), predicate),
+    updateProps(next) { Object.assign(props, next); return tree(); },
     async click(label) { const matches = visit(tree(), node => typeof node.props?.onClick === "function" && text(node.props.children) === label); assert.equal(matches.length, 1, `Expected one button ${label}`); assert.ok(!matches[0].props.disabled, `Button ${label} must be available`); matches[0].props.onClick(); await this.flush(); },
     async flush() { for (let index = 0; index < 4; index++) await new Promise(resolve => setImmediate(resolve)); },
   };
@@ -77,13 +78,34 @@ export function teamPanelProbe({ canManage = true, result = true, candidateCount
   return { ...p, actions, async chooseCandidate() { const select = p.nodes(node => node.type === "select")[0]; assert.ok(!select.props.disabled); select.props.onChange({ target: { value: "4" } }); await p.flush(); },
     async submitAdd() { const form = p.nodes(node => node.type === "form")[0]; form.props.onSubmit({ preventDefault() {} }); await p.flush(); } };
 }
-export function boardProbe({actor=actors.advisor,canMove=true,respond}={}) {
-  const actions=[],props={actorKey:actor.key,central:actor.central,canMove,enabled:true,team:[],refreshToken:null,openChat:id=>actions.push({open:id}),changed:()=>actions.push({changed:true}),denied:(message,status)=>actions.push({denied:status,message})};
-  const p=probe("app/dashboard/crm/commercial-board.tsx",{0:boardFixture(actor)},props,respond|| (request=>{
+export const boardDragMime = "application/x-conectamos-crm-card";
+export function boardDataTransfer(initial = {}) {
+  const values = new Map(Object.entries(initial));
+  return { effectAllowed: "uninitialized", dropEffect: "none", files: [], items: [],
+    get types() { return [...values.keys()]; }, setData(type, value) { values.set(type, String(value)); },
+    getData(type) { return values.get(type) || ""; }, clearData(type) { if (type) values.delete(type); else values.clear(); }, setDragImage() {},
+  };
+}
+export function boardDragEvent(dataTransfer = boardDataTransfer()) {
+  return { dataTransfer, defaultPrevented: false, propagationStopped: false, relatedTarget: null, currentTarget: { contains: () => false },
+    preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.propagationStopped = true; },
+  };
+}
+export function boardProbe({actor=actors.advisor,canMove=true,enabled=true,board=boardFixture(actor),seeds={},respond}={}) {
+  const actions=[],props={actorKey:actor.key,central:actor.central,canMove,enabled,team:[],refreshToken:null,openChat:id=>actions.push({open:id}),changed:()=>actions.push({changed:true}),denied:(message,status)=>actions.push({denied:status,message})};
+  const p=probe("app/dashboard/crm/commercial-board.tsx",{0:board,...seeds},props,respond|| (request=>{
     const url=new URL(request.url,"https://qa.invalid"),stage=url.searchParams.get("stage"),page=Number(url.searchParams.get("page")||1);
     const result=boardFixture(actor,{page});if(stage)result.columns=result.columns.filter(column=>column.stage===stage);return result;
   }));
-  return {...p,actions,async pageNext(stage="nuevo_cliente"){const button=p.nodes(node=>node.props?.["aria-label"]===`Página siguiente de ${constants.CRM_STAGES[stage]}`)[0];assert.ok(!button.props.disabled);button.props.onClick();await p.flush();},
+  const dragHandle = (conversationId = id) => p.nodes(node=>node.props?.["data-crm-drag-handle"]===conversationId)[0];
+  const dropTarget = stage => p.nodes(node=>node.props?.["data-crm-drop-stage"]===stage)[0];
+  return {...p,actions,dragHandle,dropTarget,
+    startDrag(conversationId=id,transfer=boardDataTransfer()) { const handle=dragHandle(conversationId);assert.ok(handle,"Expected a drag handle for the conversation");const event=boardDragEvent(transfer);handle.props.onDragStart?.(event);p.tree();return {transfer,event,handle}; },
+    async dragOver(stage,transfer) { const event=boardDragEvent(transfer);dropTarget(stage)?.props.onDragOver?.(event);await p.flush();return event; },
+    async drop(stage,transfer) { const event=boardDragEvent(transfer);dropTarget(stage)?.props.onDrop?.(event);await p.flush();return event; },
+    async endDrag(conversationId=id) { dragHandle(conversationId)?.props.onDragEnd?.(boardDragEvent());await p.flush(); },
+    async changeFilter(label,value) { const labelled=p.nodes(node=>node.type==="label"&&text(node.props.children).startsWith(label))[0];const field=p.nodes(node=>node.props?.["aria-label"]===label)[0]||visit(labelled,node=>["input","select"].includes(node.type))[0];assert.ok(field,`Expected filter ${label}`);field.props.onChange({target:{value}});await p.flush();p.tree(); },
+    async pageNext(stage="nuevo_cliente"){const button=p.nodes(node=>node.props?.["aria-label"]===`Página siguiente de ${constants.CRM_STAGES[stage]}`)[0];assert.ok(!button.props.disabled);button.props.onClick();await p.flush();},
     async move(stage){const select=p.nodes(node=>node.type==="select"&&node.props["aria-label"]?.startsWith("Mover a etapa"))[0];assert.ok(!select.props.disabled);select.props.onChange({target:{value:stage}});await p.flush();}};
 }
 export function deleteProbe({ canDelete = true, respond, restored = false } = {}) {

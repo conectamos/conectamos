@@ -9,10 +9,11 @@ const auditor={...admin,id:3,rolNombre:"AUDITOR",perfilTipo:"AUDITOR",perfilId:3
 const context={params:Promise.resolve({id,messageId:requestId})};
 const post=(path,body={},origin="https://conectamos.test")=>new Request(`https://conectamos.test${path}`,{method:"POST",headers:{origin,"sec-fetch-site":"same-origin","content-type":"application/json"},body:JSON.stringify(body)});
 function setup(session=admin,changes={}){
- const calls={inbox:[],board:[],detail:[],send:[],resume:[],cancel:[],presence:[],advisors:[],ingest:[]};let loader;
+ const calls={inbox:[],board:[],mutations:[],detail:[],send:[],resume:[],cancel:[],presence:[],advisors:[],ingest:[]};let loader;
  const store={
   async inbox(actor){calls.inbox.push(actor);return {conversations:[],total:0,actor:{userId:actor.userId,profileId:actor.profileId}};},
   async board(actor,filters){calls.board.push({actor,filters});return {schemaReady:true,columns:[],totals:{},totalAll:0,pageSize:20};},
+  async mutate(actor,conversationId,input){calls.mutations.push({actor,conversationId,input});},
   async detail(actor,conversationId){calls.detail.push({actor,conversationId});return {conversation:{id:conversationId,version:1,status:"open"},permissions:{manage:true,canSend:true},messaging:{canReply:true}};},
   async presence(actor,input){calls.presence.push({actor,input});return {available:input.available};},
   async setAdvisor(actor,input){calls.advisors.push({actor,input});if(!actor.central)throw new (loader.load("lib/crm-core.ts").CrmError)("Solo administración",403);return {enabled:input.enabled};},
@@ -63,6 +64,16 @@ test("board uses authenticated actor and strict per-column query filters without
 test("cross-origin writes fail before store mutations even with administrator session",async()=>{
  const f=setup(),route=f.loader.load("app/api/crm/presence/route.ts"),response=await route.POST(post("/api/crm/presence",{available:true},"https://foreign.test"));
  assert.equal(response.status,403);assert.equal(f.calls.presence.length,0);
+});
+
+test("rename PATCH uses the authenticated actor and normalized versioned input without returning the customer name",async()=>{
+ for(const session of [seller,admin,auditor]){
+  const f=setup(session),route=f.loader.load("app/api/crm/[id]/route.ts"),body={action:'rename',name:' Cliente\nRenombrado ',version:4,requestId};
+  const request=value=>new Request(`https://conectamos.test/api/crm/${id}`,{method:'PATCH',headers:{origin:'https://conectamos.test','content-type':'application/json'},body:JSON.stringify(value)});
+  const response=await route.PATCH(request(body),context);assert.equal(response.status,200);assert.deepEqual(await response.json(),{ok:true});
+  assert.equal(f.calls.mutations[0].actor.profileId,session.perfilId);assert.equal(f.calls.mutations[0].conversationId,id);assert.deepEqual(f.calls.mutations[0].input,{...body,name:'Cliente Renombrado'});
+  assert.equal((await route.PATCH(request({...body,role:'admin'}),context)).status,400);assert.equal(f.calls.mutations.length,1);
+ }
 });
 test("availability request cannot override actor, profile or administrative permission",async()=>{
  const f=setup(seller),route=f.loader.load("app/api/crm/presence/route.ts");

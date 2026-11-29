@@ -11,8 +11,8 @@ La ampliación de gestión de Equipo para auditoría, ayuda de presencia, Tabler
 | Publicación | Evidencia |
 | --- | --- |
 | Repositorio | `conectamos/conectamos`, cuenta propietaria `conectamos` |
-| Actualización funcional actual | [`4883bbbfe0f1288c6a877576e4b0945035930d14`](https://github.com/conectamos/conectamos/commit/4883bbbfe0f1288c6a877576e4b0945035930d14): 31 archivos modificados o añadidos |
-| Despliegue actual comprobado | `7a82ec4b-56ac-4938-b5ce-0f2e8204cfb0` — **SUCCESS**, commit `4883bbbfe0f1288c6a877576e4b0945035930d14` |
+| Base funcional de Tablero y borrado | [`4883bbbfe0f1288c6a877576e4b0945035930d14`](https://github.com/conectamos/conectamos/commit/4883bbbfe0f1288c6a877576e4b0945035930d14): 31 archivos modificados o añadidos |
+| Despliegue comprobado de esa base | `7a82ec4b-56ac-4938-b5ce-0f2e8204cfb0` — **SUCCESS**, commit `4883bbbfe0f1288c6a877576e4b0945035930d14` |
 | Asignación manual y Equipo seleccionado | [`1175b0e4eb9faab2b9267e1d342b5eb477497f5c`](https://github.com/conectamos/conectamos/commit/1175b0e4eb9faab2b9267e1d342b5eb477497f5c): 22 archivos modificados o añadidos |
 | Despliegue de la actualización manual | `58b5a9af-9136-4b32-bc3c-c412af70d811` — **SUCCESS**, commit `1175b0e4eb9faab2b9267e1d342b5eb477497f5c` |
 | Informe posterior de la versión manual | [`c53c6bf4a244a720d7b74d8170a942bde1be7413`](https://github.com/conectamos/conectamos/commit/c53c6bf4a244a720d7b74d8170a942bde1be7413): registro documental, sobre el código manual anterior |
@@ -27,9 +27,40 @@ La base `1916d8eb9372d5bf030dc688fbe2af908f8c9717` y sus restricciones de CIERRE
 
 En el despliegue actual, Linux completó compilación en 8,3 segundos, TypeScript en 22,6 segundos, generación 155/155, PDF compilado y arranque. El PDF tuvo 271607 bytes, dos lecturas de fuentes, cero accesos AFM y `databaseAccess=false`. El predeploy confirmó `CRM CONECTAMOS: 13 tablas y 3 triggers verificados`.
 
-## Archivos de la actualización funcional
+## Ampliación de arrastre y nombres
 
-El [commit funcional actual](https://github.com/conectamos/conectamos/commit/4883bbbfe0f1288c6a877576e4b0945035930d14) modifica o añade estos **31 archivos**, obtenidos con `git show --format= --name-only 4883bbbfe0f1288c6a877576e4b0945035930d14`. [CRM_ARCHIVOS.txt](CRM_ARCHIVOS.txt) contiene **92 archivos**: es el inventario completo acumulado del CRM, no la cantidad de archivos de este commit. Se excluyen el cambio previo de PayJoy y los artefactos QA/temporales.
+El arrastre de tarjetas guarda la etapa mediante el PATCH existente; renombrar usa la acción `rename` con versión e identificador de intento. Ambos conservan los permisos del chat y requieren confirmación positiva del servidor. Se conservan el selector de etapa y la opción de recuperar el nombre de WhatsApp.
+
+Validación de esta ampliación: **205/205 pruebas CRM**, ESLint sin avisos, Prisma válido y cliente regenerado, build Webpack con TypeScript y 155/155 páginas, y PDF compilado correctos. El inventario acumulado comprende 94 archivos; esta entrega modifica o añade estos **22**:
+
+```text
+app/dashboard/crm/client-name-editor.tsx
+app/dashboard/crm/commercial-board.tsx
+app/dashboard/crm/crm.module.css
+app/dashboard/crm/workspace.tsx
+docs/CRM_ARCHIVOS.txt
+docs/CRM_DESPLIEGUE_PRODUCCION.md
+docs/CRM_IMPLEMENTACION.md
+docs/CRM_REVISION_TECNICA.md
+lib/crm-core.ts
+lib/crm-storage.ts
+lib/crm-types.ts
+prisma/schema.prisma
+scripts/apply-crm-schema.sql
+scripts/verify-crm-schema.mjs
+tests/crm-board-ui.test.mjs
+tests/crm-core.test.mjs
+tests/crm-rename.test.mjs
+tests/crm-routes.test.mjs
+tests/crm-storage.test.mjs
+tests/crm-ui.test.mjs
+tests/helpers/crm-composer-harness.mjs
+tests/helpers/crm-ui-harness.mjs
+```
+
+## Archivos de la base de Tablero y borrado
+
+El [commit funcional actual](https://github.com/conectamos/conectamos/commit/4883bbbfe0f1288c6a877576e4b0945035930d14) modifica o añade estos **31 archivos**, obtenidos con `git show --format= --name-only 4883bbbfe0f1288c6a877576e4b0945035930d14`. [CRM_ARCHIVOS.txt](CRM_ARCHIVOS.txt) contiene **94 archivos**: es el inventario completo acumulado del CRM, no la cantidad de archivos de este commit. Se excluyen el cambio previo de PayJoy y los artefactos QA/temporales.
 
 ```text
 app/api/crm/[id]/route.ts
@@ -66,6 +97,8 @@ tests/helpers/crm-ui-harness.mjs
 ```
 
 ## Base de datos
+
+La ampliación posterior de arrastre y edición de nombres reutiliza los endpoints y permisos del CRM. El arrastre no requiere DDL; la edición persistente añade únicamente `CrmConversation.customName` nullable mediante el instalador aditivo `db:apply-crm`. No cambia credenciales ni requiere otra integración de WhatsApp. Se conserva el nombre original recibido de WhatsApp y la opción de restaurarlo.
 
 La migración inicial aditiva y transaccional del CRM ya se ejecutó en producción. El log confirmó `Script executed successfully` y `CRM CONECTAMOS: 12 tablas y 3 triggers verificados`. El verificador comprobó restricciones, relaciones, índices, auditoría inmutable y cursor de asignación.
 

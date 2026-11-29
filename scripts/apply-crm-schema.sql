@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS "CrmConversation" (
   CHECK(status<>'open' OR "assigneeProfileId" IS NOT NULL)
 );
 ALTER TABLE "CrmConversation" ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMPTZ(3);
+ALTER TABLE "CrmConversation" ADD COLUMN IF NOT EXISTS "customName" TEXT;
 CREATE INDEX IF NOT EXISTS "CrmConversation_assignee_status_idx" ON "CrmConversation"("assigneeProfileId",status,"lastContactAt" DESC,id);
 CREATE INDEX IF NOT EXISTS "CrmConversation_status_lastContact_idx" ON "CrmConversation"(status,"lastContactAt" DESC,id);
 CREATE TABLE IF NOT EXISTS "CrmDeletedEvent" (
