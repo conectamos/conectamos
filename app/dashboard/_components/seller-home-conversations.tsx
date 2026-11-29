@@ -12,6 +12,8 @@ type InboxState =
   | { status: "ready"; conversations: Conversation[]; total: number };
 
 const PREVIEW_LIMIT = 4;
+const REFRESH_INTERVAL_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 15_000;
 const messages = {
   loading: "Cargando conversaciones…",
   unavailable: "Bandeja del CRM no disponible",
@@ -26,19 +28,31 @@ function AssignedConversations({ profileId }: { profileId: number }) {
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    const controller = new AbortController();
+    let request: AbortController | null = null;
+    let disposed = false;
+
+    function revokeAccess() {
+      window.clearInterval(interval);
+      setState({ status: "forbidden" });
+    }
+
     async function loadInbox() {
+      if (disposed || request) return;
+      const controller = new AbortController();
+      request = controller;
+      const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
       try {
         const response = await fetch("/api/crm?filter=mine&section=active&page=1", {
           cache: "no-store",
           signal: controller.signal,
         });
-        const inbox: Partial<CrmInbox> = await response.json().catch(() => ({})) ?? {};
-        if (controller.signal.aborted) return;
+        if (disposed) return;
         if (response.status === 401 || response.status === 403) {
-          setState({ status: "forbidden" });
+          revokeAccess();
           return;
         }
+        const inbox: Partial<CrmInbox> = await response.json().catch(() => ({})) ?? {};
+        if (disposed) return;
         if (response.status === 404 || response.status === 503 || inbox.schemaReady === false) {
           setState({ status: "unavailable" });
           return;
@@ -50,7 +64,7 @@ function AssignedConversations({ profileId }: { profileId: number }) {
           return;
         }
         if (inbox.actor.central || inbox.actor.profileId !== profileId) {
-          setState({ status: "forbidden" });
+          revokeAccess();
           return;
         }
         if (!inbox.team.some(advisor => advisor.profileId === profileId && advisor.active && advisor.enabled)) {
@@ -63,11 +77,19 @@ function AssignedConversations({ profileId }: { profileId: number }) {
           .map(({ id, name, preview, unreadCount }) => ({ id, name, preview, unreadCount }));
         setState({ status: "ready", conversations, total: inbox.total });
       } catch {
-        if (!controller.signal.aborted) setState({ status: "error" });
+        if (!disposed) setState({ status: "error" });
+      } finally {
+        window.clearTimeout(timeout);
+        request = null;
       }
     }
+    const interval = window.setInterval(loadInbox, REFRESH_INTERVAL_MS);
     void loadInbox();
-    return () => controller.abort();
+    return () => {
+      disposed = true;
+      window.clearInterval(interval);
+      request?.abort();
+    };
   }, [attempt, profileId]);
 
   function retry() {
