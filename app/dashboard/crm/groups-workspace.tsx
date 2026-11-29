@@ -4,15 +4,15 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import Image from "next/image";
 import type { CrmGroupInbox, CrmGroupMessage } from "@/lib/crm-groups-types";
 import DashboardIcon from "../_components/dashboard-icon";
-import { Button } from "./crm-ui";
+import { Button, submitCrmPhotoOnEnter } from "./crm-ui";
 import ComposerTools from "./composer-tools";
 import ImageViewer from "./image-viewer";
-import PhotoCapture from "./photo-capture";
+import PhotoCapture, { type PhotoSessions } from "./photo-capture";
 import styles from "./crm.module.css";
 
 type Attempt = { groupId: string; requestId: string; text: string; file: File | null; messageId: string | null; failed: boolean; ambiguous: boolean; missing: boolean; canResume: boolean; canCancel: boolean };
-export type GroupDraft = { actorKey: string; groupId: string | null; text: string; file: File | null; attempt: Attempt | null };
-type Props = { actorKey: string; enabled: boolean; revision: number; connected: boolean; recovery: { current: GroupDraft | null } };
+export type GroupDraft = { actorKey: string; groupId: string | null; text: string; file: File | null; attempt: Attempt | null; photoFromQr?: boolean };
+type Props = { actorKey: string; enabled: boolean; revision: number; connected: boolean; recovery: { current: GroupDraft | null }; photoSessions: PhotoSessions };
 const accepted = new Set(["accepted", "sent", "delivered", "read"]);
 const statuses: Record<string, string> = { queued: "En cola", sending: "Enviando", accepted: "Aceptado por WhatsApp", sent: "Enviado", delivered: "Entregado a un participante", read: "Leído por un participante", failed: "No enviado", uncertain: "Por confirmar" };
 const dates = new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -42,7 +42,7 @@ async function request(url: string, init: RequestInit = {}) {
   return body;
 }
 
-export default function GroupsWorkspace({ actorKey, enabled, revision, connected, recovery }: Props) {
+export default function GroupsWorkspace({ actorKey, enabled, revision, connected, recovery, photoSessions }: Props) {
   const [entry, setEntry] = useState<{ actorKey: string; data: CrmGroupInbox } | null>(null);
   const [draft, setDraft] = useState<GroupDraft>(() => recovery.current?.actorKey === actorKey ? recovery.current : { actorKey, groupId: null, text: "", file: null, attempt: null });
   const [loading, setLoading] = useState(true), [sending, setSending] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
@@ -61,10 +61,11 @@ export default function GroupsWorkspace({ actorKey, enabled, revision, connected
   const remember = useCallback((next: GroupDraft) => { if (!alive.current || !latest.current.enabled || latest.current.denied || latest.current.actorKey !== next.actorKey) return; recovery.current = next; draftRef.current = next; setDraft(next); }, [recovery]);
   const revoke = useCallback((message: string) => {
     ++generation.current; read.current?.abort(); write.current?.abort(); recovery.current = null;
+    if (latest.current.group) photoSessions.delete(`group:${latest.current.group.id}`);
     const empty: GroupDraft = { actorKey, groupId: null, text: "", file: null, attempt: null };
     latest.current = { ...latest.current, denied: true, group: null }; draftRef.current = empty;
     setEntry(null); setDraft(empty); setViewer(null); setDenied(true); setError(message); setNotice(""); setLoading(false);
-  }, [actorKey, recovery]);
+  }, [actorKey, photoSessions, recovery]);
   const reconcile = useCallback((message: CrmGroupMessage, expected?: Attempt, flags?: { canResume?: boolean; canCancel?: boolean }) => {
     const current = draftRef.current;
     if (current.actorKey !== actorKey || !current.attempt || expected && current.attempt.requestId !== expected.requestId) return;
@@ -131,13 +132,13 @@ export default function GroupsWorkspace({ actorKey, enabled, revision, connected
   }, [enabled, denied, attempt?.requestId, attempt?.failed, queryAttempt]);
   useEffect(() => { if (follow.current) log.current?.scrollTo({ top: log.current.scrollHeight }); }, [entry]);
 
-  function receiveFile(file: File, sourceGroupId: string) {
+  function receiveFile(file: File, sourceGroupId: string, photoFromQr = false) {
     const state = latest.current, current = draftRef.current;
     if (!state.enabled || state.denied || !state.group?.canSend || state.group.id !== sourceGroupId || locked.current || current.attempt || current.groupId && current.groupId !== state.group.id) return "El grupo o el permiso cambió. Actualiza antes de adjuntar la foto o el audio.";
     if (current.file) return "Envía o quita el archivo actual antes de adjuntar otro.";
     const error = validFile(file) || (!isAudio(file) && current.text.trim().length > 1024 ? "El texto de una imagen admite hasta 1.024 caracteres. Acórtalo antes de adjuntar la imagen." : null);
     if (error) return error;
-    remember({ ...current, groupId: state.group.id, file }); setError(""); return null;
+    remember({ ...current, groupId: state.group.id, file, photoFromQr }); setError(""); return null;
   }
   async function send(retry = false) {
     const state = latest.current, current = draftRef.current;
@@ -165,7 +166,7 @@ export default function GroupsWorkspace({ actorKey, enabled, revision, connected
       if (failure instanceof GroupError && [401, 403].includes(failure.status)) revoke(failure.message);
       else {
         const rejected = !retry && !intent.ambiguous && failure instanceof GroupError && (failure.status === 400 || failure.status === 409 && ["GROUP_WINDOW_CLOSED", "GROUP_SUSPENDED", "GROUP_DELETED"].includes(failure.code || ""));
-        remember({ actorKey, groupId: intent.groupId, text: isAudio(intent.file) ? current.text : intent.text, file: intent.file, attempt: rejected ? null : { ...intent, ambiguous: true, canResume: false, canCancel: false } });
+        remember({ ...current, groupId: intent.groupId, text: isAudio(intent.file) ? current.text : intent.text, file: intent.file, attempt: rejected ? null : { ...intent, ambiguous: true, canResume: false, canCancel: false } });
         setError(failure instanceof Error ? failure.message : "No se pudo confirmar el envío. Conservamos el mismo intento.");
       }
     } finally { clearTimeout(timeout); if (write.current === controller) write.current = null; locked.current = false; if (alive.current) setSending(false); }
@@ -210,11 +211,11 @@ export default function GroupsWorkspace({ actorKey, enabled, revision, connected
           </div>
           <form className={styles.composer} onSubmit={submit}>
             {!canSend && <p className={styles.blocked} role="status">{group.reason || "El envío al grupo todavía no está habilitado."}</p>}
-            {draft.file && <GroupFilePreview file={draft.file} disabled={sending || Boolean(attempt) || foreignDraft || !canSend} remove={() => { if (!locked.current && !draftRef.current.attempt) remember({ ...draftRef.current, file: null }); }} />}
+            {draft.file && <GroupFilePreview file={draft.file} disabled={sending || Boolean(attempt) || foreignDraft || !canSend} remove={() => { if (!locked.current && !draftRef.current.attempt) remember({ ...draftRef.current, file: null, photoFromQr: false }); }} />}
             {isAudio(draft.file) && draft.text.trim() && <p className={styles.muted}>El texto se conservará como borrador para enviarlo después del audio.</p>}
-            <div className={styles.composerOptions}><label className={`${styles.attach} ${!canSend || sending || attempt || foreignDraft || draft.file ? styles.disabled : ""}`}><DashboardIcon name="document-add" />Adjuntar imagen o audio<input type="file" accept={fileTypes.join(",")} disabled={!canSend || sending || Boolean(attempt) || foreignDraft || Boolean(draft.file)} onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) { const error = receiveFile(file, group.id); if (error) setError(error); } }} /></label><PhotoCapture key={`qr:${group.id}`} kind="group" targetId={group.id} disabled={!canSend || sending || Boolean(attempt) || foreignDraft || Boolean(draft.file)} onUse={file => receiveFile(file, group.id)} /></div>
+            <div className={styles.composerOptions}><label className={`${styles.attach} ${!canSend || sending || attempt || foreignDraft || draft.file ? styles.disabled : ""}`}><DashboardIcon name="document-add" />Adjuntar imagen o audio<input type="file" accept={fileTypes.join(",")} disabled={!canSend || sending || Boolean(attempt) || foreignDraft || Boolean(draft.file)} onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) { const error = receiveFile(file, group.id); if (error) setError(error); } }} /></label><PhotoCapture key={`qr:${group.id}`} kind="group" targetId={group.id} sessions={photoSessions} disabled={!canSend || sending || Boolean(attempt) || foreignDraft || Boolean(draft.file)} onUse={file => receiveFile(file, group.id, true)} /></div>
             <ComposerTools key={`tools:${group.id}`} conversationId={group.id} groupId={group.id} audioAvailable={Boolean(group.canAudio)} disabled={!canSend || sending || Boolean(attempt) || foreignDraft} audioDisabled={Boolean(draft.file)} onAudio={file => { const error = receiveFile(file, group.id); if (error) setError(error); }} onEmoji={emoji => { if (!locked.current && !draftRef.current.attempt && latest.current.enabled && latest.current.group?.id === group.id) remember({ ...draftRef.current, groupId: group.id, text: `${draftRef.current.text}${emoji}` }); }} />
-            <label htmlFor="crm-group-message" className={styles.groupMessageLabel}>Mensaje para el grupo</label><div className={styles.composerRow}><textarea id="crm-group-message" value={draft.actorKey === actorKey ? draft.text : ""} rows={2} maxLength={draft.file && !isAudio(draft.file) ? 1024 : 4096} disabled={!canSend || sending || Boolean(attempt) || foreignDraft} onChange={event => { if (!locked.current && !draftRef.current.attempt && latest.current.enabled && latest.current.group?.canSend && latest.current.group.id === group.id) remember({ ...draftRef.current, actorKey, groupId: group.id, text: event.target.value, attempt: null }); }} /><Button type="submit" disabled={!canSend || sending || Boolean(attempt) || foreignDraft || !draft.text.trim() && !draft.file}><DashboardIcon name="send" /><span>{sending ? "Enviando…" : "Enviar al grupo"}</span></Button></div>
+            {draft.photoFromQr && draft.file && canSend && !attempt && !foreignDraft && <p className={styles.muted} role="status">Foto lista. Pulsa Enter para enviar.</p>}<label htmlFor="crm-group-message" className={styles.groupMessageLabel}>Mensaje para el grupo</label><div className={styles.composerRow}><textarea id="crm-group-message" onKeyDown={canSend && !sending && !attempt && !foreignDraft && draft.photoFromQr && draft.file ? submitCrmPhotoOnEnter : undefined} value={draft.actorKey === actorKey ? draft.text : ""} rows={2} maxLength={draft.file && !isAudio(draft.file) ? 1024 : 4096} disabled={!canSend || sending || Boolean(attempt) || foreignDraft} onChange={event => { if (!locked.current && !draftRef.current.attempt && latest.current.enabled && latest.current.group?.canSend && latest.current.group.id === group.id) remember({ ...draftRef.current, actorKey, groupId: group.id, text: event.target.value, attempt: null }); }} /><Button type="submit" disabled={!canSend || sending || Boolean(attempt) || foreignDraft || !draft.text.trim() && !draft.file}><DashboardIcon name="send" /><span>{sending ? "Enviando…" : "Enviar al grupo"}</span></Button></div>
           </form>
         </>}{recoveryControls}
       </>}

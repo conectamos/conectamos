@@ -1,11 +1,17 @@
 "use client";
 
-import type { ButtonHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, KeyboardEvent } from "react";
 import DashboardIcon, { type DashboardIconName } from "../_components/dashboard-icon";
 import styles from "./crm.module.css";
 
 export function Button({ variant = "primary", className = "", type = "button", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "ghost" }) {
   return <button {...props} type={type} className={`${styles.button} ${variant === "primary" ? styles.primary : variant === "ghost" ? styles.ghost : ""} ${className}`} />;
+}
+
+export function submitCrmPhotoOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
+  if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (!event.repeat) event.currentTarget.form?.requestSubmit();
 }
 type IconProps = { size?: number; className?: string; "aria-hidden"?: boolean | "true" | "false" };
 function icon(name: DashboardIconName) {

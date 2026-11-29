@@ -20,6 +20,7 @@
 .preview { margin:20px 0 0; }
 .preview img { display:block; width:auto; max-width:100%; height:auto; max-height:460px; margin:auto; border:1px solid #e2e8f0; border-radius:12px; object-fit:contain; }
 .preview > p { margin:10px 0; color:#64748b; font-size:12px; }
+.uploading { margin:16px 0; padding:12px 14px; border:1px solid #e2e8f0; border-radius:10px; color:#334155; background:#f8fafc; font-size:14px; line-height:1.6; font-weight:700; }
 .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
 .capture button { min-height:46px; padding:11px 16px; border:1px solid #e2e8f0; border-radius:10px; color:#11161d; background:#fff; font:700 14px/1.45 Arial,Helvetica,sans-serif; cursor:pointer; }
 .capture button:hover:not(:disabled) { background:#f1f5f9; }

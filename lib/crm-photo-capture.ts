@@ -84,7 +84,7 @@ async function verifyUpload(tx: CrmDb, token: string, now: () => Date, lock = fa
 export function createCrmPhotoCaptureStore(database: CrmDatabase = prisma, now = () => new Date()) {
   return {
     async create(actor: CrmActor, target: CrmPhotoTarget) {
-      const token = randomBytes(32).toString("base64url");
+      const token = randomBytes(32).toString("base64url"),captureId=randomUUID();
       return database.$transaction(async tx => {
         const at = now();
         await currentActor(tx, actor, at);
@@ -99,9 +99,9 @@ export function createCrmPhotoCaptureStore(database: CrmDatabase = prisma, now =
         await tx.$queryRawUnsafe(`INSERT INTO "CrmPhotoCapture" (id,"targetKind","targetId","targetScope","actorKey","userId","profileId","sedeId",central,
           "sessionHash","tokenHash","uploadUntil","retainUntil","createdAt")
           VALUES($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::timestamptz,$13::timestamptz,$14::timestamptz) RETURNING id`,
-          randomUUID(), target.kind, target.targetId, scope, actor.key, actor.userId, actor.profileId, actor.sedeId, actor.central,
+          captureId, target.kind, target.targetId, scope, actor.key, actor.userId, actor.profileId, actor.sedeId, actor.central,
           hash(actor.sessionKey), hash(token), uploadUntil, retainUntil, at);
-        return { token, uploadUntil: iso(uploadUntil) };
+        return { captureId, token, uploadUntil: iso(uploadUntil) };
       }, txOptions);
     },
 
@@ -131,15 +131,16 @@ export function createCrmPhotoCaptureStore(database: CrmDatabase = prisma, now =
       }, txOptions);
     },
 
-    async list(actor: CrmActor, target: CrmPhotoTarget): Promise<CrmCapturedPhoto[]> {
+    async list(actor: CrmActor, target: CrmPhotoTarget, rawCaptureId?: string): Promise<CrmCapturedPhoto[]> {
+      const captureId=rawCaptureId===undefined?undefined:crmUuid(rawCaptureId);
       return database.$transaction(async tx => {
         const at = now();
         await currentActor(tx, actor, at);
         const scope = await targetScope(tx, actor, target);
         const rows = await tx.$queryRawUnsafe<PhotoRow[]>(`SELECT p.id,p."mimeType",p."createdAt",octet_length(p.bytes) AS size
           FROM "CrmCapturedPhoto" p JOIN "CrmPhotoCapture" c ON c.id=p."captureId"
-          WHERE c."actorKey"=$1 AND c."targetKind"=$2 AND c."targetId"=$3 AND c."targetScope"=$4 AND c."retainUntil">$5::timestamptz
-          ORDER BY p."createdAt" DESC,p.id DESC LIMIT 24`, actor.key, target.kind, target.targetId, scope, at);
+          WHERE c."actorKey"=$1 AND c."targetKind"=$2 AND c."targetId"=$3 AND c."targetScope"=$4 AND c."retainUntil">$5::timestamptz ${captureId?'AND c.id=$6::uuid':''}
+          ORDER BY p."createdAt" DESC,p.id DESC LIMIT 24`, actor.key, target.kind, target.targetId, scope, at,...(captureId?[captureId]:[]));
         return rows.map(row => ({ ...row, createdAt: iso(row.createdAt) }));
       }, txOptions);
     },

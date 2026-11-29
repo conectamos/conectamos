@@ -103,7 +103,7 @@ function visit(node, predicate) {
   return [...(predicate(node) ? [node] : []), ...visit(node.props?.children, predicate)];
 }
 const text = node => Array.isArray(node) ? node.map(text).join("") : node && typeof node === "object" ? text(node.props?.children) : typeof node === "string" || typeof node === "number" ? String(node) : "";
-function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = []) {
+export function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = []) {
   const states = new Map(Object.entries(seeds).map(([key,value])=>[Number(key),value])), refs = [...refSeeds];
   const effects=[],callbacks=[];
   let stateIndex = 0, refIndex = 0, effectIndex=0, callbackIndex=0;
@@ -145,7 +145,7 @@ export function photoCaptureProbe({hash=`#${"A".repeat(43)}`,respond=()=>({ok:tr
 }
 export const groupFixture = {configured:true,group:{id:"opaque-group-id-fixture",name:"Grupo piloto · prueba aislada",canSend:true,canAudio:false,reason:null},messages:[{id:"inbound-group-fixture",direction:"inbound",author:"Participante · prueba",text:"Mensaje entrante del fixture aislado",sentAt:"2026-11-28T16:58:00Z",deliveryStatus:"delivered"},{id:"outbound-group-fixture",direction:"outbound",author:"Asesora remitente · prueba",text:"Asesor: Asesora remitente · prueba\nRespuesta registrada",sentAt:"2026-11-28T16:59:00Z",deliveryStatus:"read"}],hasMore:false};
 export function groupsProbe({data=groupFixture,enabled=true,recovery={current:null},respond=(_request,body)=>body,environment={}}={}) {
-  const calls=[],props={actorKey:actors.advisor.key,enabled,revision:0,connected:true,recovery};let server=data;
+  const calls=[],props={actorKey:actors.advisor.key,enabled,revision:0,connected:true,recovery,photoSessions:new Map()};let server=data;
   const p=hookProbe(`${uiRoot}groups-workspace.tsx`,props,{0:data?{actorKey:props.actorKey,data}:null,2:false},{...environment,fetch:async(url,init={})=>{
     const request={url,...init,method:init.method||"GET"};calls.push(request);const body=await respond(request,request.method==="POST"?{message:{...groupFixture.messages[1],id:"new-message-fixture",deliveryStatus:"accepted"}}:server);return body instanceof Response?body:Response.json(body);
   }});
@@ -173,12 +173,12 @@ export function workspaceRenameProbe({role="advisor",manage=true,respond=()=>({o
     openOther(){const button=p.nodes(node=>node.type==="button"&&node.props["aria-pressed"]===false&&text(node.props.children).includes(other.name))[0];button.props.onClick();chat={...chat,conversation:other};p.states.set(1,chat);p.tree();},
   };
 }
-export function workspaceSectionProbe({role="advisor",view="inbox",status=view==="closed"?"closed":"open",retired=false,seeds={},respond=(_request,body)=>body}={}) {
+export function workspaceSectionProbe({role="advisor",view="inbox",status=view==="closed"?"closed":"open",retired=false,seeds={},respond=(_request,body)=>body,environment={}}={}) {
   const actor=actors[role],calls=[],otherId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",draft={text:"Borrador de otro cliente",locked:false};
   let serverStatus=status;
   const serverDetail=()=>({...detail(actor.central),conversation:{...conversation,status:serverStatus},permissions:{manage:!retired,assign:actor.central,canSend:!retired&&serverStatus!=="closed",canDelete:actor.central}});
   const serverInbox=section=>{const data=inbox(actor);if(retired)data.team=[];data.conversations=(section==="closed")===(serverStatus==="closed")?[serverDetail().conversation]:[];data.total=data.conversations.length;return data;};
-  const p=hookProbe(`${uiRoot}workspace.tsx`,{actor},{0:serverInbox(view==="closed"?"closed":"active"),1:serverDetail(),2:id,8:view,10:false,11:false,16:{[otherId]:draft},...seeds},{fetch:async(url,init={})=>{
+  const p=hookProbe(`${uiRoot}workspace.tsx`,{actor},{0:serverInbox(view==="closed"?"closed":"active"),1:serverDetail(),2:id,8:view,10:false,11:false,16:{[otherId]:draft},...seeds},{...environment,fetch:async(url,init={})=>{
     const request={url,...init,method:init.method||"GET"};calls.push(request);
     const parsed=new URL(url,"https://qa.invalid"),base=request.method==="PATCH"?{ok:true}:parsed.pathname==="/api/crm"?serverInbox(parsed.searchParams.get("section")):serverDetail();
     const body=await respond(request,base);return body instanceof Response?body:Response.json(body);
