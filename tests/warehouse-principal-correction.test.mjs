@@ -195,7 +195,7 @@ test("entrada estricta, mismo origen, estados exactos y conflictos de bloqueo", 
     assert.equal((await x.route.POST(routeRequest(input(), { origin: "https://other.test" }))).status, 403);
     assert.equal((await x.route.POST(routeRequest(input(), { "sec-fetch-site": "cross-site" }))).status, 403);
     assert.equal((await x.route.POST(routeRequest(input(), { "content-type": "text/plain" }))).status, 415);
-    assert.equal((await x.route.POST(new Request("https://conectamos.app/api/inventario-principal/corregir-bodega", { method: "POST", headers: { "content-type": "application/json" }, body: "{" }))).status, 400);
+    assert.equal((await x.route.POST(new Request("https://conectamos.app/api/inventario-principal/corregir-bodega", { method: "POST", headers: { "content-type": "application/json", origin: "https://conectamos.app" }, body: "{" }))).status, 400);
     assert.equal(x.state.transactions.length, 0);
     await x.pg.exec('DELETE FROM "Sede" WHERE id=1');
     assert.ok((await review(x)).bloqueos.some(value => /No existe.*BODEGA PRINCIPAL/.test(value)));
@@ -206,4 +206,31 @@ test("entrada estricta, mismo origen, estados exactos y conflictos de bloqueo", 
     }
     for (const code of ["55P03", "40001", "40P01", "57014", "P2034", "P2028"]) { x.state.failCode = code; await rejects(correct(x), 409, "CONCURRENT_CHANGE"); }
   } finally { await x.pg.close(); }
+});
+
+test("Railway admite el dominio público configurado detrás de HTTP interno sin confiar en forwarded-host", async () => {
+  const previousAppUrl = process.env.APP_URL;
+  const previousRailwayDomain = process.env.RAILWAY_PUBLIC_DOMAIN;
+  const x = await setup();
+  try {
+    process.env.APP_URL = "https://conectamos.app";
+    process.env.RAILWAY_PUBLIC_DOMAIN = "conectamos-production.up.railway.app";
+    const request = (origin, extra = {}, body = input()) => new Request("http://127.0.0.1:8080/api/inventario-principal/corregir-bodega", {
+      method: "POST", headers: { "content-type": "application/json", ...(origin === undefined ? {} : { origin }), ...extra }, body: JSON.stringify(body),
+    });
+    for (const origin of [undefined, "null", "http://conectamos.app", "https://other.test", "https://conectamos.app.attacker.test", "https://conectamos.app/path"]) {
+      assert.equal((await x.route.POST(request(origin, { "x-forwarded-host": "conectamos.app", "x-forwarded-proto": "https" }))).status, 403);
+    }
+    assert.equal((await x.route.POST(request("https://conectamos.app", { "sec-fetch-site": "cross-site" }))).status, 403);
+    assert.equal(x.state.transactions.length, 0);
+    assert.equal((await x.route.POST(request("https://conectamos-production.up.railway.app", {}, { ...input(), id: "10" }))).status, 400);
+    const result = await x.route.POST(request("https://conectamos.app"));
+    assert.equal(result.status, 200);
+    assert.equal((await result.json()).equipo.estado, "BODEGA");
+    assert.equal((await rows(x.pg, "MovimientoInventario")).length, 1);
+  } finally {
+    if (previousAppUrl === undefined) delete process.env.APP_URL; else process.env.APP_URL = previousAppUrl;
+    if (previousRailwayDomain === undefined) delete process.env.RAILWAY_PUBLIC_DOMAIN; else process.env.RAILWAY_PUBLIC_DOMAIN = previousRailwayDomain;
+    await x.pg.close();
+  }
 });

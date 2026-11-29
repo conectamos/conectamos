@@ -7,6 +7,24 @@ import {
 export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "no-store, private", "Vary": "Cookie" };
 function response(value: unknown, status = 200) { return Response.json(value, { status, headers }); }
+function trustedOrigin(request: Request) {
+  const origin = request.headers.get("origin");
+  if (!origin || origin === "null" || request.headers.get("sec-fetch-site") === "cross-site") return false;
+  const requestUrl = new URL(request.url);
+  if (requestUrl.protocol === "https:" && origin === requestUrl.origin) return true;
+  // Railway can present an internal HTTP URL to Next.js. Only server-owned
+  // public origins may authorize that case; forwarded host headers are untrusted.
+  const configured = [process.env.APP_URL, process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : null];
+  const trusted = configured.flatMap(value => {
+    if (!value) return [];
+    try {
+      const url = new URL(value);
+      return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? [url.origin] : [];
+    } catch { return []; }
+  });
+  if (trusted.length) return trusted.includes(origin);
+  return process.env.NODE_ENV !== "production" && ["localhost", "127.0.0.1", "[::1]"].includes(requestUrl.hostname) && origin === requestUrl.origin;
+}
 function failure(error: unknown) {
   if (error instanceof WarehouseCorrectionError) {
     return response({ error: error.message, code: error.code, ...(error.bloqueos ? { bloqueos: error.bloqueos } : {}) }, error.status);
@@ -30,8 +48,7 @@ export async function POST(request: Request) {
   try {
     const session = await getSessionUser();
     assertWarehouseCorrectionAccess(session);
-    const origin = request.headers.get("origin");
-    if ((origin !== null && origin !== new URL(request.url).origin) || request.headers.get("sec-fetch-site") === "cross-site") {
+    if (!trustedOrigin(request)) {
       throw new WarehouseCorrectionError(403, "INVALID_ORIGIN", "Origen de solicitud no autorizado");
     }
     if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) {
