@@ -1,6 +1,6 @@
 import { getSessionUser } from "@/lib/auth";
 import { esAdministradorCentral, esPerfilAuditor, esRolAuditor, normalizarPerfilTipo } from "@/lib/access-control";
-import { CRM_STAGES, type CrmActor, type CrmFilters, type CrmMutation, type CrmPublicActor } from "./crm-types";
+import { CRM_STAGES, type CrmActor, type CrmAssignmentPolicyInput, type CrmFilters, type CrmMutation, type CrmPublicActor } from "./crm-types";
 
 export class CrmError extends Error {
   constructor(message: string, public status = 400, public code = "INVALID_INPUT") { super(message); this.name = "CrmError"; }
@@ -53,6 +53,12 @@ export function assertCrmActor(actor: CrmActor) {
 export function crmUuid(value: unknown): string {
   if (typeof value !== "string" || !/^[a-f\d]{8}-[a-f\d]{4}-[1-8][a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i.test(value)) throw new CrmError("Identificador inválido.");
   return value.toLowerCase();
+}
+export function parseCrmAssignmentPolicy(input: unknown): CrmAssignmentPolicyInput {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new CrmError("Configuración de asignación inválida.");
+  const body = input as Record<string,unknown>;
+  if (Object.keys(body).some(key=>!['mode','version','requestId'].includes(key)) || body.mode!=='manual'&&body.mode!=='automatic' || !Number.isSafeInteger(body.version) || Number(body.version)<1) throw new CrmError("Configuración de asignación inválida.");
+  return {mode:body.mode as CrmAssignmentPolicyInput['mode'],version:Number(body.version),requestId:crmUuid(body.requestId)};
 }
 export function crmText(value: unknown, max = 4096, optional = false): string {
   if (optional && (value === undefined || value === null)) return "";

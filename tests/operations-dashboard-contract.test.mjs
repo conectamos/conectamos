@@ -84,6 +84,7 @@ function probePage(session, failures = []) {
     "./_components/bodega-dashboard": defaultComponent,
     "@/lib/bodega-dashboard": { getBodegaDashboard: record("bodega", { metrics: { equiposEnBodega: 4 }, deudores: [], equiposConDeuda: [] }) },
     "@/lib/auth": { getSessionUser: record("session", session) },
+    "@/lib/marketing-access": { marketingAccessFor: async (user) => access.esAdministradorCentral(user) || user?.marketingGrant === true ? { name: user.nombre } : null },
     "@/lib/inventory-intake-policy": { consultarPermisoIngresoInventario: async (user) => user.puedeIngresarInventario === true },
     "@/lib/prisma": { __esModule: true, default: { sede: { findMany: record("sedes", sedes) } } },
     "@/lib/access-control": access,
@@ -156,6 +157,22 @@ test("CRM aparece para administración central y auditores sin herencia de otros
     const navigation = operationsNavigation(result.props);
     for (const key of ["sidebar", "catalog"]) {
       assert.equal(navigation[key].filter(item => item.href === "/dashboard/crm").length, identity.allowed ? 1 : 0);
+    }
+  }
+});
+
+test("MARKETING IA aparece en el menú y catálogo sólo con acceso administrativo o concesión explícita", async () => {
+  for (const identity of [
+    { rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", allowed: true },
+    { rolNombre: "AUDITOR", perfilTipo: "AUDITOR", allowed: false },
+    { rolNombre: "AUDITOR", perfilTipo: "AUDITOR", marketingGrant: true, allowed: true },
+    { rolNombre: "ADMIN", perfilTipo: "SUPERVISOR_TIENDA", allowed: false },
+  ]) {
+    const { props } = await runPage({ ...baseSession, ...identity });
+    assert.equal(props.canAccessMarketing, identity.allowed);
+    const navigation = operationsNavigation(props);
+    for (const key of ["sidebar", "catalog"]) {
+      assert.equal(navigation[key].filter(item => item.href === "/dashboard/marketing-ia").length, identity.allowed ? 1 : 0);
     }
   }
 });

@@ -2,6 +2,7 @@ import Link from "next/link";
 import BodegaDashboard from "./_components/bodega-dashboard";
 import { getBodegaDashboard, type BodegaDashboardData } from "@/lib/bodega-dashboard";
 import { getSessionUser } from "@/lib/auth";
+import { marketingAccessFor } from "@/lib/marketing-access";
 import { consultarPermisoIngresoInventario } from "@/lib/inventory-intake-policy";
 import { puedeConsultarExtensionesPayJoy } from "@/lib/payjoy-extensions-access";
 import prisma from "@/lib/prisma";
@@ -954,6 +955,7 @@ export default async function DashboardPage({
           esAdmin={esAdmin}
           canManageInvoices={esAdministradorCentral(session)}
           canAccessCierre={puedeAccederCierre(session)}
+          canAccessMarketing={Boolean(await marketingAccessFor(session))}
           canAccessCrm={esAdministradorCentral(session) || (
             esRolAuditor(session.rolNombre) &&
             (!normalizarPerfilTipo(session.perfilTipo) || esPerfilAuditor(session.perfilTipo))

@@ -40,7 +40,8 @@ const current=(f,id=f.c.id)=>f.store.detail(admin,id);
 const closedAt=async(f,id=f.c.id)=>(await f.db.query('SELECT "closedAt" FROM "CrmConversation" WHERE id=$1',[id])).rows[0].closedAt;
 
 test('authenticated RECHAZAR closes only the actual sent approved template conversation and preserves owner, sales stage and message history',async t=>{
-  const f=await setup(t),before=await current(f);f.advance(1000);const button=f.reject(f.c,f.sent),events=f.parse([button]);
+  const f=await setup(t);await f.store.setAssignmentPolicy(admin,{mode:'automatic',version:1,requestId:randomUUID()});await f.store.presence(other,{available:true});
+  const before=await current(f);f.advance(1000);const button=f.reject(f.c,f.sent),events=f.parse([button]);
   assert.equal(events.messages.length,1);assert.equal(events.messages[0].replyToId,f.sent.wamid);
   await f.store.ingest(events);const after=await current(f);
   assert.equal(after.conversation.status,'closed');assert.equal(after.conversation.version,before.conversation.version+1);assert.equal(new Date(await closedAt(f)).toISOString(),f.now().toISOString());

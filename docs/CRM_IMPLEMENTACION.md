@@ -10,7 +10,7 @@ Pruebas globales, regresión seleccionada, TypeScript, ESLint, builds local/Linu
 
 Ver [CRM_REVISION_TECNICA.md](CRM_REVISION_TECNICA.md). Se revisaron ambos proyectos antes de modificar la aplicación. La fuente principal fue el CRM avanzado de FINSERPAY en `.worktrees/recaudo-por-corte-20261014`, HEAD revisado `80923658`; la raíz contiene una versión anterior. FINSERPAY se mantuvo en lectura.
 
-Se adaptaron transporte Meta, validación de identidad/archivos, plantillas, outbox con leases, protección HTTP, conversión de audio, broker LISTEN/NOTIFY y componentes de interfaz. Persistencia y permisos se ajustaron a los perfiles y sedes reales de CONECTAMOS. La selección de integrantes del equipo CRM, presencia informativa y etapas comerciales son adaptaciones propias. La asignación de conversaciones queda bajo control manual de administración y auditoría.
+Se adaptaron transporte Meta, validación de identidad/archivos, plantillas, outbox con leases, protección HTTP, conversión de audio, broker LISTEN/NOTIFY y componentes de interfaz. Persistencia y permisos se ajustaron a los perfiles y sedes reales de CONECTAMOS. El administrador puede elegir el modo de asignación en **Equipo**. Administración y auditoría pueden asignar manualmente en ambos modos.
 
 ## Funciones
 
@@ -19,8 +19,8 @@ Se adaptaron transporte Meta, validación de identidad/archivos, plantillas, out
 | Asesor | CRM en perfil VENDEDOR; bandeja y archivos exclusivamente de sus clientes asignados |
 | Administración y auditoría | Administrador central y auditor acceden a todas las conversaciones, bandejas, candidatos, incorporación/retiro de integrantes y asignación/reasignación manual; administrar respuestas rápidas continúa reservado al administrador central |
 | Equipo seleccionado | Sólo integrantes incorporados al CRM; Agregar utiliza candidatos VENDEDOR reales y vigentes, separados del equipo; Retirar conserva usuarios, perfiles e historial |
-| Asignación | Nuevos chats pendientes; administrador/auditor asigna a un integrante activo, incluso desconectado; conserva responsable recurrente vigente; sin autoasignación por llegada, incorporación o presencia |
-| Presencia | Pulso propio del CRM cada 25 segundos y sesión vigente; conexión vence en 90 segundos. Disponibilidad es una elección informativa separada; ninguna de las dos decide la asignación manual |
+| Asignación | Manual por defecto. En modo Automático, los chats nuevos se reparten en rotación y quedan pendientes si no hay asesores disponibles. Administración y auditoría pueden reasignar en ambos modos. Los clientes recurrentes conservan su responsable vigente. |
+| Presencia | Pulso propio del CRM cada 25 segundos y sesión vigente. La conexión vence en 90 segundos. El modo Automático exige conexión y disponibilidad. La asignación manual admite integrantes vigentes que estén desconectados. |
 | Mensajes | Texto, citas, JPEG/PNG, PDF, audio, video, stickers WEBP, visor y medios privados; autor real persistido y visible en cada mensaje saliente |
 | Identificación en WhatsApp | Nombre autenticado en texto/caption; audio y sticker con mensaje previo firmado; plantillas con variable aprobada de asesor, completada por el servidor |
 | Gestión | Cierre/reapertura, notas, tareas, etiquetas y respuestas rápidas administradas |

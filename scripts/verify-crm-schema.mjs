@@ -6,7 +6,7 @@ import path from 'node:path';
 // engine used by tests. Never print connection strings or customer records.
 const columns={
   CrmAdvisor:{profileId:'integer',enabled:'boolean',available:'boolean',userId:'integer',sedeId:'integer',sessionKey:'text',lastSeenAt:'timestamp with time zone',updatedAt:'timestamp with time zone'},
-  CrmRoundRobin:{id:'integer',lastProfileId:'integer'},
+  CrmRoundRobin:{id:'integer',lastProfileId:'integer',mode:'text',version:'integer',updatedAt:'timestamp with time zone'},
   CrmConversation:{id:'uuid',scope:'text',phoneNumberId:'text',wabaId:'text',contactId:'text',phone:'text',name:'text',customName:'text',status:'text',stage:'text',assigneeProfileId:'integer',assigneeName:'text',sedeId:'integer',version:'integer',tags:'ARRAY',lastInboundAt:'timestamp with time zone',lastContactAt:'timestamp with time zone',waitingSince:'timestamp with time zone',closedAt:'timestamp with time zone',deletedAt:'timestamp with time zone',createdAt:'timestamp with time zone',updatedAt:'timestamp with time zone'},
   CrmDeletedEvent:{fingerprint:'text',createdAt:'timestamp with time zone'},
   CrmContactAlias:{scope:'text',contactId:'text',conversationId:'uuid'},
@@ -42,7 +42,7 @@ const indexes={
   CrmReadState:[[true,['actorKey','conversationId']],[false,['conversationId']]],
 };
 const checks={
-  CrmRoundRobin:['CHECK (id=1)'],
+  CrmRoundRobin:['CHECK (id=1)',"CHECK (mode=ANY (ARRAY['manual','automatic']))",'CHECK (version>0)'],
   CrmDeletedEvent:["CHECK (fingerprint ~ '^[a-f0-9]{64}$')"],
   CrmConversation:["CHECK (status = ANY (ARRAY['pending','open','closed']))","CHECK (stage = ANY (ARRAY['nuevo_cliente','en_atencion','en_estudio_credito','credito_aprobado','venta_realizada','seguimiento_pendiente','venta_no_concretada']))",'CHECK (version>0)','CHECK ((assigneeProfileId IS NULL)=(assigneeName IS NULL))',"CHECK (status<>'open' OR assigneeProfileId IS NOT NULL)"],
   CrmMessage:["CHECK (direction=ANY (ARRAY['inbound','outbound']))","CHECK (deliveryStatus=ANY (ARRAY['queued','sending','accepted','sent','delivered','read','failed','uncertain']))"],

@@ -32,10 +32,14 @@ export type CrmAdvisor = {
   conversionWindowDays: number;
 };
 export type CrmAdvisorCandidate = { profileId: number; name: string; sedeIds: number[] };
+export type CrmAssignmentMode = "manual" | "automatic";
+export type CrmAssignmentPolicy = { mode: CrmAssignmentMode; version: number; updatedAt: string };
+export type CrmAssignmentPolicyInput = { mode: CrmAssignmentMode; version: number; requestId: string };
 export type CrmTagOption = { id: number; name: string };
 export type CrmFilters = { search: string; filter: "all" | "mine" | "pending" | "open" | "closed" | "unassigned" | "unanswered" | "unread" | "attended";
   page: number; assigneeProfileId?: number; stage?: CrmStage; tag?: string; section?: "active" | "closed" };
 export type CrmInbox = { schemaReady: boolean; conversations: CrmConversation[]; total: number; page: number; pageSize: number;
+  assignmentPolicy?: CrmAssignmentPolicy;
   /** Stage-filter matches in the other inbox section; never mixed into this page. */
   otherSection?: {section:"active"|"closed";total:number} | null;
   metrics: { pending: number; open: number; closed: number; mine: number; unassigned: number; unanswered: number; unread?: number; attended: number; sales: number; conversion: number };
@@ -43,6 +47,8 @@ export type CrmInbox = { schemaReady: boolean; conversations: CrmConversation[];
 export type CrmBoardColumn = { stage: CrmStage; title: string; conversations: CrmConversation[]; total: number; page: number; pageSize: number };
 export type CrmBoard = { schemaReady: boolean; columns: CrmBoardColumn[]; totals: Record<CrmStage,number>; totalAll: number; pageSize: number; actor: CrmPublicActor };
 export type CrmDetail = { conversation: CrmConversation; messages: CrmMessage[]; notes: CrmNote[]; tasks: CrmTask[];
+  /** First observed signed ad reference. No inferred campaign, platform or conversion. */
+  adReferral?: { adId: string; headline: string | null } | null;
   permissions: { manage: boolean; assign: boolean; canSend: boolean; canDelete: boolean }; messaging: { canReply: boolean; windowExpiresAt: string | null; reason: string | null };
   historyTruncated: boolean; notesTruncated: boolean; tasksTruncated: boolean;
   /** Exact inbound boundary from this response, never a caller-provided timestamp. */

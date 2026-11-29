@@ -17,6 +17,11 @@ CREATE TABLE IF NOT EXISTS "CrmAdvisor" (
 );
 CREATE TABLE IF NOT EXISTS "CrmRoundRobin" (id INTEGER PRIMARY KEY CHECK(id=1), "lastProfileId" INTEGER NOT NULL DEFAULT 0);
 INSERT INTO "CrmRoundRobin"(id) VALUES(1) ON CONFLICT DO NOTHING;
+-- Manual remains the existing/default policy. Enabling automatic mode never
+-- scans historical pending conversations; only newly created inbound chats qualify.
+ALTER TABLE "CrmRoundRobin" ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'manual' CHECK(mode IN ('manual','automatic'));
+ALTER TABLE "CrmRoundRobin" ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1 CHECK(version>0);
+ALTER TABLE "CrmRoundRobin" ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT now();
 CREATE TABLE IF NOT EXISTS "CrmConversation" (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(), scope TEXT NOT NULL,
   "phoneNumberId" TEXT NOT NULL, "wabaId" TEXT NOT NULL, "contactId" TEXT NOT NULL,

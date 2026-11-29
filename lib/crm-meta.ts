@@ -14,12 +14,15 @@ export const META_ATTENTION_MAX_MEDIA_BYTES = 16 * 1024 * 1024;
 export const META_ATTENTION_MAX_WEBHOOK_BYTES = 1024 * 1024;
 export type MetaScope = { phoneNumberId: string; wabaId: string };
 export type MetaMediaKind = "image" | "audio" | "video" | "document" | "sticker";
+export type MetaAdReferral = { sourceType: "ad"; adId: string; ctwaClid?: string; headline?: string };
 export type MetaInboundMessage = {
   id: string; from: string; phone: string | null; name: string | null; timestamp: string;
   userId?: string | null; username?: string | null;
   type: "text" | MetaMediaKind; text?: string; replyToId?: string;
   /** Authenticated template-button evidence; never accepted from CRM HTTP input. */
   quickReply?: { payload: string; text: string };
+  /** Provider evidence only, not an enriched campaign or verified sale. */
+  referral?: MetaAdReferral;
   media?: { id: string; mimeType: string; sha256?: string; fileName?: string; caption?: string };
 };
 /** A message sent from the business app, not a customer message or a CRM actor. */
@@ -169,6 +172,13 @@ function isoTimestamp(value: unknown, now: number): string | undefined {
 function mediaHash(value: unknown): string | undefined {
   const hash = str(value);
   return /^(?:[a-f0-9]{64}|[A-Za-z0-9+/]{43}=)$/i.test(hash) ? hash : undefined;
+}
+function adReferral(value:unknown):MetaAdReferral|undefined {
+  const row=dict(value);
+  if(row.source_type!=='ad'||typeof row.source_id!=='string'||!/^[1-9]\d{0,29}$/.test(row.source_id))return undefined;
+  const headline=safeText(row.headline,500),click=row.ctwa_clid;
+  return {sourceType:'ad',adId:row.source_id,...(headline?{headline}:{}),
+    ...(typeof click==='string'&&/^[A-Za-z0-9._~+/=-]{1,2048}$/.test(click)?{ctwaClid:click}:{})};
 }
 function messageContent(message: Dict): Pick<MetaInboundMessage, "type" | "text" | "media" | "replyToId" | "quickReply"> | null {
   const context = WAMID.test(str(dict(message.context).id)) ? { replyToId: str(dict(message.context).id) } : {};
@@ -385,7 +395,7 @@ export function createMetaAttentionAdapter(options: Options = {}) {
           if (!identity || !WAMID.test(id) || !timestamp || message.group_id !== undefined || value.group_id !== undefined
             || (message.recipient_type !== undefined && message.recipient_type !== "individual")) { events.ignored++; continue; }
           const content = messageContent(message);
-          if (content) { const { recipient: from, ...peer } = identity; events.messages.push({ id, from, ...peer, timestamp, ...content }); }
+          if (content) { const { recipient: from, ...peer } = identity,referral=adReferral(message.referral); events.messages.push({ id, from, ...peer, timestamp, ...content,...(referral?{referral}:{}) }); }
           else events.ignored++;
         }
         for (const raw of list(value.statuses)) {

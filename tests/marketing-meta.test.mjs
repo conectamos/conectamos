@@ -1,0 +1,96 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import {createJiti} from 'jiti';
+const root=path.resolve(import.meta.dirname,'..'),jiti=createJiti(import.meta.url,{alias:{'server-only':path.join(root,'node_modules/next/dist/compiled/server-only/empty.js')}});
+const {createMarketingMetaAdapter,readMarketingMetaConfig,MARKETING_CONVERSATION_ACTION,MARKETING_NEW_CONTACT_ACTION}=await jiti.import('../lib/marketing-meta.ts');
+const env={MARKETING_META_BUSINESS_ID:'55000000000001',MARKETING_META_AD_ACCOUNT_ID:'66000000000001',MARKETING_META_ACCESS_TOKEN:'isolated-marketing-test-token',MARKETING_META_GRAPH_API_VERSION:'v27.0'};
+const range={since:'2026-11-26',until:'2026-11-28'},campaign='77000000000001',adset='88000000000001',ad='99000000000001';
+const account=()=>({id:`act_${env.MARKETING_META_AD_ACCOUNT_ID}`,account_id:env.MARKETING_META_AD_ACCOUNT_ID,business:{id:env.MARKETING_META_BUSINESS_ID},name:'Cuenta aislada QA',currency:'COP',timezone_name:'America/Bogota',account_status:1});
+const insight=(level='ad',extra={})=>({account_id:env.MARKETING_META_AD_ACCOUNT_ID,account_currency:'COP',date_start:range.since,date_stop:range.until,
+  ...(level!=='account'?{campaign_id:campaign,campaign_name:'Campaña QA'}:{}),...(['adset','ad'].includes(level)?{adset_id:adset,adset_name:'Conjunto QA'}:{}),...(level==='ad'?{ad_id:ad,ad_name:'Anuncio QA'}:{}),
+  spend:'50000',impressions:'10000',reach:level==='account'?'6234':'5000',clicks:'300',frequency:'1.604107',cpc:'166.666667',cpm:'5000',cpp:'8020.532563',ctr:'3',
+  actions:[{action_type:MARKETING_CONVERSATION_ACTION,value:'40'},{action_type:MARKETING_NEW_CONTACT_ACTION,value:'25'}],cost_per_action_type:[{action_type:MARKETING_CONVERSATION_ACTION,value:'1250'}],attribution_setting:'7d_click,1d_view',...extra});
+function wire(override=()=>undefined,patch={}){
+  const calls=[],settings={...env,...patch};
+  const fetch=async(input,init)=>{
+    const url=new URL(input),call={url,init};calls.push(call);assert.equal(init.method,'GET');assert.equal(init.redirect,'error');assert.equal(init.cache,'no-store');assert.equal(init.credentials,'omit');assert.equal(url.origin,'https://graph.facebook.com');assert.equal(url.searchParams.has('access_token'),false);assert.equal(init.headers.Authorization,`Bearer ${settings.MARKETING_META_ACCESS_TOKEN}`);
+    const custom=await override(call,calls);if(custom!==undefined)return custom instanceof Response?custom:Response.json(custom);
+    if(url.pathname.endsWith(`/act_${env.MARKETING_META_AD_ACCOUNT_ID}`))return Response.json(account());
+    if(url.pathname.endsWith('/insights'))return Response.json({data:[insight(url.searchParams.get('level'))]});
+    const resource=url.pathname.split('/').at(-1),level=resource==='campaigns'?'campaign':resource==='adsets'?'adset':'ad';
+    return Response.json({data:[{id:level==='campaign'?campaign:level==='adset'?adset:ad,account_id:env.MARKETING_META_AD_ACCOUNT_ID,name:`Objeto ${level}`,status:'PAUSED',effective_status:'PAUSED',...(level!=='campaign'?{campaign_id:campaign}:{}),...(level==='ad'?{adset_id:adset}:{}),...(level!=='ad'?{daily_budget:'50000',lifetime_budget:'0'}:{})}]});
+  };
+  return {calls,settings,adapter:createMarketingMetaAdapter({env:settings,fetch,now:()=>Date.parse('2026-11-28T15:00:00Z')}),fetch};
+}
+
+test('marketing requires its own explicit token, account, business and Graph version without WhatsApp fallbacks',async()=>{
+  assert.equal(readMarketingMetaConfig({CRM_WHATSAPP_ACCESS_TOKEN:'whatsapp-private-fixture'}),null);
+  for(const key of Object.keys(env)){const settings={...env,[key]:undefined},calls=[];assert.equal(readMarketingMetaConfig(settings),null);await assert.rejects(createMarketingMetaAdapter({env:settings,fetch:async()=>{calls.push(1);}}).verifyAccount(),{code:'MARKETING_META_NOT_CONFIGURED'});assert.equal(calls.length,0);}
+  for(const patch of [{MARKETING_META_AD_ACCOUNT_ID:'https://foreign.invalid'},{MARKETING_META_BUSINESS_ID:'../private'},{MARKETING_META_ACCESS_TOKEN:'token with space'},{MARKETING_META_GRAPH_API_VERSION:'latest'},{MARKETING_META_PAGE_ID:'unverified'}])assert.equal(readMarketingMetaConfig({...env,...patch}),null);
+  assert.equal(readMarketingMetaConfig({...env,MARKETING_META_AD_ACCOUNT_ID:`act_${env.MARKETING_META_AD_ACCOUNT_ID}`}).adAccountId,env.MARKETING_META_AD_ACCOUNT_ID);
+});
+
+test('the exact account and owning business, COP and real timezone are verified before any catalogue or insights read',async()=>{
+  for(const patch of [{id:'act_66000000000999'},{account_id:'66000000000999'},{business:{id:'55000000000999'}},{currency:'USD'},{timezone_name:'Fake/Timezone'}]){
+    const w=wire(call=>call.url.pathname.endsWith(`/act_${env.MARKETING_META_AD_ACCOUNT_ID}`)?{...account(),...patch}:undefined);
+    await assert.rejects(w.adapter.snapshot(range));assert.equal(w.calls.length,1);
+  }
+  const w=wire();assert.deepEqual(await w.adapter.verifyAccount(),{id:account().id,accountId:env.MARKETING_META_AD_ACCOUNT_ID,businessId:env.MARKETING_META_BUSINESS_ID,name:account().name,currency:'COP',timezoneName:'America/Bogota',accountStatus:1});
+});
+
+test('a read-only snapshot keeps true account reach separate from child rows and normalizes official messaging actions, not link clicks',async()=>{
+  const w=wire(),snapshot=await w.adapter.snapshot(range);assert.equal(w.calls.length,8);assert.equal(snapshot.syncedAt,'2026-11-28T15:00:00.000Z');assert.deepEqual(snapshot.range,range);assert.equal(snapshot.objects.length,3);assert.equal(snapshot.objects[0].dailyBudgetCop,50000,'COP offset is 1, never divided by 100');
+  const total=snapshot.insights.find(row=>row.level==='account'),one=snapshot.insights.find(row=>row.level==='ad');assert.equal(total.reach,6234);assert.equal(one.reach,5000);assert.equal(one.conversationsStarted,40);assert.equal(one.newMessagingContacts,25);assert.equal(one.costPerConversationCop,1250);assert.equal(one.cppCop,8020.532563);assert.equal(one.clicks,300);
+  for(const call of w.calls.filter(call=>call.url.pathname.endsWith('/insights'))){assert.deepEqual(JSON.parse(call.url.searchParams.get('time_range')),range);assert.equal(call.url.searchParams.get('time_increment'),'all_days');assert.equal(call.url.searchParams.get('use_unified_attribution_setting'),'true');assert.equal(call.url.searchParams.get('action_report_time'),'conversion');}
+  assert.equal(JSON.stringify(snapshot).includes(env.MARKETING_META_ACCESS_TOKEN),false);assert.equal(Object.hasOwn(w.adapter,'publish'),false);
+});
+
+test('missing, redacted, invalid or ambiguous metrics stay null; explicit zero is kept and first replies never substitute conversations started',async()=>{
+  const w=wire(call=>call.url.pathname.endsWith('/insights')?{data:[insight('ad',{spend:'',impressions:'NaN',reach:-1,clicks:null,frequency:undefined,cpc:'Infinity',cpm:undefined,cpp:undefined,ctr:undefined,actions:[{action_type:MARKETING_NEW_CONTACT_ACTION,value:'12'}],cost_per_action_type:[]})]}:undefined);
+  const [row]=await w.adapter.insights({...range,level:'ad'});for(const key of ['spendCop','impressions','reach','clicks','frequency','cpcCop','cpmCop','cppCop','ctr','conversationsStarted','costPerConversationCop'])assert.equal(row[key],null,key);assert.equal(row.newMessagingContacts,12);
+  const zero=wire(call=>call.url.pathname.endsWith('/insights')?{data:[insight('ad',{spend:'0',actions:[{action_type:MARKETING_CONVERSATION_ACTION,value:'0'}],cost_per_action_type:[]})]}:undefined);
+  assert.equal((await zero.adapter.insights({...range,level:'ad'}))[0].conversationsStarted,0);assert.equal((await zero.adapter.insights({...range,level:'ad'}))[0].costPerConversationCop,null);
+  const ambiguous=wire(call=>call.url.pathname.endsWith('/insights')?{data:[insight('ad',{actions:[{action_type:MARKETING_CONVERSATION_ACTION,value:'10'},{action_type:MARKETING_CONVERSATION_ACTION,value:'20'}],cost_per_action_type:[]})]}:undefined);
+  assert.equal((await ambiguous.adapter.insights({...range,level:'ad'}))[0].conversationsStarted,null);
+});
+
+test('conversation cost is derived only from actual same-row spend and started conversations when Meta omits the reported cost',async()=>{
+  const w=wire(call=>call.url.pathname.endsWith('/insights')?{data:[insight('ad',{cost_per_action_type:[]})]}:undefined);assert.equal((await w.adapter.insights({...range,level:'ad'}))[0].costPerConversationCop,1250);
+});
+
+test('cursor pagination rebuilds only the authorized endpoint and handles empty intermediate pages without following provider URLs',async()=>{
+  const w=wire(call=>{if(!call.url.pathname.endsWith('/campaigns'))return undefined;if(!call.url.searchParams.has('after'))return {data:[],paging:{cursors:{after:'cursor_1='},next:`https://graph.facebook.com/v27.0/act_${env.MARKETING_META_AD_ACCOUNT_ID}/campaigns?after=cursor_1%3D&access_token=untrusted-token&fields=private_field`}};assert.equal(call.url.searchParams.get('after'),'cursor_1=');assert.notEqual(call.url.searchParams.get('fields'),'private_field');return {data:[{id:campaign,account_id:env.MARKETING_META_AD_ACCOUNT_ID,name:'Página dos'}]};});
+  assert.equal((await w.adapter.campaigns()).length,1);assert.equal(w.calls.length,3);
+});
+
+test('foreign hosts, paths, duplicated/cyclic cursors and page limits cannot produce a partial successful catalogue',async()=>{
+  for(const next of ['https://foreign.invalid/steal?after=x',`https://graph.facebook.com/v27.0/act_123456789/campaigns?after=x`,`https://graph.facebook.com/v27.0/act_${env.MARKETING_META_AD_ACCOUNT_ID}/campaigns?after=x&after=y`,`https://graph.facebook.com/v27.0/act_${env.MARKETING_META_AD_ACCOUNT_ID}/campaigns?after=x&injected=query`]){
+    const w=wire(call=>call.url.pathname.endsWith('/campaigns')?{data:[],paging:{next}}:undefined);await assert.rejects(w.adapter.campaigns(),{code:'META_INVALID_RESPONSE'});assert.equal(w.calls.length,2);
+  }
+  const cycle=wire(call=>call.url.pathname.endsWith('/campaigns')?{data:[],paging:{next:`https://graph.facebook.com/v27.0/act_${env.MARKETING_META_AD_ACCOUNT_ID}/campaigns?after=x`}}:undefined);await assert.rejects(cycle.adapter.campaigns(),{code:'META_INVALID_RESPONSE'});assert.equal(cycle.calls.length,3);
+  const limit=wire(call=>call.url.pathname.endsWith('/campaigns')?{data:[],paging:{next:`https://graph.facebook.com/v27.0/act_${env.MARKETING_META_AD_ACCOUNT_ID}/campaigns?after=x`}}:undefined);await assert.rejects(createMarketingMetaAdapter({env,fetch:limit.fetch,maxPages:1}).campaigns(),{code:'META_PAGE_LIMIT'});
+});
+
+test('foreign-account rows, out-of-range dates and conflicting duplicate buckets fail closed',async()=>{
+  for(const patch of [{account_id:'66000000000999'},{account_currency:'USD'},{date_start:'2026-11-25'},{date_stop:'2026-12-01'},{ad_id:'unverified'}]){const w=wire(call=>call.url.pathname.endsWith('/insights')?{data:[insight('ad',patch)]}:undefined);await assert.rejects(w.adapter.insights({...range,level:'ad'}),{code:'META_INVALID_RESPONSE'});}
+  const w=wire(call=>call.url.pathname.endsWith('/insights')?{data:[insight(),insight('ad',{spend:'70000'})]}:undefined);await assert.rejects(w.adapter.insights({...range,level:'ad'}),{code:'META_INVALID_RESPONSE'});
+});
+
+test('invalid date/breakdown queries fail before HTTP; allowed breakdowns retain exact dates and dimension values',async()=>{
+  const w=wire();for(const patch of [{since:'2026-02-30'},{until:'2026-11-01'},{since:'2025-01-01'},{level:'customer'},{breakdowns:['email']},{breakdowns:['country','country']},{timeIncrement:7}])await assert.rejects(w.adapter.insights({...range,level:'ad',...patch}),error=>error.status===400);assert.equal(w.calls.length,0);
+  const breakdown=wire(call=>call.url.pathname.endsWith('/insights')?{data:[insight('ad',{publisher_platform:'instagram'})]}:undefined),[row]=await breakdown.adapter.insights({...range,level:'ad',breakdowns:['publisher_platform']});assert.deepEqual(row.breakdowns,{publisher_platform:'instagram'});assert.equal(row.since,range.since);assert.equal(row.until,range.until);
+});
+
+test('provider permissions and rate limits use bounded sanitized errors and never disclose token or provider body',async()=>{
+  for(const [status,code,expected,retryable]of [[400,190,'META_PERMISSION_REQUIRED',false],[403,200,'META_PERMISSION_REQUIRED',false],[429,4,'META_RATE_LIMIT',true],[503,2,'META_READ_FAILED',true]]){
+    const w=wire(()=>Response.json({error:{code,message:`private ${env.MARKETING_META_ACCESS_TOKEN}`}},{status,headers:{'retry-after':'999999'}}));
+    await assert.rejects(w.adapter.verifyAccount(),error=>{assert.equal(error.code,expected);assert.equal(error.retryable,retryable);assert.equal(error.retryAfterMs,3600000);assert.equal(error.message.includes('private'),false);assert.equal(error.message.includes(env.MARKETING_META_ACCESS_TOKEN),false);return true;});assert.equal(w.calls.length,1);
+  }
+});
+
+test('fetch and response-body deadlines are bounded, and changing the selected account invalidates an in-flight snapshot',async()=>{
+  let calls=0;await assert.rejects(createMarketingMetaAdapter({env,timeoutMs:10,fetch:async()=>{calls++;return new Promise(()=>{});}}).verifyAccount(),{code:'META_TIMEOUT'});assert.equal(calls,1);
+  await assert.rejects(createMarketingMetaAdapter({env,timeoutMs:10,fetch:async()=>new Response(new ReadableStream({start(){}}))}).verifyAccount(),{code:'META_TIMEOUT'});
+  const w=wire(call=>{if(call.url.pathname.endsWith(`/act_${env.MARKETING_META_AD_ACCOUNT_ID}`)){w.settings.MARKETING_META_AD_ACCOUNT_ID='66000000000999';return account();}});await assert.rejects(w.adapter.snapshot(range),{code:'META_SCOPE_CHANGED'});assert.equal(w.calls.length,1);
+});

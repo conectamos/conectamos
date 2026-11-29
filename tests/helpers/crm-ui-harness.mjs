@@ -46,6 +46,7 @@ export function renderWorkspace(name) {
   const actor = name.startsWith("admin") ? actors.admin : name.startsWith("auditor") ? actors.auditor : actors.advisor;
   const hasDetail = ["advisor-chat","advisor-contact","advisor-expired","advisor-uncertain","advisor-bogota","advisor-authors","advisor-author-missing","advisor-retired","admin-chat","admin-delete","admin-offline-chat","admin-retired-chat","auditor-chat"].includes(name);
   const data = inbox(actor), chat = detail(actor.central);
+  if(name.includes('-automatic-'))data.assignmentPolicy={mode:'automatic',version:2,updatedAt:'2026-11-28T17:00:00Z'};
   if (name === "advisor-empty") { data.conversations=[];data.total=0; }
   if (name.endsWith("-unread")) { data.conversations=[{...conversation,name:"Remitente nuevo · prueba",unreadCount:actor.central?1:7,waitingSince:null},{...conversation,id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",name:"Remitente leído · prueba",unreadCount:0}];data.total=2; }
   if (name === "advisor-pending") data.integration={configured:false,canSend:false,canTemplates:false,canAudio:false,message:"Conexión de WhatsApp pendiente: falta configuración propia."};
@@ -103,7 +104,7 @@ function visit(node, predicate) {
   return [...(predicate(node) ? [node] : []), ...visit(node.props?.children, predicate)];
 }
 const text = node => Array.isArray(node) ? node.map(text).join("") : node && typeof node === "object" ? text(node.props?.children) : typeof node === "string" || typeof node === "number" ? String(node) : "";
-export function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = []) {
+export function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = [], exportName = 'default') {
   const states = new Map(Object.entries(seeds).map(([key,value])=>[Number(key),value])), refs = [...refSeeds];
   const effects=[],callbacks=[];
   let stateIndex = 0, refIndex = 0, effectIndex=0, callbackIndex=0;
@@ -113,7 +114,7 @@ export function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = []) 
   imports["@/lib/crm-quick-replies"] = compile("lib/crm-quick-replies.ts", imports);
   imports["./crm-ui"]=compile(`${uiRoot}crm-ui.tsx`,imports);
   for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags","groups-workspace","photo-capture"]) imports[`./${name}`]={__esModule:true,default:()=>null};
-  const Component=compile(path,imports,globals).default;
+  const Component=compile(path,imports,globals)[exportName];
   const tree=()=>{stateIndex=0;refIndex=0;effectIndex=0;callbackIndex=0;return Component(props);};
   return {states,refs,effects,tree,nodes:predicate=>visit(tree(),predicate),html:()=>renderToStaticMarkup(tree()),updateProps(next){Object.assign(props,next);return tree();},async flush(){for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));},
     async click(label){const node=visit(tree(),node=>typeof node.props?.onClick==="function"&&text(node.props.children)===label)[0];if(!node||node.props.disabled)throw new Error(`Unavailable button: ${label}`);node.props.onClick();await this.flush();},
