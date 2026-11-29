@@ -15,7 +15,10 @@ test("broker CRM usa una conexión compartida y solo acepta notificaciones con c
   await delay(10); assert.equal(connections, 1); assert.deepEqual(queries, [`LISTEN ${CRM_REALTIME_CHANNEL}`]);
   handlers.notification({ channel: CRM_REALTIME_CHANNEL, payload: JSON.stringify({ conversationId: id, previousProfileId: null, currentProfileId: 2, text: "private" }) });
   handlers.notification({ channel: CRM_REALTIME_CHANNEL, payload: JSON.stringify({ conversationId: "invalid", previousProfileId: null, currentProfileId: 2 }) });
+  handlers.notification({ channel: CRM_REALTIME_CHANNEL, payload: JSON.stringify({ kind: "groups", text: "private" }) });
+  handlers.notification({ channel: CRM_REALTIME_CHANNEL, payload: JSON.stringify({ kind: "groups" }) });
   assert.equal(a.filter(e => e.kind === "change").length, 1); assert.equal(b.filter(e => e.kind === "change").length, 1);
+  assert.equal(a.filter(e => e.kind === "groups").length, 1); assert.equal(b.filter(e => e.kind === "groups").length, 1);
   assert.equal(JSON.stringify(a).includes("private"), false);
   offA(); offB(); broker.close(); await delay(1); assert.equal(ended, 1);
 });
@@ -41,4 +44,33 @@ test("SSE vuelve a autorizar antes de cada frame y cierra tras revocación", asy
   await reader.read(); emit({ kind: "connected" });
   assert.match(new TextDecoder().decode((await reader.read()).value), /event: unauthorized/);
   assert.equal((await reader.read()).done, true); assert.equal(removed, true);
+});
+
+test("SSE manda invalidaciones de grupos solo al equipo autorizado y refresca tras cambios de membresía", async () => {
+  const { createCrmRealtimeStream } = load().load("lib/crm-realtime.ts");
+  let emit, enabled = false, groupChecks = 0;
+  const broker = { connected: () => true, subscribe: callback => { emit = callback; return () => {}; } };
+  const signal = new AbortController();
+  const reader = createCrmRealtimeStream({
+    actor, signal: signal.signal, broker, authorize: async () => {},
+    authorizeGroups: async () => { groupChecks++; if (!enabled) throw new Error("No pertenece al equipo"); },
+    heartbeatMs: 5000,
+  }).getReader();
+  const read = async () => new TextDecoder().decode((await reader.read()).value);
+  await read();
+  emit({ kind: "groups" });
+  await delay(65);
+  assert.equal(groupChecks, 1);
+  emit({ kind: "connected" });
+  assert.match(await read(), /^event: ready/);
+  assert.match(await read(), /^event: invalidate/);
+  enabled = true;
+  emit({ kind: "groups" });
+  assert.equal(await read(), "event: groups\ndata: {}\n\n");
+  assert.equal(groupChecks, 2);
+  enabled = false;
+  emit({ kind: "team" });
+  assert.equal(await read(), "event: groups\ndata: {}\n\n");
+  assert.equal(groupChecks, 2);
+  signal.abort(); await reader.cancel();
 });

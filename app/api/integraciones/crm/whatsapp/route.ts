@@ -1,6 +1,8 @@
 import { createMetaAttentionAdapter, META_ATTENTION_MAX_WEBHOOK_BYTES } from "@/lib/crm-meta";
 import { crmHttpError, crmJson, readCrmBody } from "@/lib/crm-http";
 import { crmStore } from "@/lib/crm-storage";
+import { parseCrmGroupWebhook, readCrmGroupsConfig } from "@/lib/crm-groups-meta";
+import { crmGroupsStore } from "@/lib/crm-groups-storage";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
@@ -14,6 +16,12 @@ export async function POST(request: Request) {
     const raw = await readCrmBody(request, META_ATTENTION_MAX_WEBHOOK_BYTES);
     const events = createMetaAttentionAdapter().parseWebhook(raw, request.headers.get("x-hub-signature-256"));
     if (events.messages.length || events.statuses.length || events.echoes?.length) await crmStore.ingest(events);
+    const config = readCrmGroupsConfig();
+    if (config) {
+      // The same Meta app signs both lines. The direct adapter has already verified the raw bytes.
+      const groups = parseCrmGroupWebhook(raw, config.scope);
+      if (groups.messages.length || groups.statuses.length || groups.availability.length) await crmGroupsStore.ingest(groups);
+    }
     return crmJson({ ok: true });
   } catch (error) { return crmHttpError(error); }
 }

@@ -74,6 +74,21 @@ Esta ampliación requiere añadir la columna nullable `CrmConversation.customNam
 
 El número conservado en WhatsApp Business puede participar en grupos desde el celular. En esta modalidad de coexistencia, Meta no sincroniza los grupos con Cloud API: el CRM no ofrece recepción ni envío a esos grupos con firma del asesor. Véase la [comparación oficial de funciones de Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users#feature-comparison).
 
+## Grupos de WhatsApp
+
+El apartado **Grupos** admite un grupo autorizado de la cuenta de WhatsApp separada de CONECTAMOS. Administración central, auditoría y asesores activos incorporados a Equipo pueden consultar sus mensajes y responder con texto. La API revalida sesión, perfil y pertenencia al equipo. El autor se toma de la sesión del CRM, se conserva en el historial y se añade al texto de WhatsApp. Los mensajes recibidos muestran el nombre del participante cuando Meta lo proporciona.
+
+`CrmGroup` y `CrmGroupMessage` se agregan mediante `npm run db:apply-crm`. El webhook compartido valida la firma de Meta y separa los eventos por cuenta, número y grupo. El historial y los estados de envío se guardan en esas tablas. La clave de intento evita un segundo envío ante un reintento del navegador. Los cambios se anuncian por SSE tras verificar acceso y los eventos de estado se aplican al mismo grupo. Los grupos quedan fuera de la asignación de clientes, las etapas y las métricas comerciales.
+
+La pantalla indica que falta conectar el grupo hasta que se configure un grupo real. Este alcance admite respuestas de texto dentro de la ventana de atención entre Meta y el grupo. La comprobación de entrega individual por participante, el envío de adjuntos, la administración de miembros y la creación del grupo desde el CRM quedan fuera de esta primera versión.
+
+### Activación del grupo real
+
+1. Confirmar que Meta concedió el estado Cuenta empresarial oficial para la línea separada de Cloud API. Crear el grupo con la API de Meta y conservar su identificador real. [Requisitos de cuenta oficial](https://developers.facebook.com/documentation/business-messaging/whatsapp/official-business-accounts) · [Creación del grupo](https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/get-started)
+2. Configurar `CRM_WHATSAPP_GROUPS_WABA_ID`, `CRM_WHATSAPP_GROUPS_PHONE_NUMBER_ID`, `CRM_WHATSAPP_GROUPS_GROUP_ID` y `CRM_WHATSAPP_GROUPS_NAME` en Railway. Los identificadores de cuenta y número deben ser distintos a los del canal individual. El mismo callback `/api/integraciones/crm/whatsapp` recibe los eventos firmados de CONECTAMOS CRM. Asociar la aplicación a la nueva cuenta y configurar los campos de webhook de grupos en Meta.
+3. Usar `CRM_WHATSAPP_GROUPS_ACCESS_TOKEN` con alcance a la cuenta y número nuevos y una `CRM_WHATSAPP_GRAPH_API_VERSION` compatible. Mantener `CRM_WHATSAPP_GROUPS_SEND_ENABLED` desactivado hasta validar el grupo y su recepción real. Invitar a los integrantes por el flujo de Meta.
+4. Verificar un mensaje entrante y responder desde dos cuentas de asesor. Comprobar el nombre y el texto en el CRM y en WhatsApp, la revocación por retiro de Equipo y los estados de entrega del grupo. Habilitar envíos reales requiere la validación de la cuenta oficial, la línea y el grupo, además de una ventana de atención vigente.
+
 ## Tablero y eliminación definitiva
 
 La navegación distingue Bandeja, Tablero y Equipo. El tablero consulta `GET /api/crm/board`, sin derivar sus totales de las primeras conversaciones de la bandeja. Cada etapa tiene total y página propios; la respuesta conserva totales para las siete etapas. Cambiar de página o recibir una actualización mantiene la posición de cada columna. El selector accesible Mover a etapa usa el mismo PATCH versionado e idempotente de gestión comercial; una respuesta antigua no sustituye al refresco más reciente. El asesor retirado sólo consulta su historial cerrado y no recibe controles de movimiento activos.
@@ -106,7 +121,7 @@ npm run db:apply-crm
 npm run build
 ```
 
-`db:apply-crm` ejecuta SQL aditivo y repetible en una transacción, con bloqueo de instalación y verificación posterior. El esquema actual tiene trece tablas: `CrmAdvisor`, `CrmRoundRobin`, `CrmConversation`, `CrmContactAlias`, `CrmMessage`, `CrmNote`, `CrmTask`, `CrmQuickReply`, `CrmAudit`, `CrmRequest`, `CrmReply`, `CrmResponseSample` y `CrmDeletedEvent`. La actualización añadió también `CrmConversation.deletedAt`. El predeploy de `7a82ec4b-56ac-4938-b5ce-0f2e8204cfb0` ya aplicó y verificó este cambio: `CRM CONECTAMOS: 13 tablas y 3 triggers verificados`. No altera tablas financieras ni ejecuta DDL desde peticiones.
+`db:apply-crm` ejecuta SQL aditivo y repetible en una transacción, con bloqueo de instalación y verificación posterior. El esquema de conversaciones individuales comprende `CrmAdvisor`, `CrmRoundRobin`, `CrmConversation`, `CrmContactAlias`, `CrmMessage`, `CrmNote`, `CrmTask`, `CrmQuickReply`, `CrmAudit`, `CrmRequest`, `CrmReply`, `CrmResponseSample` y `CrmDeletedEvent`. Grupos suma `CrmGroup` y `CrmGroupMessage` al mismo proceso de instalación, para un total de quince tablas verificadas. Las tablas financieras quedan fuera de esta migración. El DDL se ejecuta al desplegar.
 
 El predeploy de producción conserva los pasos de CIERRE y PayJoy y ejecuta `db:apply-crm`. `db push` no sustituye el SQL porque no instala funciones/triggers. Los modelos Prisma reflejan las relaciones para evitar eliminarlas en cambios posteriores. La pertenencia al equipo reutiliza `CrmAdvisor.enabled` y `CrmRoundRobin` se conserva sin asignar chats. La versión manual anterior no necesitó DDL nuevo; esta actualización de borrado sí requiere la ampliación aditiva descrita arriba.
 
@@ -168,7 +183,7 @@ Contratos: [colección oficial WhatsApp de Meta](https://www.postman.com/meta/wh
 | Pruebas/QA | `tests/crm-*.test.mjs`, `crm-test-helpers.mjs`, `tests/helpers/crm-ui-harness.mjs`, `crm-composer-harness.mjs`, `scripts/render-crm-ui-qa.mjs`; regresiones de sesión, bodega y navegación |
 | Operación | `package.json`, `package-lock.json`, `DEPLOYMENT-RAILWAY.md`, este informe y revisión técnica |
 
-Inventario completo: [CRM_ARCHIVOS.txt](CRM_ARCHIVOS.txt), con 96 archivos del CRM. La actualización funcional `4883bbbfe0f1288c6a877576e4b0945035930d14` modifica o añade 31 de ellos; su lista exacta está en [CRM_DESPLIEGUE_PRODUCCION.md](CRM_DESPLIEGUE_PRODUCCION.md). No se confunde el inventario acumulado con el tamaño de ese commit. También se adaptó `tests/proveedores-recibo-build.cjs` para verificar el generador PDF compilado con Turbopack y Webpack conservando sus comprobaciones. El harness de ventas se ajustó al import de permisos introducido previamente por CIERRE; no se modificaron su página ni sus reglas financieras.
+El [inventario completo de archivos del CRM](CRM_ARCHIVOS.txt) incluye las ampliaciones posteriores. La actualización funcional `4883bbbfe0f1288c6a877576e4b0945035930d14` modifica o añade 31 archivos detallados en [CRM_DESPLIEGUE_PRODUCCION.md](CRM_DESPLIEGUE_PRODUCCION.md). También se adaptó `tests/proveedores-recibo-build.cjs` para verificar el generador PDF compilado con Turbopack y Webpack conservando sus comprobaciones. El harness de ventas se ajustó al import de permisos introducido previamente por CIERRE.
 
 La modificación previa en `tests/payjoy-dapta-ui.test.mjs` y los archivos preexistentes sin seguimiento no pertenecen a este trabajo.
 

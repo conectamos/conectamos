@@ -106,6 +106,29 @@ CREATE TABLE IF NOT EXISTS "CrmResponseSample" (
   seconds DOUBLE PRECISION NOT NULL CHECK(seconds>=0), "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS "CrmResponseSample_profile_idx" ON "CrmResponseSample"("profileId","createdAt");
+-- Groups pilot is isolated from individual customers, assignment and sales.
+CREATE TABLE IF NOT EXISTS "CrmGroup" (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "wabaId" TEXT NOT NULL, "phoneNumberId" TEXT NOT NULL,
+  "groupId" TEXT NOT NULL, name TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended','deleted')),
+  "statusAt" TIMESTAMPTZ(3), "lastInboundAt" TIMESTAMPTZ(3),
+  "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT now(), "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT now(),
+  UNIQUE("wabaId","phoneNumberId","groupId")
+);
+CREATE TABLE IF NOT EXISTS "CrmGroupMessage" (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "groupRecordId" UUID NOT NULL REFERENCES "CrmGroup"(id) ON DELETE RESTRICT,
+  wamid TEXT, direction TEXT NOT NULL CHECK(direction IN ('inbound','outbound')),
+  author TEXT NOT NULL, "participantId" TEXT, text TEXT NOT NULL,
+  "sentAt" TIMESTAMPTZ(3) NOT NULL,
+  "deliveryStatus" TEXT NOT NULL CHECK("deliveryStatus" IN ('queued','sending','accepted','sent','delivered','read','failed','uncertain')),
+  "deliveryAt" TIMESTAMPTZ(3), "actorKey" TEXT, "requestId" UUID, fingerprint TEXT,
+  "sendStartedAt" TIMESTAMPTZ(3), "postStartedAt" TIMESTAMPTZ(3), "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT now(),
+  UNIQUE("groupRecordId",wamid), UNIQUE("groupRecordId","actorKey","requestId"),
+  CHECK(fingerprint IS NULL OR fingerprint ~ '^[a-f0-9]{64}$'),
+  CHECK((direction='inbound' AND "participantId" IS NOT NULL AND "actorKey" IS NULL AND "requestId" IS NULL AND fingerprint IS NULL AND "sendStartedAt" IS NULL AND "postStartedAt" IS NULL)
+    OR (direction='outbound' AND "participantId" IS NULL AND "actorKey" IS NOT NULL AND "requestId" IS NOT NULL AND fingerprint IS NOT NULL AND "sendStartedAt" IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS "CrmGroupMessage_group_sent_idx" ON "CrmGroupMessage"("groupRecordId","sentAt",id);
 -- Notification metadata contains no customer text, numbers, names or tokens.
 CREATE OR REPLACE FUNCTION conectamos_crm_conversation_notify() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

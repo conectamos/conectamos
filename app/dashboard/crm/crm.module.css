@@ -157,6 +157,21 @@
 .tags button { display:grid; flex-shrink:0; place-items:center; min-width:44px; min-height:44px; font-size:18px; cursor:pointer; }
 .tagCatalogError { display:grid; gap:8px; margin-top:10px; }
 .tagCatalogError > button { justify-self:start; }
+.groupsWorkspace { display:grid; grid-template-columns:250px minmax(0,1fr); min-height:600px; height:70dvh; max-height:1000px; overflow:hidden; border:1px solid #e2e8f0; border-radius:16px; background:#fff; }
+.groupSummary { display:flex; flex-direction:column; align-items:flex-start; gap:16px; min-width:0; padding:20px; border-right:1px solid #e2e8f0; }
+.groupSummary h2 { display:flex; align-items:center; gap:8px; margin:0; font-size:20px; font-weight:800; }
+.groupSummary > p { margin:0; color:#64748b; font-size:13px; line-height:1.6; }
+.groupSelected { display:grid; gap:6px; width:100%; padding:14px; border:1px solid #fecaca; border-radius:10px; background:#fef2f2; overflow-wrap:anywhere; }
+.groupSelected span { color:#64748b; font-size:12px; }
+.groupChat { display:flex; flex-direction:column; min-width:0; min-height:0; }
+.groupChat > .errorText,.groupChat > .notice { margin:12px 16px; }
+.groupHeader { padding:18px 20px; border-bottom:1px solid #e2e8f0; }
+.groupHeader h2 { margin:0; font-size:18px; font-weight:800; overflow-wrap:anywhere; }
+.groupHeader p { margin:6px 0 0; color:#64748b; font-size:12px; line-height:1.6; }
+.groupMessageLabel { display:block; margin-bottom:8px; font-size:12px; font-weight:700; }
+.groupRecovery { padding:0 16px 16px; }
+.groupRecovery > p { margin:8px 0; }
+@media(max-width:650px) { .groupsWorkspace { display:flex; flex-direction:column; height:auto; max-height:none; } .groupSummary { flex-direction:row; flex-wrap:wrap; align-items:center; padding:16px; border:0; border-bottom:1px solid #e2e8f0; } .groupSummary > p { flex-basis:100%; } .groupSummary > .button { margin-left:auto; } .groupSelected { flex-basis:100%; } .groupChat { min-height:540px; height:70dvh; } .groupHeader { padding:16px; } }
 .note { border-bottom:1px dashed #e2e8f0; padding:12px 0; }
 .note p { font-size:13px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
 .note small,.task small { display:block; color:#64748b; font-size:12px; line-height:1.5; margin-top:5px; }

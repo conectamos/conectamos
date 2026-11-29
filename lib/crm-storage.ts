@@ -77,7 +77,7 @@ async function audit(tx:CrmDb,actor:CrmActor|string,action:string,id:string|null
   await tx.$queryRawUnsafe(`INSERT INTO "CrmAudit"("conversationId","actorKey",action,metadata,"createdAt") VALUES($1::uuid,$2,$3,$4::jsonb,COALESCE($5::timestamptz,now())) RETURNING id`,id,typeof actor==="string"?actor:actor.key,action,JSON.stringify(metadata),at??null);
 }
 /** Re-check DB roles, active session and scope, even after a valid HTTP cookie. */
-async function currentActor(tx:CrmDb,actor:CrmActor,now:Date,membershipWrite=false) {
+export async function currentActor(tx:CrmDb,actor:CrmActor,now:Date,membershipWrite=false) {
   assertCrmActor(actor);
   const [user]=await tx.$queryRawUnsafe<{role:string;sessionKey:string|null;lastSeen:Date|string|null}[]>(`SELECT upper(trim(r.nombre)) AS role,u."activeSessionKey" AS "sessionKey",u."activeSessionLastSeenAt" AS "lastSeen"
     FROM "Usuario" u JOIN "Rol" r ON r.id=u."rolId" JOIN "Sede" s ON s.id=u."sedeId"
@@ -104,7 +104,7 @@ async function isTeamMember(tx:CrmDb,actor:CrmActor):Promise<boolean> {
   const [row]=await tx.$queryRawUnsafe<{enabled:boolean}[]>(`SELECT enabled FROM "CrmAdvisor" WHERE "profileId"=$1`,actor.profileId);
   return row?.enabled===true;
 }
-async function assertTeamMember(tx:CrmDb,actor:CrmActor) {
+export async function assertTeamMember(tx:CrmDb,actor:CrmActor) {
   if(!await isTeamMember(tx,actor))throw new CrmError("Este asesor no forma parte del equipo CRM. Solicita su incorporación al administrador.",403,"CRM_ADVISOR_NOT_IN_TEAM");
 }
 const previewSql=`(SELECT CASE WHEN m.text<>'' THEN left(m.text,160) ELSE COALESCE(m.attachment->>'fileName',CASE m.attachment->>'kind' WHEN 'image' THEN 'Imagen' WHEN 'audio' THEN 'Audio' WHEN 'video' THEN 'Video' WHEN 'document' THEN 'Documento' WHEN 'sticker' THEN 'Sticker' ELSE '' END) END FROM "CrmMessage" m WHERE m."conversationId"=c.id ORDER BY m."sentAt" DESC,m.id DESC LIMIT 1)`;

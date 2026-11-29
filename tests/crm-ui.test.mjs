@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderWorkspace, renderSalesRole, stages, actors, ROOT, clientNameProbe, workspaceRenameProbe, financialTagsProbe, financialOptions, workspaceSectionProbe } from "./helpers/crm-ui-harness.mjs";
+import { renderWorkspace, renderSalesRole, stages, actors, ROOT, clientNameProbe, workspaceRenameProbe, financialTagsProbe, financialOptions, workspaceSectionProbe, groupsProbe, groupFixture } from "./helpers/crm-ui-harness.mjs";
 import { teamPanelProbe, workspaceAvailabilityProbe } from "./helpers/crm-composer-harness.mjs";
 
 test("asesor sólo recibe navegación CRM en el perfil VENDEDOR",()=>{
@@ -290,4 +290,50 @@ test("lecturas tardías de lista o detalle no reintroducen un chat que cerró ni
     await q.runDetail();await q.click("Cerrados");await q.runDetail();q.setStatus("closed");await q.runList();q.selectCurrent();await q.runDetail();assert.equal(q.states.get(1).conversation.status,"closed");
     resolveDetail();await q.flush();assert.equal(q.states.get(8),"closed");assert.equal(q.states.get(1).conversation.status,"closed");assert.equal(q.states.get(16)[q.otherId].text,"Borrador de otro cliente");
   }finally{q.dispose();}
+});
+
+test("Grupos ofrece navegación al equipo vigente y una conexión pendiente sin nombres ni mensajes inventados",()=>{
+  for(const role of ["advisor","admin","auditor"])assert.match(renderWorkspace(`${role}-chat`),/>Grupos<\/button>/);
+  assert.doesNotMatch(renderWorkspace("advisor-retired"),/>Grupos<\/button>/);
+  const pending=groupsProbe({data:{configured:false,group:null,messages:[],hasMore:false}});
+  assert.match(pending.html(),/Conexión de grupos pendiente/);assert.doesNotMatch(pending.html(),/Grupo piloto|Participante · prueba|<textarea/);
+  const p=groupsProbe();assert.match(p.html(),/aria-label="Mensajes del grupo"/);assert.match(p.html(),/Participante<\/span><strong>Participante · prueba/);
+  assert.match(p.html(),/Enviado por<\/span><strong>Asesora remitente · prueba/);assert.match(p.html(),/Asesor: Asesora remitente/);assert.match(p.html(),/Leído por un participante/);
+  assert.equal(p.nodes(node=>node.type==="input"&&node.props.type==="file").length,0);
+  p.updateProps({enabled:false});assert.doesNotMatch(p.html(),/Mensaje entrante del fixture|Asesora remitente|<textarea/);
+});
+test("Grupos sólo confirma la respuesta real y recupera una respuesta perdida con el mismo cuerpo al volver al apartado",async()=>{
+  let finish,posted=false;const ack=new Promise(resolve=>{finish=resolve;}),message={...groupFixture.messages[1],id:"group-confirmed-reply",deliveryStatus:"accepted"};
+  const p=groupsProbe({respond:(request,body)=>request.method==="POST"?ack:posted?{...groupFixture,messages:[...groupFixture.messages,message]}:body});
+  await p.input("   Respuesta del asesor   ");const submit=p.nodes(node=>node.type==="form")[0].props.onSubmit;submit({preventDefault(){}});submit({preventDefault(){}});await p.flush();
+  assert.equal(p.calls.filter(call=>call.method==="POST").length,1);assert.doesNotMatch(p.html(),/WhatsApp aceptó el mensaje/);assert.equal(p.nodes(node=>node.type==="textarea")[0].props.disabled,true);
+  posted=true;finish({message});await p.flush();assert.equal(p.recovery.current.attempt,null);assert.equal(p.recovery.current.text,"");assert.match(p.html(),/WhatsApp aceptó el mensaje/);
+  const body=JSON.parse(p.calls.find(call=>call.method==="POST").body);assert.deepEqual(Object.keys(body).sort(),["groupId","requestId","text"]);assert.equal(body.groupId,groupFixture.group.id);assert.equal(body.text,"Respuesta del asesor");assert.match(body.requestId,/^[a-f\d-]{36}$/i);
+  const first=groupsProbe({respond:request=>{if(request.method==="POST")throw new Error("Respuesta perdida");return groupFixture;}});await first.input("Mismo intento");await first.submit();const firstBody=first.calls.find(call=>call.method==="POST").body,recovery=first.recovery;first.unmount();
+  const second=groupsProbe({recovery,respond:(request,base)=>request.url.includes("?")?{message:null}:request.method==="POST"?{message}:base});
+  await second.click("Consultar estado");assert.match(second.html(),/Aún no hay registro/);const query=new URL(second.calls[0].url,"https://qa.invalid").searchParams;assert.equal(query.get("groupId"),JSON.parse(firstBody).groupId);assert.equal(query.get("requestId"),JSON.parse(firstBody).requestId);
+  await second.click("Reintentar mismo envío");assert.equal(second.calls.find(call=>call.method==="POST").body,firstBody);assert.equal(second.recovery.current.attempt,null);
+});
+test("Grupos conserva ambigüedad, permite corregir rechazos previos y consulta el intento aunque se cierre la ventana",async()=>{
+  for(const [status,code] of [[400,"INVALID_INPUT"],[409,"GROUP_WINDOW_CLOSED"],[409,"GROUP_SUSPENDED"],[409,"GROUP_DELETED"]]){
+    const p=groupsProbe({respond:()=>Response.json({error:"Rechazo previo al envío",code},{status})});await p.input("Texto para corregir");await p.submit();assert.equal(p.recovery.current.attempt,null);assert.equal(p.nodes(node=>node.type==="textarea")[0].props.disabled,false);
+  }
+  let attempt=0;const p=groupsProbe({respond:(request,base)=>request.url.includes("?")?{message:{...groupFixture.messages[1],deliveryStatus:"accepted"}}:request.method==="POST"?++attempt===1?null:Response.json({error:"Ventana cerrada",code:"GROUP_WINDOW_CLOSED"},{status:409}):base});
+  await p.input("Conservar solicitud incierta");await p.submit();const id=p.recovery.current.attempt.requestId;await p.click("Reintentar mismo envío");assert.equal(p.recovery.current.attempt.requestId,id);
+  p.setInbox({...groupFixture,group:{...groupFixture.group,canSend:false,reason:"Ventana cerrada"}});await p.click("Consultar estado");assert.equal(p.recovery.current.attempt,null);assert.equal(p.calls.filter(call=>call.method==="POST").length,2);
+});
+test("Grupos no redirige borradores si cambia el grupo y borra contenido al revocar acceso o llegar una respuesta vieja",async()=>{
+  const p=groupsProbe();await p.input("Texto del grupo anterior");const submit=p.nodes(node=>node.type==="form")[0].props.onSubmit;
+  p.setInbox({...groupFixture,group:{...groupFixture.group,id:"different-group-fixture",name:"Otro grupo real del fixture"}});submit({preventDefault(){}});await p.flush();assert.deepEqual(p.calls,[]);assert.match(p.html(),/No lo enviaremos al grupo actual/);
+  await p.click("Descartar borrador local");assert.equal(p.recovery.current.text,"");assert.match(p.html(),/El historial y el estado del envío se conservan/);assert.deepEqual(p.calls,[]);
+  for(const status of [401,403]){const denied=groupsProbe({respond:()=>Response.json({error:"Acceso revocado"},{status})});await denied.input("Borrador protegido");await denied.click("Actualizar grupo");assert.equal(denied.recovery.current,null);assert.doesNotMatch(denied.html(),/Mensaje entrante del fixture|Asesora remitente|Borrador protegido/);assert.match(denied.html(),/Acceso revocado/);}
+  let finish;const delayed=groupsProbe({respond:()=>new Promise(resolve=>{finish=resolve;})});const load=delayed.click("Actualizar grupo");await delayed.flush();delayed.updateProps({enabled:false});await delayed.runLoad();finish(groupFixture);await load;await delayed.flush();assert.doesNotMatch(delayed.html(),/Asesora remitente|Mensaje entrante del fixture/);
+});
+test("Grupos limita sondeos visibles y sólo consulta el estado de un intento pendiente con SSE conectado",async()=>{
+  const intervals=new Map(),listeners=new Map();let visible="hidden",timer=0;
+  const environment={setInterval:(callback,ms)=>{const id=++timer;intervals.set(id,{callback,ms});return id;},clearInterval:id=>intervals.delete(id),document:{get visibilityState(){return visible;},addEventListener:(name,callback)=>listeners.set(name,callback),removeEventListener:name=>listeners.delete(name)},window:{addEventListener(){},removeEventListener(){}},navigator:{onLine:true}};
+  const p=groupsProbe({environment});p.updateProps({connected:false});const cleanup=p.effects[2].callback();assert.equal([...intervals.values()][0].ms,20000);[...intervals.values()][0].callback();await p.flush();assert.deepEqual(p.calls,[]);
+  visible="visible";[...intervals.values()][0].callback();await p.flush();assert.equal(p.calls[0].method,"GET");cleanup();
+  const recovery={current:{actorKey:actors.advisor.key,groupId:groupFixture.group.id,text:"Pendiente",attempt:{groupId:groupFixture.group.id,requestId:"88888888-8888-4888-8888-888888888888",text:"Pendiente",messageId:null,failed:false,ambiguous:true}}};
+  const q=groupsProbe({recovery,environment,respond:()=>({message:null})});q.tree();const stop=q.effects[3].callback();assert.equal([...intervals.values()][0].ms,10000);[...intervals.values()][0].callback();await q.flush();assert.equal(q.calls[0].method,"GET");assert.match(q.calls[0].url,/requestId=/);assert.equal(q.calls.filter(call=>call.method==="POST").length,0);stop();
 });

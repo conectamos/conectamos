@@ -60,10 +60,10 @@ export function renderWorkspace(name) {
     chat.messages.push({...chat.messages[1],id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",author:actors.advisor.name,text:"Otro mensaje de la misma persona."});
   }
   const fixtureStates = {0:data,1:hasDetail?chat:null,2:hasDetail?id:null,4:actor.central?"all":"mine",8:name.endsWith("-team")?"team":["advisor-retired","admin-retired-chat"].includes(name)?"closed":"inbox",9:name==="advisor-contact",10:false,11:false,19:"connected",21:now};
-  if (name.endsWith("-board")) { fixtureStates[8]="board";fixtureStates[22]=boardFixture(actor); }
-  if (name==="advisor-retired-board") { data.team=[];fixtureStates[22]=boardFixture(actor);fixtureStates[22].columns[0].conversations[0].status="closed"; }
-  if (name === "admin-remove-team") fixtureStates[23] = team[0];
-  if (name === "admin-delete") fixtureStates[22] = true;
+  if (name.endsWith("-board")) { fixtureStates[8]="board";fixtureStates[23]=boardFixture(actor); }
+  if (name==="advisor-retired-board") { data.team=[];fixtureStates[23]=boardFixture(actor);fixtureStates[23].columns[0].conversations[0].status="closed"; }
+  if (name === "admin-remove-team") fixtureStates[24] = team[0];
+  if (name === "admin-delete") fixtureStates[23] = true;
   if (name === "advisor-uncertain") fixtureStates[16] = {[id]:{text:"Borrador de prueba sin resultado confirmado",file:null,quote:null,requestId:"88888888-8888-4888-8888-888888888888",version:4,locked:true,outcome:"pending",error:"Envío pendiente de confirmación."}};
   let call = 0;
   const mockReact = {...React,useState:init => {const index=call++;return [Object.hasOwn(fixtureStates,index)?fixtureStates[index]:typeof init==="function"?init():init,()=>{}];},useEffect(){},useRef:initial=>({current:initial}),useCallback:callback=>callback};
@@ -78,6 +78,7 @@ export function renderWorkspace(name) {
   imports["./delete-conversation"] = compile(`${uiRoot}delete-conversation.tsx`,imports);
   imports["./client-name-editor"] = compile(`${uiRoot}client-name-editor.tsx`,imports);
   imports["./financial-tags"] = compile(`${uiRoot}financial-tags.tsx`,imports);
+  imports["./groups-workspace"] = compile(`${uiRoot}groups-workspace.tsx`,imports);
   imports["@/lib/crm-template-types"] = compile("lib/crm-template-types.ts",{});
   imports["./template-composer"] = compile(`${uiRoot}template-composer.tsx`,imports);
   const Component = compile(`${uiRoot}workspace.tsx`,imports).default;
@@ -107,7 +108,7 @@ function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = []) {
   const hooks = { ...React, useState(initial) { const index=stateIndex++; if(!states.has(index)) states.set(index,typeof initial==="function"?initial():initial); return [states.get(index),next=>states.set(index,typeof next==="function"?next(states.get(index)):next)]; }, useRef(initial) { const index=refIndex++; return refs[index] ||= {current:initial}; }, useEffect(callback,deps){effects[effectIndex++]={callback,deps};},useCallback(callback,deps){const index=callbackIndex++,previous=callbacks[index];if(previous&&sameDeps(previous.deps,deps))return previous.callback;callbacks[index]={callback,deps};return callback;} };
   const imports={...modules(),react:hooks,"@/lib/crm-types":constantModule};
   imports["./crm-ui"]=compile(`${uiRoot}crm-ui.tsx`,imports);
-  for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags"]) imports[`./${name}`]={__esModule:true,default:()=>null};
+  for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags","groups-workspace"]) imports[`./${name}`]={__esModule:true,default:()=>null};
   const Component=compile(path,imports,globals).default;
   const tree=()=>{stateIndex=0;refIndex=0;effectIndex=0;callbackIndex=0;return Component(props);};
   return {states,refs,effects,tree,nodes:predicate=>visit(tree(),predicate),html:()=>renderToStaticMarkup(tree()),updateProps(next){Object.assign(props,next);return tree();},async flush(){for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));},
@@ -123,6 +124,14 @@ export function financialTagsProbe({tags=["Etiqueta histórica · prueba"],optio
   const actions=[],props={conversation:{...conversation,tags},options,optionsError,loading,canManage,busy,retry:()=>actions.push({retry:true}),mutate:async input=>{actions.push(input);return mutate?mutate(input):result;}};
   const p=hookProbe(`${uiRoot}financial-tags.tsx`,props);
   return {...p,actions,async choose(value){const select=p.nodes(node=>node.type==="select")[0];if(!select||select.props.disabled)throw new Error("Financial selector unavailable");select.props.onChange({target:{value:String(value)}});await p.flush();},async submit(){const form=p.nodes(node=>node.type==="form")[0];if(!form)throw new Error("Financial tag form unavailable");form.props.onSubmit({preventDefault(){}});await p.flush();},async remove(tag){const button=p.nodes(node=>node.props?.["aria-label"]===`Quitar etiqueta ${tag}`)[0];if(!button||button.props.disabled)throw new Error("Tag removal unavailable");button.props.onClick();await p.flush();}};
+}
+export const groupFixture = {configured:true,group:{id:"opaque-group-id-fixture",name:"Grupo piloto · prueba aislada",canSend:true,reason:null},messages:[{id:"inbound-group-fixture",direction:"inbound",author:"Participante · prueba",text:"Mensaje entrante del fixture aislado",sentAt:"2026-11-28T16:58:00Z",deliveryStatus:"delivered"},{id:"outbound-group-fixture",direction:"outbound",author:"Asesora remitente · prueba",text:"Asesor: Asesora remitente · prueba\nRespuesta registrada",sentAt:"2026-11-28T16:59:00Z",deliveryStatus:"read"}],hasMore:false};
+export function groupsProbe({data=groupFixture,enabled=true,recovery={current:null},respond=(_request,body)=>body,environment={}}={}) {
+  const calls=[],props={actorKey:actors.advisor.key,enabled,revision:0,connected:true,recovery};let server=data;
+  const p=hookProbe(`${uiRoot}groups-workspace.tsx`,props,{0:data?{actorKey:props.actorKey,data}:null,2:false},{...environment,fetch:async(url,init={})=>{
+    const request={url,...init,method:init.method||"GET"};calls.push(request);const body=await respond(request,request.method==="POST"?{message:{...groupFixture.messages[1],id:"new-message-fixture",deliveryStatus:"accepted"}}:server);return body instanceof Response?body:Response.json(body);
+  }});
+  return {...p,calls,recovery,setServer(next){server=next;},setInbox(next){p.states.set(0,{actorKey:props.actorKey,data:next});p.tree();},async input(value){const field=p.nodes(node=>node.type==="textarea")[0];if(!field||field.props.disabled)throw new Error("Group composer unavailable");field.props.onChange({target:{value}});await p.flush();},async submit(){p.nodes(node=>node.type==="form")[0].props.onSubmit({preventDefault(){}});await p.flush();},async runLoad(){p.tree();p.effects[1].callback();await new Promise(resolve=>setTimeout(resolve,5));await p.flush();},unmount(){p.tree();const cleanup=p.effects[0].callback();cleanup();}};
 }
 export function workspaceRenameProbe({role="advisor",manage=true,respond=()=>({ok:true})}={}) {
   const actor=actors[role],calls=[],data=inbox(actor);

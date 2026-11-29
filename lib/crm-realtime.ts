@@ -5,7 +5,7 @@ import { CrmError } from "./crm-core";
 import type { CrmActor } from "./crm-types";
 export const CRM_REALTIME_CHANNEL = "conectamos_crm_changes";
 export type CrmRealtimeChange = { conversationId:string; previousProfileId:number|null; currentProfileId:number|null };
-type BrokerEvent = {kind:"connected"}|{kind:"disconnected"}|{kind:"team"}|{kind:"change";change:CrmRealtimeChange};
+type BrokerEvent = {kind:"connected"}|{kind:"disconnected"}|{kind:"team"}|{kind:"groups"}|{kind:"change";change:CrmRealtimeChange};
 type Subscriber = (event:BrokerEvent)=>void;
 type ListenClient = {
   connect():Promise<unknown>; query(sql:string):Promise<unknown>; end():Promise<unknown>;
@@ -23,10 +23,13 @@ export function parseCrmRealtimeChange(payload:string|undefined):CrmRealtimeChan
     return {conversationId:value.conversationId,previousProfileId:value.previousProfileId,currentProfileId:value.currentProfileId};
   }catch{return null;}
 }
-export function isCrmRealtimeTeamChange(payload:string|undefined):boolean {
-  if(!payload || payload.length>128)return false;
-  try {const value=JSON.parse(payload);return value && typeof value==="object" && Object.keys(value).length===1 && value.kind==="team";}
-  catch{return false;}
+function sharedInvalidation(payload: string | undefined): "team" | "groups" | null {
+  if (!payload || payload.length > 128) return null;
+  try {
+    const value = JSON.parse(payload);
+    return value && typeof value === "object" && Object.keys(value).length === 1 && (value.kind === "team" || value.kind === "groups")
+      ? value.kind : null;
+  } catch { return null; }
 }
 export function createCrmRealtimeBroker(options: { createClient: () => ListenClient; retryMs?: number; random?: () => number }): CrmRealtimeBroker {
   const subscribers = new Set<Subscriber>();
@@ -63,7 +66,8 @@ export function createCrmRealtimeBroker(options: { createClient: () => ListenCli
     next.on("error", lost); next.on("end", lost);
     next.on("notification", message => {
       if (client !== next || !ready || message.channel !== CRM_REALTIME_CHANNEL) return;
-      if (isCrmRealtimeTeamChange(message.payload)) { emit({ kind: "team" }); return; }
+      const kind = sharedInvalidation(message.payload);
+      if (kind) { emit({ kind }); return; }
       const change = parseCrmRealtimeChange(message.payload);
       if (change) emit({ kind: "change", change });
     });
@@ -114,12 +118,14 @@ export function getCrmRealtimeBroker(): CrmRealtimeBroker {
 /** Frames contain invalidations only. Auth is checked before each batch and heartbeat. */
 export function createCrmRealtimeStream(options: {
   actor: CrmActor; signal: AbortSignal; broker: CrmRealtimeBroker; authorize: () => Promise<void>;
+  authorizeGroups?: () => Promise<void>;
   heartbeatMs?: number; lifetimeMs?: number;
 }): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder(); let cleanup = () => {};
   return new ReadableStream<Uint8Array>({
     start(controller) {
       let closed = false, flushing = false, invalidation = false, ready = false, degraded = false, beat = false;
+      let groups = false, teamChanged = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let unsubscribe = () => {};
       const close = () => {
@@ -136,17 +142,24 @@ export function createCrmRealtimeStream(options: {
       const schedule = () => { if (!closed && !timer && !flushing) timer = setTimeout(() => { timer = undefined; void flush(); }, 40); };
       async function flush() {
         if (closed || flushing) return; flushing = true;
-        const frame = { invalidation, ready, degraded, beat }; invalidation = ready = degraded = beat = false;
+        const frame = { invalidation, ready, degraded, beat, groups, teamChanged };
+        invalidation = ready = degraded = beat = groups = teamChanged = false;
         try {
           await options.authorize();
           if (closed) return;
           if (frame.degraded || !options.broker.connected()) send("degraded", {});
           if (frame.ready && options.broker.connected()) send("ready", { connected: true });
           if (frame.invalidation || frame.ready) send("invalidate", {});
+          if (options.authorizeGroups && frame.teamChanged) send("groups", {});
+          else if (options.authorizeGroups && frame.groups) {
+            // A group event has no payload, and its occurrence is only sent to eligible actors.
+            const allowed = await options.authorizeGroups().then(() => true, () => false);
+            if (allowed) send("groups", {});
+          }
           if (frame.beat) send("heartbeat", { at: new Date().toISOString(), connected: options.broker.connected() });
         } catch (error) {
           send(error instanceof CrmError && [401, 403].includes(error.status) ? "unauthorized" : "degraded", {}); close();
-        } finally { flushing = false; if (invalidation || ready || degraded || beat) schedule(); }
+        } finally { flushing = false; if (invalidation || ready || degraded || beat || groups || teamChanged) schedule(); }
       }
       const heartbeat = setInterval(() => { beat = true; schedule(); }, options.heartbeatMs ?? 15_000);
       const lifetime = setTimeout(close, options.lifetimeMs ?? 240_000);
@@ -157,7 +170,8 @@ export function createCrmRealtimeStream(options: {
         unsubscribe = options.broker.subscribe(event => {
           if (event.kind === "connected") ready = true;
           else if (event.kind === "disconnected") degraded = true;
-          else if (event.kind === "team") { if (options.actor.central) invalidation = true; }
+          else if (event.kind === "team") { if (options.actor.central) invalidation = true; teamChanged = Boolean(options.authorizeGroups); }
+          else if (event.kind === "groups") { if (!options.authorizeGroups) return; groups = true; }
           else if (options.actor.central || options.actor.profileId !== null && [event.change.previousProfileId, event.change.currentProfileId].includes(options.actor.profileId)) invalidation = true;
           schedule();
         });

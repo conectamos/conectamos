@@ -10,6 +10,7 @@ app/api/crm/[id]/templates/route.ts
 app/api/crm/advisors/route.ts
 app/api/crm/board/route.ts
 app/api/crm/events/route.ts
+app/api/crm/groups/route.ts
 app/api/crm/presence/route.ts
 app/api/crm/quick-replies/route.ts
 app/api/crm/route.ts
@@ -24,6 +25,7 @@ app/dashboard/crm/crm-ui.tsx
 app/dashboard/crm/crm.module.css
 app/dashboard/crm/delete-conversation.tsx
 app/dashboard/crm/financial-tags.tsx
+app/dashboard/crm/groups-workspace.tsx
 app/dashboard/crm/image-viewer.module.css
 app/dashboard/crm/image-viewer.tsx
 app/dashboard/crm/loading.tsx
@@ -44,6 +46,9 @@ docs/CRM_REVISION_TECNICA.md
 lib/bodega-route-access.ts
 lib/crm-audio.ts
 lib/crm-core.ts
+lib/crm-groups-meta.ts
+lib/crm-groups-storage.ts
+lib/crm-groups-types.ts
 lib/crm-http.ts
 lib/crm-messaging.ts
 lib/crm-meta-identity.ts
@@ -74,6 +79,9 @@ tests/crm-composer-recovery-ui.test.mjs
 tests/crm-core.test.mjs
 tests/crm-deletion.test.mjs
 tests/crm-financial-tags.test.mjs
+tests/crm-groups-integration.test.mjs
+tests/crm-groups-meta.test.mjs
+tests/crm-groups-storage.test.mjs
 tests/crm-delete-ui.test.mjs
 tests/crm-http.test.mjs
 tests/crm-integration.test.mjs

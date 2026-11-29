@@ -173,3 +173,136 @@ test("webhook persistence failure returns failure instead of acknowledging lost 
  const response=await route.POST(new Request("https://conectamos.test/api/integraciones/crm/whatsapp",{method:"POST",headers:{"content-type":"application/json","x-hub-signature-256":`sha256=${createHmac("sha256",env.CRM_WHATSAPP_APP_SECRET).update(raw).digest("hex")}`},body:raw}));
  assert.equal(response.status,500);assert.equal((await response.text()).includes("private-database-detail"),false);
 });
+
+const groupScope = { wabaId: "300000000003", phoneNumberId: "400000000004", groupId: "group_fixture_1", name: "Grupo de prueba" };
+const groupsUrl = "https://conectamos.test/api/crm/groups";
+
+function groupRoutes({ session = seller, configured = true, sendEnabled = true, beforeSend } = {}) {
+  const calls = [];
+  const groupMessage = { id, author: seller.nombre, text: `${seller.nombre}:\nHola`, deliveryStatus: "sending" };
+  let persisted = null;
+  const loader = modules({}, { session, mocks: {
+    "server-only": {},
+    "@/lib/crm-groups-meta": {
+      readCrmGroupsConfig: () => configured ? { scope: groupScope, sendEnabled } : null,
+      async sendCrmGroupText(config, message, options) {
+        assert.equal(config.scope, groupScope);
+        await options.beforePost();
+        calls.push(["post", message.text]);
+        return { status: "accepted", wamid: "wamid.group_test" };
+      },
+    },
+    "@/lib/crm-groups-storage": { crmGroupsStore: {
+      async authorize(actor) { calls.push(["authorize", actor.profileId]); },
+      async inbox(actor, scope, enabled) {
+        calls.push(["inbox", actor.profileId, scope, enabled]);
+        return { configured: !!scope, group: null, messages: [], hasMore: false };
+      },
+      async attempt(actor, scope, attempt) {
+        calls.push(["lookup", actor.profileId, scope, attempt]);
+        return persisted;
+      },
+      async startSend(actor, scope, attempt, text, enabled) {
+        calls.push(["claim", actor.profileId, scope, attempt, text, enabled]);
+        if (!enabled) throw new (loader.load("lib/crm-core.ts").CrmError)("Pendiente", 409, "CRM_GROUPS_SEND_DISABLED");
+        return { message: persisted ?? groupMessage, shouldSend: !persisted };
+      },
+      async beforeSend(actor, scope, messageId) {
+        calls.push(["before", actor.profileId, scope, messageId]);
+        if (beforeSend) throw new (loader.load("lib/crm-core.ts").CrmError)("Revocado", 403, "FORBIDDEN");
+      },
+      async finishSend(scope, messageId, result) {
+        calls.push(["finish", scope, messageId, result.status]);
+        persisted = { ...groupMessage, deliveryStatus: result.status };
+        return persisted;
+      },
+    } },
+  } });
+  return { route: loader.load("app/api/crm/groups/route.ts"), calls };
+}
+
+test("Grupos exige sesión, ignora roles inyectados y conserva el canal apagado sin configuración", async () => {
+  const an = groupRoutes({ session: null });
+  assert.equal((await an.route.GET(new Request(groupsUrl))).status, 401);
+  assert.deepEqual(an.calls, []);
+  const empty = groupRoutes({ configured: false });
+  const inbox = await empty.route.GET(new Request(groupsUrl));
+  assert.match(inbox.headers.get("cache-control"), /private, no-store/);
+  assert.deepEqual(await inbox.json(), { configured: false, group: null, messages: [], hasMore: false });
+  const reply = { groupId: groupScope.groupId, requestId, text: "Hola" };
+  assert.equal((await empty.route.POST(post("/api/crm/groups", reply))).status, 503);
+  assert.deepEqual(empty.calls, [["inbox", 22, null, false], ["authorize", 22]]);
+
+  const f = groupRoutes({ sendEnabled: false });
+  assert.equal((await f.route.POST(post("/api/crm/groups", reply, "https://foreign.test"))).status, 403);
+  assert.equal((await f.route.POST(post("/api/crm/groups", { ...reply, author: "Administrador" }))).status, 400);
+  assert.equal((await f.route.GET(new Request(`${groupsUrl}?groupId=otro`))).status, 400);
+  assert.deepEqual(f.calls, []);
+  assert.equal((await f.route.POST(post("/api/crm/groups", reply))).status, 409);
+  assert.deepEqual(f.calls.map(call => call[0]), ["claim"]);
+  const changed = await f.route.POST(post("/api/crm/groups", { ...reply, groupId: "old_group_fixture" }));
+  assert.equal(changed.status, 409);
+  assert.equal((await changed.json()).code, "CRM_GROUPS_SCOPE_CHANGED");
+  assert.deepEqual(f.calls.map(call => call[0]), ["claim", "authorize"]);
+});
+
+test("Grupos envía la fila firmada por el servidor una sola vez y vuelve a validar antes del POST", async () => {
+  const f = groupRoutes();
+  const create = () => post("/api/crm/groups", { groupId: groupScope.groupId, requestId, text: " Hola " });
+  const first = await f.route.POST(create());
+  assert.equal(first.status, 200);
+  assert.deepEqual(f.calls.map(entry => entry[0]), ["claim", "before", "post", "finish"]);
+  assert.deepEqual(f.calls[0], ["claim", 22, groupScope, requestId, "Hola", true]);
+  assert.deepEqual(f.calls[2], ["post", `${seller.nombre}:\nHola`]);
+  const replay = await f.route.POST(create());
+  assert.deepEqual(await first.json(), await replay.json());
+  assert.deepEqual(f.calls.map(entry => entry[0]), ["claim", "before", "post", "finish", "claim"]);
+  const lookup = await f.route.GET(new Request(`${groupsUrl}?groupId=${groupScope.groupId}&requestId=${requestId}`));
+  assert.equal((await lookup.json()).message.deliveryStatus, "accepted");
+  assert.deepEqual(f.calls.at(-1), ["lookup", 22, groupScope, requestId]);
+
+  const revoked = groupRoutes({ beforeSend: true });
+  assert.equal((await revoked.route.POST(create())).status, 403);
+  assert.deepEqual(revoked.calls.map(entry => entry[0]), ["claim", "before", "finish"]);
+  assert.equal(revoked.calls.at(-1).at(-1), "failed");
+});
+
+test("el webhook firmado procesa la línea de grupos y la individual en sus almacenes respectivos", async t => {
+  const env = {
+    CRM_WHATSAPP_PHONE_NUMBER_ID: "100000000001", CRM_WHATSAPP_BUSINESS_ACCOUNT_ID: "200000000002",
+    CRM_WHATSAPP_DISPLAY_PHONE: "+12025550100", CRM_WHATSAPP_APP_SECRET: "isolated-groups-route-signing-secret",
+    CRM_WHATSAPP_GROUPS_WABA_ID: groupScope.wabaId, CRM_WHATSAPP_GROUPS_PHONE_NUMBER_ID: groupScope.phoneNumberId,
+    CRM_WHATSAPP_GROUPS_GROUP_ID: groupScope.groupId, CRM_WHATSAPP_GROUPS_NAME: groupScope.name,
+  };
+  const prior = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  const groupCalls = [];
+  const f = setup(null, { mocks: { "@/lib/crm-groups-storage": { crmGroupsStore: { async ingest(events) { groupCalls.push(events); } } } } });
+  const route = f.loader.load("app/api/integraciones/crm/whatsapp/route.ts");
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const entry = (waba, phone, message) => ({ id: waba, changes: [{ field: "messages", value: {
+    messaging_product: "whatsapp", metadata: { phone_number_id: phone },
+    contacts: [{ wa_id: "12025550101", profile: { name: "Participante de prueba" } }],
+    messages: [{ from: "12025550101", timestamp, type: "text", text: { body: "Hola" }, ...message }],
+  } }] });
+  const raw = JSON.stringify({ object: "whatsapp_business_account", entry: [
+    entry(env.CRM_WHATSAPP_BUSINESS_ACCOUNT_ID, env.CRM_WHATSAPP_PHONE_NUMBER_ID, { id: "wamid.one" }),
+    entry(groupScope.wabaId, groupScope.phoneNumberId, { id: "wamid.group", group_id: groupScope.groupId }),
+    entry(groupScope.wabaId, groupScope.phoneNumberId, { id: "wamid.group_other", group_id: "unexpected_group_fixture" }),
+    entry(groupScope.wabaId, env.CRM_WHATSAPP_PHONE_NUMBER_ID, { id: "wamid.wrong_phone", group_id: groupScope.groupId }),
+  ] });
+  const request = secret => new Request("https://conectamos.test/api/integraciones/crm/whatsapp", {
+    method: "POST", body: raw,
+    headers: { "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(raw).digest("hex")}` },
+  });
+  assert.equal((await route.POST(request("wrong-secret"))).status, 401);
+  assert.equal(f.calls.ingest.length + groupCalls.length, 0);
+  assert.equal((await route.POST(request(env.CRM_WHATSAPP_APP_SECRET))).status, 200);
+  assert.deepEqual(f.calls.ingest.flatMap(events => events.messages.map(message => message.id)), ["wamid.one"]);
+  assert.deepEqual(groupCalls.flatMap(events => events.messages.map(message => [message.wamid, message.author])), [["wamid.group", "Participante de prueba"]]);
+});
