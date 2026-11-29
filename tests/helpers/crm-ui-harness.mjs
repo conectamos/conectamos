@@ -83,6 +83,7 @@ export function renderWorkspace(name) {
   imports["./client-name-editor"] = compile(`${uiRoot}client-name-editor.tsx`,imports);
   imports["./financial-tags"] = compile(`${uiRoot}financial-tags.tsx`,imports);
   imports["./photo-capture"] = { __esModule:true,default:()=>null };
+  imports["./desktop-camera"] = compile(`${uiRoot}desktop-camera.tsx`,imports);
   imports["./groups-workspace"] = compile(`${uiRoot}groups-workspace.tsx`,imports);
   imports["@/lib/crm-template-types"] = compile("lib/crm-template-types.ts",{});
   imports["./template-composer"] = compile(`${uiRoot}template-composer.tsx`,imports);
@@ -96,7 +97,7 @@ export function renderSalesRole(role) {
   return renderToStaticMarkup(React.createElement(Component,{role,roleLabel:"Perfil de prueba",usuario:"Prueba",coverageLabel:"Sede de prueba",earnings,activity:{registrosPeriodo:1,pendientes:0,convertidos:1}}));
 }
 export function qaCss() {
-  return ["crm.module.css","composer-tools.module.css","composer-actions.module.css","image-viewer.module.css"].map(name=>readFileSync(join(ROOT,uiRoot,name),"utf8").replace(/\.([_a-zA-Z][\w-]*)/g,(_full,key)=>`.${cssPrefix(name)}_${key}`).replace(/:global\(([^)]+)\)/g,"$1")).join("\n");
+  return ["crm.module.css","composer-tools.module.css","composer-actions.module.css","desktop-camera.module.css","image-viewer.module.css"].map(name=>readFileSync(join(ROOT,uiRoot,name),"utf8").replace(/\.([_a-zA-Z][\w-]*)/g,(_full,key)=>`.${cssPrefix(name)}_${key}`).replace(/:global\(([^)]+)\)/g,"$1")).join("\n");
 }
 
 function visit(node, predicate) {
@@ -115,7 +116,7 @@ export function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = [], 
   const imports={...modules(),react:hooks,"@/lib/crm-types":constantModule,"../dashboard/_components/dashboard-icon":Icon,"@/lib/crm-photo-capture-types":compile("lib/crm-photo-capture-types.ts",{})};
   imports["@/lib/crm-quick-replies"] = compile("lib/crm-quick-replies.ts", imports);
   imports["./crm-ui"]=compile(`${uiRoot}crm-ui.tsx`,imports);
-  for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags","groups-workspace","photo-capture"]) imports[`./${name}`]={__esModule:true,default:()=>null};
+  for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags","groups-workspace","photo-capture","desktop-camera"]) imports[`./${name}`]={__esModule:true,default:()=>null};
   imports["./composer-tools"]={...compile(`${uiRoot}composer-tools.tsx`,imports),__esModule:true,default:()=>null};
   imports["./composer-actions"]=compile(`${uiRoot}composer-actions.tsx`,imports);
   const Component=compile(path,imports,globals)[exportName];

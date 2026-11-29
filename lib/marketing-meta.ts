@@ -9,7 +9,7 @@ import "server-only";
 type Env = Record<string, string | undefined>;
 type Dict = Record<string, unknown>;
 export type MarketingMetaLevel = "account" | "campaign" | "adset" | "ad";
-export type MarketingMetaConfig = { businessId:string; adAccountId:string; accessToken:string; graphVersion:string; pageId:string|null; instagramId:string|null };
+export type MarketingMetaConfig = { businessId:string; adAccountId:string; accessToken:string; graphVersion:string; pageId:string|null; instagramId:string|null; verifiedAccountScope:string|null };
 export type MarketingMetaAccount = { id:string; accountId:string; businessId:string; name:string; currency:"COP"; timezoneName:string; accountStatus:number|null };
 export type MarketingMetaObject = { id:string; level:Exclude<MarketingMetaLevel,"account">; name:string; status:string|null; effectiveStatus:string|null;
   objective:string|null; campaignId:string|null; adsetId:string|null; dailyBudgetMinor:string|null; lifetimeBudgetMinor:string|null; dailyBudgetCop:number|null; lifetimeBudgetCop:number|null };
@@ -35,7 +35,9 @@ export function readMarketingMetaConfig(env:Env=process.env):MarketingMetaConfig
   const businessId=env.MARKETING_META_BUSINESS_ID?.trim()||"",adAccountId=(env.MARKETING_META_AD_ACCOUNT_ID?.trim()||"").replace(/^act_/,""),accessToken=env.MARKETING_META_ACCESS_TOKEN||"",graphVersion=env.MARKETING_META_GRAPH_API_VERSION||"";
   const pageId=env.MARKETING_META_PAGE_ID?.trim()||null,instagramId=env.MARKETING_META_INSTAGRAM_ID?.trim()||null;
   if(!ID.test(businessId)||!ID.test(adAccountId)||!VERSION.test(graphVersion)||accessToken.length<8||accessToken.length>8192||/[\s\u0000-\u001f\u007f]/.test(accessToken)||pageId&&!ID.test(pageId)||instagramId&&!ID.test(instagramId))return null;
-  return {businessId,adAccountId,accessToken,graphVersion,pageId,instagramId};
+  const verifiedAccountScope=env.MARKETING_META_VERIFIED_ACCOUNT_SCOPE??null;
+  if(verifiedAccountScope!==null&&verifiedAccountScope!==`${businessId}:${adAccountId}`)return null;
+  return {businessId,adAccountId,accessToken,graphVersion,pageId,instagramId,verifiedAccountScope};
 }
 export function marketingNumber(value:unknown,integer=false):number|null {
   if(typeof value!=="number"&&typeof value!=="string"||typeof value==="string"&&!/^\d+(?:\.\d{1,8})?$/.test(value))return null;
@@ -127,8 +129,13 @@ export function createMarketingMetaAdapter(options:Options={}){
     throw new MarketingMetaError("META_PAGE_LIMIT","La consulta requiere más páginas. Usa un periodo menor.",503);
   }
   async function verify(selected:MarketingMetaConfig,expires:number):Promise<MarketingMetaAccount>{
-    const row=await get(selected,`act_${selected.adAccountId}`,{fields:"id,account_id,name,currency,timezone_name,account_status,business{id}"},expires);
-    if(row.id!==`act_${selected.adAccountId}`||row.account_id!==selected.adAccountId||object(row.business).id!==selected.businessId)throw new MarketingMetaError("META_ACCOUNT_SCOPE_MISMATCH","La cuenta publicitaria no pertenece al portafolio autorizado de CONECTAMOS.",403);
+    // This exact server-side binding is recorded only after ownership is
+    // independently verified in Business Suite. It does not grant Meta access
+    // or relax account, currency, timezone or response-scope validation.
+    const verified=selected.verifiedAccountScope===`${selected.businessId}:${selected.adAccountId}`;
+    const row=await get(selected,`act_${selected.adAccountId}`,{fields:`id,account_id,name,currency,timezone_name,account_status${verified?"":",business{id}"}`},expires);
+    const businessMatches=verified&&row.business==null||object(row.business).id===selected.businessId;
+    if(row.id!==`act_${selected.adAccountId}`||row.account_id!==selected.adAccountId||!businessMatches)throw new MarketingMetaError("META_ACCOUNT_SCOPE_MISMATCH","La cuenta publicitaria no pertenece al portafolio autorizado de CONECTAMOS.",403);
     const name=text(row.name),timezoneName=text(row.timezone_name,100);if(row.currency!=="COP")throw new MarketingMetaError("META_CURRENCY_MISMATCH","La cuenta autorizada debe usar COP para aplicar estos presupuestos y reglas.",409);
     if(!name||!timezoneName)invalid();try{new Intl.DateTimeFormat("en",{timeZone:timezoneName}).format();}catch{invalid();}
     return {id:row.id as string,accountId:selected.adAccountId,businessId:selected.businessId,name,currency:"COP",timezoneName,accountStatus:marketingNumber(row.account_status,true)};

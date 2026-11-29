@@ -22,12 +22,17 @@ El predespliegue habitual ejecuta `npm run db:apply-crm`, que también aplica `n
 | `MARKETING_META_AD_ACCOUNT_ID` | Cuenta publicitaria propia con moneda COP |
 | `MARKETING_META_GRAPH_API_VERSION` | Versión oficial de Graph habilitada en la aplicación |
 | `MARKETING_META_ACCESS_TOKEN` | Token privado del usuario técnico autorizado para la lectura de campañas e Insights |
+| `MARKETING_META_VERIFIED_ACCOUNT_SCOPE` | Vinculación opcional y exclusiva del servidor: `BUSINESS_ID:AD_ACCOUNT_ID`, con ambos IDs numéricos exactos, sin prefijo `act_` |
 | `MARKETING_META_PAGE_ID`, `MARKETING_META_INSTAGRAM_ID` | Identificadores opcionales de activos |
 | `MARKETING_OPENAI_API_KEY` | Credencial de servidor opcional y propia para análisis agregados |
 | `MARKETING_AI_MONTHLY_REQUEST_LIMIT` | Máximo mensual de consultas, 300 por defecto |
 | `MARKETING_WORKER_SECRET` | Secreto de al menos 32 caracteres para el programador opcional |
 
 La conexión requiere vincular previamente los activos correctos en Meta. El conector comprueba el ID del portafolio, el de la cuenta y la moneda antes de aceptar métricas. Las variables sensibles se guardan en el servicio de CONECTAMOS.
+
+Para un usuario técnico limitado a `ads_read` y **Ver rendimiento**, Meta puede permitir consultar la cuenta e Insights y restringir los campos `business` u `owner`. Sólo después de verificar la identidad y propiedad de esa cuenta en el portafolio correcto de **Meta Business Suite**, un administrador puede registrar `MARKETING_META_VERIFIED_ACCOUNT_SCOPE=BUSINESS_ID:AD_ACCOUNT_ID` en el servidor de CONECTAMOS. Ese valor debe coincidir exactamente con los dos IDs configurados; vacío, incompleto o diferente invalida la conexión. No se obtiene de un formulario ni se envía al navegador.
+
+Con esa vinculación comprobada, el conector omite únicamente solicitar `business{id}`. Sigue exigiendo que Meta devuelva los IDs exactos de la cuenta, COP y una zona horaria válida, y rechaza datos de otra cuenta o una propiedad contradictoria si Meta la devuelve. Sin la variable, se conserva la comprobación obligatoria de `business{id}`; ningún error de permisos activa esta alternativa automáticamente. Cambiar o retirar la vinculación durante una consulta invalida el resultado en curso. Los snapshots siguen separados por cuenta y portafolio. No se requieren permisos adicionales ni migración de base de datos para esta configuración.
 
 Para sincronización periódica, configurar un servicio programado de Railway con `MARKETING_WORKER_SECRET` compartido y `npm run marketing:worker`. El intervalo propuesto es `0 */6 * * *` en UTC. Sin configuración de Meta, la ejecución informa que la cuenta está pendiente. El periodo móvil de 30 días y la ventana de simulación se sincronizan independientemente.
 

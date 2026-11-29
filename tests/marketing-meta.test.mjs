@@ -39,6 +39,78 @@ test('the exact account and owning business, COP and real timezone are verified 
   const w=wire();assert.deepEqual(await w.adapter.verifyAccount(),{id:account().id,accountId:env.MARKETING_META_AD_ACCOUNT_ID,businessId:env.MARKETING_META_BUSINESS_ID,name:account().name,currency:'COP',timezoneName:'America/Bogota',accountStatus:1});
 });
 
+const verifiedScope=`${env.MARKETING_META_BUSINESS_ID}:${env.MARKETING_META_AD_ACCOUNT_ID}`;
+function accountWithoutBusiness(){const row=account();delete row.business;return row;}
+
+test('an explicit verified account binding must match both configured IDs exactly and never falls back when malformed',async()=>{
+  assert.equal(readMarketingMetaConfig(env).verifiedAccountScope,null);
+  assert.equal(readMarketingMetaConfig({...env,MARKETING_META_VERIFIED_ACCOUNT_SCOPE:verifiedScope}).verifiedAccountScope,verifiedScope);
+  assert.equal(readMarketingMetaConfig({...env,MARKETING_META_AD_ACCOUNT_ID:`act_${env.MARKETING_META_AD_ACCOUNT_ID}`,MARKETING_META_VERIFIED_ACCOUNT_SCOPE:verifiedScope}).adAccountId,env.MARKETING_META_AD_ACCOUNT_ID);
+  for(const value of ['', 'true',env.MARKETING_META_AD_ACCOUNT_ID,`55000000000999:${env.MARKETING_META_AD_ACCOUNT_ID}`,`${env.MARKETING_META_BUSINESS_ID}:66000000000999`,`${env.MARKETING_META_BUSINESS_ID}:act_${env.MARKETING_META_AD_ACCOUNT_ID}`,` ${verifiedScope}`,`${verifiedScope}\n`,`${verifiedScope}:extra`]){
+    const settings={...env,MARKETING_META_VERIFIED_ACCOUNT_SCOPE:value},calls=[];
+    assert.equal(readMarketingMetaConfig(settings),null);
+    await assert.rejects(createMarketingMetaAdapter({env:settings,fetch:async()=>{calls.push(1);}}).verifyAccount(),{code:'MARKETING_META_NOT_CONFIGURED'});
+    assert.equal(calls.length,0);
+  }
+});
+
+test('a verified server binding omits only restricted business fields and accepts real zero metrics with empty ad results',async()=>{
+  const w=wire(call=>{
+    if(call.url.pathname.endsWith(`/act_${env.MARKETING_META_AD_ACCOUNT_ID}`)){
+      assert.equal(call.url.searchParams.get('fields'),'id,account_id,name,currency,timezone_name,account_status');
+      return accountWithoutBusiness();
+    }
+    if(call.url.pathname.endsWith('/insights')&&call.url.searchParams.get('level')==='account')return {data:[insight('account',{spend:'0',impressions:'0',reach:'0',clicks:'0',actions:[],cost_per_action_type:[]})]};
+    return {data:[]};
+  },{MARKETING_META_VERIFIED_ACCOUNT_SCOPE:verifiedScope});
+  const snapshot=await w.adapter.snapshot(range);
+  assert.equal(w.calls.length,8);assert.equal(snapshot.account.businessId,env.MARKETING_META_BUSINESS_ID);
+  assert.equal(snapshot.account.accountId,env.MARKETING_META_AD_ACCOUNT_ID);assert.equal(snapshot.account.currency,'COP');assert.equal(snapshot.account.timezoneName,'America/Bogota');
+  assert.deepEqual(snapshot.objects,[]);assert.equal(snapshot.insights.length,1);assert.equal(snapshot.insights[0].spendCop,0);
+  assert.equal(snapshot.insights[0].conversationsStarted,null);assert.equal(Object.hasOwn(snapshot.account,'verifiedAccountScope'),false);
+  for(const call of w.calls)assert.ok(call.url.pathname.startsWith(`/v27.0/act_${env.MARKETING_META_AD_ACCOUNT_ID}`));
+});
+
+test('without a verified binding missing or restricted business ownership remains an error with no permission fallback',async()=>{
+  for(const business of [undefined,null,{}, {id:'55000000000999'}]){
+    const w=wire(call=>call.url.pathname.endsWith(`/act_${env.MARKETING_META_AD_ACCOUNT_ID}`)?{...account(),business}:undefined);
+    await assert.rejects(w.adapter.verifyAccount(),{code:'META_ACCOUNT_SCOPE_MISMATCH'});
+    assert.match(w.calls[0].url.searchParams.get('fields'),/business\{id\}/);assert.equal(w.calls.length,1);
+  }
+  for(const code of [100,200]){
+    const w=wire(()=>Response.json({error:{code,message:'Restricted business field'}},{status:400}));
+    await assert.rejects(w.adapter.verifyAccount(),{code:code===200?'META_PERMISSION_REQUIRED':'META_READ_FAILED'});
+    assert.equal(w.calls.length,1);assert.match(w.calls[0].url.searchParams.get('fields'),/business\{id\}/);
+  }
+});
+
+test('a verified binding still rejects mismatched IDs, currency, timezone and contradictory returned ownership',async()=>{
+  for(const patch of [{id:'act_66000000000999'},{account_id:'66000000000999'},{currency:'USD'},{timezone_name:'Fake/Timezone'},{timezone_name:null},{name:''},{business:{id:'55000000000999'}},{business:{}}]){
+    const w=wire(call=>call.url.pathname.endsWith(`/act_${env.MARKETING_META_AD_ACCOUNT_ID}`)?{...accountWithoutBusiness(),...patch}:undefined,{MARKETING_META_VERIFIED_ACCOUNT_SCOPE:verifiedScope});
+    await assert.rejects(w.adapter.snapshot(range));assert.equal(w.calls.length,1);
+  }
+  for(const resource of ['campaigns','insights']){
+    const w=wire(call=>{
+      if(call.url.pathname.endsWith(`/act_${env.MARKETING_META_AD_ACCOUNT_ID}`))return accountWithoutBusiness();
+      if(call.url.pathname.endsWith(`/${resource}`))return {data:resource==='insights'?[insight('ad',{account_id:'66000000000999'})]:[{id:campaign,name:'Foreign account fixture',account_id:'66000000000999'}]};
+    },{MARKETING_META_VERIFIED_ACCOUNT_SCOPE:verifiedScope});
+    await assert.rejects(resource==='campaigns'?w.adapter.campaigns():w.adapter.insights({...range,level:'ad'}),{code:'META_INVALID_RESPONSE'});
+  }
+});
+
+test('changing, adding or retiring the verified binding invalidates an in-flight read',async()=>{
+  for(const transition of ['remove','add','rotate-business']){
+    const w=wire(call=>{
+      if(!call.url.pathname.endsWith(`/act_${env.MARKETING_META_AD_ACCOUNT_ID}`))return;
+      if(transition==='remove')delete w.settings.MARKETING_META_VERIFIED_ACCOUNT_SCOPE;
+      else if(transition==='add')w.settings.MARKETING_META_VERIFIED_ACCOUNT_SCOPE=verifiedScope;
+      else {w.settings.MARKETING_META_BUSINESS_ID='55000000000999';w.settings.MARKETING_META_VERIFIED_ACCOUNT_SCOPE=`55000000000999:${env.MARKETING_META_AD_ACCOUNT_ID}`;}
+      return transition==='add'?account():accountWithoutBusiness();
+    },transition==='add'?{}:{MARKETING_META_VERIFIED_ACCOUNT_SCOPE:verifiedScope});
+    await assert.rejects(w.adapter.snapshot(range),{code:'META_SCOPE_CHANGED'});assert.equal(w.calls.length,1);
+  }
+});
+
 test('a read-only snapshot keeps true account reach separate from child rows and normalizes official messaging actions, not link clicks',async()=>{
   const w=wire(),snapshot=await w.adapter.snapshot(range);assert.equal(w.calls.length,8);assert.equal(snapshot.syncedAt,'2026-11-28T15:00:00.000Z');assert.deepEqual(snapshot.range,range);assert.equal(snapshot.objects.length,3);assert.equal(snapshot.objects[0].dailyBudgetCop,50000,'COP offset is 1, never divided by 100');
   const total=snapshot.insights.find(row=>row.level==='account'),one=snapshot.insights.find(row=>row.level==='ad');assert.equal(total.reach,6234);assert.equal(one.reach,5000);assert.equal(one.conversationsStarted,40);assert.equal(one.newMessagingContacts,25);assert.equal(one.costPerConversationCop,1250);assert.equal(one.cppCop,8020.532563);assert.equal(one.clicks,300);
