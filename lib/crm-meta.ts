@@ -18,6 +18,8 @@ export type MetaInboundMessage = {
   id: string; from: string; phone: string | null; name: string | null; timestamp: string;
   userId?: string | null; username?: string | null;
   type: "text" | MetaMediaKind; text?: string; replyToId?: string;
+  /** Authenticated template-button evidence; never accepted from CRM HTTP input. */
+  quickReply?: { payload: string; text: string };
   media?: { id: string; mimeType: string; sha256?: string; fileName?: string; caption?: string };
 };
 /** A message sent from the business app, not a customer message or a CRM actor. */
@@ -168,20 +170,21 @@ function mediaHash(value: unknown): string | undefined {
   const hash = str(value);
   return /^(?:[a-f0-9]{64}|[A-Za-z0-9+/]{43}=)$/i.test(hash) ? hash : undefined;
 }
-function messageContent(message: Dict): Pick<MetaInboundMessage, "type" | "text" | "media" | "replyToId"> | null {
+function messageContent(message: Dict): Pick<MetaInboundMessage, "type" | "text" | "media" | "replyToId" | "quickReply"> | null {
   const context = WAMID.test(str(dict(message.context).id)) ? { replyToId: str(dict(message.context).id) } : {};
   if (message.type === "text") {
     const text = safeText(dict(message.text).body, 16_000);
     return text ? { ...context, type: "text", text } : null;
   }
-  // Display the customer's visible reply only. Button payloads/IDs never become
-  // commands, actor identity or application actions.
+  // Generic interactions remain display text. Only actual template buttons
+  // retain evidence for a separately verified, conversation-scoped policy.
   if (message.type === "button" || message.type === "interactive") {
     const interactive=dict(message.interactive),kind=str(interactive.type);
     const label=message.type === "button" ? dict(message.button).text
       : ["button_reply","list_reply"].includes(kind) ? dict(interactive[kind]).title : undefined;
     const text=safeText(label,4096);
-    return text ? {...context,type:"text",text} : null;
+    const payload=str(dict(message.button).payload);
+    return text ? {...context,type:"text",text,...(message.type==='button'&&/^conectamos-crm:[a-f0-9]{24}:[0-2]$/.test(payload)?{quickReply:{payload,text}}:{})} : null;
   }
   if (!["image", "audio", "video", "document", "sticker"].includes(str(message.type))) return null;
   const type = message.type as MetaMediaKind, media = dict(message[type]), mimeType = mime(media.mime_type);

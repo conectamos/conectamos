@@ -44,6 +44,8 @@ El autor del mensaje es el usuario autenticado que lo envió, conservado en el h
 
 Las plantillas sólo se habilitan si contienen una variable aprobada inequívoca en una línea `Asesor: {{n}}` o `Asesora: {{n}}`. El catálogo muestra ese valor de sólo lectura, la vista previa conserva las demás variables y el servidor vuelve a completar la firma con la identidad autenticada al enviar. No se modifica el texto fijo aprobado por Meta para añadir una firma arbitraria.
 
+Al pulsar **RECHAZAR** en la plantilla **Retomar conversación**, el CRM registra la respuesta y pasa el chat a **Cerrados**. El cierre conserva el historial, el asesor asignado y la etapa comercial. **CONTINUAR** se registra como respuesta del cliente y permite seguir atendiendo el chat.
+
 ## Bandeja y Cerrados
 
 **Bandeja** reúne los chats pendientes y en atención. **Cerrados** permite buscar y consultar el historial de los chats cerrados dentro del alcance de cada usuario. Cerrar o reabrir un chat cambia de apartado la conversación existente. Los filtros y la paginación se aplican dentro del apartado elegido. El tablero comercial conserva su vista por etapas. El cambio reutiliza el estado de conversación existente y no requiere migración.

@@ -38,7 +38,22 @@ const deletedEventFingerprint = (scope:string,wamid:string) => createHash('sha25
 const substantiveReplySql = (alias:string) => `NOT EXISTS(SELECT 1 FROM "CrmReply" auxiliary WHERE auxiliary."messageId"=${alias}.id AND auxiliary.fingerprint LIKE 'signature:%')`;
 const unreadMessagesSql = (actorParameter:string,alias='c') => `SELECT 1 FROM "CrmMessage" unread WHERE unread."conversationId"=${alias}.id AND unread.direction='inbound' AND unread."readSequence">COALESCE((SELECT personal."readSequence" FROM "CrmReadState" personal WHERE personal."conversationId"=${alias}.id AND personal."actorKey"=${actorParameter}),0)`;
 const unreadCountSql = (actorParameter:string,alias='c') => `(SELECT count(*)::integer FROM (${unreadMessagesSql(actorParameter,alias)}) AS personal_unread)`;
+const waitingSinceSql=`CASE WHEN c.status='closed' THEN c."waitingSince" ELSE (SELECT min(i."sentAt") FROM "CrmMessage" i WHERE i."conversationId"=c.id AND i.direction='inbound' AND i."sentAt">COALESCE((SELECT max(o."sentAt") FROM "CrmMessage" o WHERE o."conversationId"=c.id AND o.direction='outbound' AND o."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('o')}),'-infinity'::timestamptz)) END`;
 const signatureParentRequestId = (row:Pick<ReplyRow,'fingerprint'>) => row.fingerprint.match(/^signature:([a-f\d]{8}-[a-f\d]{4}-[1-8][a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}):[a-f\d]{64}$/i)?.[1]?.toLowerCase()??null;
+async function templateRejection(tx:CrmDb,conversationId:string,scope:string,message:MetaInboundMessage,at:Date) {
+  if(message.type!=='text'||message.text!=='RECHAZAR'||message.quickReply?.text!=='RECHAZAR'||!message.replyToId)return null;
+  const payload=message.quickReply.payload,match=payload.match(/^conectamos-crm:([a-f0-9]{24}):([0-2])$/);
+  if(!match)return null;
+  const [origin]=await tx.$queryRawUnsafe<{id:string;messageId:string;template:CrmReply['template'];sendStartedAt:Date|string}[]>(`SELECT r.id,r."messageId",r.template,r."sendStartedAt" FROM "CrmReply" r JOIN "CrmMessage" m ON m.id=r."messageId"
+    WHERE r."conversationId"=$1::uuid AND m."conversationId"=$1::uuid AND m.scope=$2 AND r."wabaId"||':'||r."phoneNumberId"=$2 AND m.wamid=$3 AND r.wamid=$3
+    AND m.direction='outbound' AND r.template IS NOT NULL AND r."sendStartedAt" IS NOT NULL AND r."acceptedAt" IS NOT NULL AND r.status IN ('accepted','sent','delivered','read') LIMIT 1`,conversationId,scope,strictWamid(message.replyToId));
+  const definition=origin?.template?.definition,index=Number(match[2]),button=definition?.buttons?.[index];
+  if(!origin||!definition||definition.name!=='retomar_conversacion_conectamos'||definition.language!=='es_CO'||typeof definition.key!=='string'||definition.key.slice(0,24)!==match[1]||button?.type!=='QUICK_REPLY'||button.text!=='RECHAZAR'||Math.floor(new Date(origin.sendStartedAt).getTime()/1000)>Math.floor(at.getTime()/1000))return null;
+  const [newer]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmMessage" WHERE "conversationId"=$1::uuid AND direction='inbound' AND "sentAt">$2::timestamptz LIMIT 1`,conversationId,at);
+  if(newer)return null;
+  const [reopened]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmAudit" WHERE "conversationId"=$1::uuid AND action='CONVERSATION_STATUS' AND metadata->>'status'='open' AND metadata->>'previousStatus'='closed' AND "createdAt">$2::timestamptz AND "createdAt">$3::timestamptz LIMIT 1`,conversationId,at,origin.sendStartedAt);
+  return reopened?null:{replyId:origin.id,messageId:origin.messageId,buttonIndex:index};
+}
 function conversationConditions(actor:CrmActor,filters:CrmFilters,includeStage=true) {
   if(!actor.central&&filters.assigneeProfileId!==undefined&&filters.assigneeProfileId!==actor.profileId)throw new CrmError("Solo puedes consultar tu bandeja.",403,"FORBIDDEN");
   const access=scoped(actor),conditions=[access.sql],values:unknown[]=[...access.values];
@@ -279,7 +294,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
     // must not use a later customer's current waiting timestamp or callback lag.
     const [cycle]=await tx.$queryRawUnsafe<{waitingSince:Date|string|null}[]>(`SELECT min(i."sentAt") AS "waitingSince" FROM "CrmMessage" i WHERE i."conversationId"=$1::uuid AND i.direction='inbound' AND i."sentAt"<=$2::timestamptz AND i."sentAt">COALESCE((SELECT max(o."sentAt") FROM "CrmMessage" o WHERE o."conversationId"=$1::uuid AND o.direction='outbound' AND o.id<>$3::uuid AND o."sentAt"<=$2::timestamptz AND o."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('o')}),'-infinity'::timestamptz)`,conversation.id,sentAt,row.messageId);
     if(!row.fingerprint.startsWith('signature:')&&cycle.waitingSince&&row.profileId!==null)await tx.$queryRawUnsafe(`INSERT INTO "CrmResponseSample"("conversationId","outboundMessageId","profileId",seconds) VALUES($1::uuid,$2::uuid,$3,$4) ON CONFLICT("outboundMessageId") DO NOTHING RETURNING id`,row.conversationId,row.messageId,row.profileId,Math.max(0,(sentAt.getTime()-new Date(cycle.waitingSince).getTime())/1000));
-    await tx.$queryRawUnsafe(`UPDATE "CrmConversation" c SET "waitingSince"=(SELECT min(i."sentAt") FROM "CrmMessage" i WHERE i."conversationId"=c.id AND i.direction='inbound' AND i."sentAt">COALESCE((SELECT max(o."sentAt") FROM "CrmMessage" o WHERE o."conversationId"=c.id AND o.direction='outbound' AND o."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('o')}),'-infinity'::timestamptz)),"lastContactAt"=GREATEST("lastContactAt",$2::timestamptz),"updatedAt"=$3::timestamptz WHERE c.id=$1::uuid RETURNING id`,row.conversationId,sentAt,at);
+    await tx.$queryRawUnsafe(`UPDATE "CrmConversation" c SET "waitingSince"=${waitingSinceSql},"lastContactAt"=GREATEST("lastContactAt",$2::timestamptz),"updatedAt"=$3::timestamptz WHERE c.id=$1::uuid RETURNING id`,row.conversationId,sentAt,at);
     await audit(tx,row.actorKey,"REPLY_ACCEPTED",row.conversationId,{replyId:row.id});return serializeReply(updated);
   }
   const store={
@@ -404,8 +419,8 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       if(change.action==='note')await tx.$queryRawUnsafe(`INSERT INTO "CrmNote"("conversationId",text,author,"actorKey") VALUES($1::uuid,$2,$3,$4) RETURNING id`,id,change.text,actor.name,actor.key);
       if(change.action==='task')await tx.$queryRawUnsafe(`INSERT INTO "CrmTask"("conversationId",title,author,"actorKey","dueAt") VALUES($1::uuid,$2,$3,$4,$5::timestamptz) RETURNING id`,id,change.text,actor.name,actor.key,change.dueAt??null);
       if(change.action==='complete_task'){const completed=await tx.$queryRawUnsafe(`UPDATE "CrmTask" SET "completedAt"=COALESCE("completedAt",$3::timestamptz) WHERE id=$1::uuid AND "conversationId"=$2::uuid RETURNING id`,change.taskId,id,now());if(!Array.isArray(completed)||!completed.length)throw new CrmError("Tarea no encontrada.",404,"NOT_FOUND");}
-      await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET version=version+1,"updatedAt"=$2::timestamptz WHERE id=$1::uuid RETURNING id`,id,now());
-      await audit(tx,actor,`CONVERSATION_${change.action.toUpperCase()}`,id,{profileId:change.profileId??null,...(change.action==='stage'?{stage:change.stage,previousStage:row.stage,changed:change.stage!==row.stage,assigneeProfileId:row.assigneeProfileId}:{}),...(change.action==='rename'?{customNameSet:change.name!==null}:{})},now());return detail(tx,actor,id,now(),welcomeEnabled());
+      const [persisted]=await tx.$queryRawUnsafe<{status:CrmConversation['status']}[]>(`UPDATE "CrmConversation" SET version=version+1,"updatedAt"=$2::timestamptz WHERE id=$1::uuid RETURNING status`,id,now());
+      await audit(tx,actor,`CONVERSATION_${change.action.toUpperCase()}`,id,{profileId:change.profileId??null,...(change.action==='status'?{status:persisted.status,previousStatus:row.status}:{}),...(change.action==='stage'?{stage:change.stage,previousStage:row.stage,changed:change.stage!==row.stage,assigneeProfileId:row.assigneeProfileId}:{}),...(change.action==='rename'?{customNameSet:change.name!==null}:{})},now());return detail(tx,actor,id,now(),welcomeEnabled());
     });},
     async presence(actor:CrmActor,input:{available:boolean}) {if(typeof input.available!=="boolean")throw new CrmError("Disponibilidad inválida.");return userTransaction(actor,async tx=>{
       if(actor.central||!actor.profileId)throw new CrmError("La disponibilidad corresponde a los asesores.",403,"FORBIDDEN");
@@ -558,17 +573,19 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       for(const message of events.messages){if(await wasDeleted(message.id))continue;const [existing]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmMessage" WHERE scope=$1 AND wamid=$2`,scope,message.id);if(existing)continue;
         const at=new Date(message.timestamp);if(!Number.isFinite(at.getTime())||at.getTime()>now().getTime()+300000)throw new CrmError("Fecha de mensaje inválida.");const id=await contact(message);
         const [prior]=await tx.$queryRawUnsafe<{assigneeProfileId:number|null;status:string;closedAt:Date|string|null}[]>(`SELECT "assigneeProfileId",status,"closedAt" FROM "CrmConversation" WHERE id=$1::uuid FOR UPDATE`,id);
-        const staysClosed=prior.status==='closed'&&prior.closedAt&&at<=new Date(prior.closedAt);
+        const rejection=await templateRejection(tx,id,scope,message,at);
+        const staysClosed=Boolean(rejection)||prior.status==='closed'&&prior.closedAt&&at<=new Date(prior.closedAt);
         if(prior.assigneeProfileId!==null&&!staysClosed&&!await assignmentTarget(tx,prior.assigneeProfileId)) {
           await cancelUnsent(tx,id,now(),'ADVISOR_REMOVED');
           await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "assigneeProfileId"=NULL,"assigneeName"=NULL,"sedeId"=NULL WHERE id=$1::uuid RETURNING id`,id);
           await audit(tx,'system','INVALID_ADVISOR_UNASSIGNED',id,{previousProfileId:prior.assigneeProfileId},now());
         }
         const attachment=message.media?{kind:message.type,mediaId:message.media.id,mimeType:message.media.mimeType,fileName:message.media.fileName||null,sha256:message.media.sha256}:null;
-        await tx.$queryRawUnsafe(`INSERT INTO "CrmMessage"("conversationId",scope,wamid,direction,text,"sentAt",attachment,"replyToWamid") VALUES($1::uuid,$2,$3,'inbound',$4,$5::timestamptz,$6::jsonb,$7) RETURNING id`,id,scope,message.id,crmText(message.text||message.media?.caption||'',16000,true),at,attachment?JSON.stringify(attachment):null,message.replyToId?strictWamid(message.replyToId):null);
+        const [inbound]=await tx.$queryRawUnsafe<{id:string}[]>(`INSERT INTO "CrmMessage"("conversationId",scope,wamid,direction,text,"sentAt",attachment,"replyToWamid") VALUES($1::uuid,$2,$3,'inbound',$4,$5::timestamptz,$6::jsonb,$7) RETURNING id`,id,scope,message.id,crmText(message.text||message.media?.caption||'',16000,true),at,attachment?JSON.stringify(attachment):null,message.replyToId?strictWamid(message.replyToId):null);
         await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET name=COALESCE(NULLIF($2,''),name),phone=COALESCE(phone,$3),"lastInboundAt"=GREATEST("lastInboundAt",$4::timestamptz),"lastContactAt"=GREATEST("lastContactAt",$4::timestamptz),
-          "waitingSince"=CASE WHEN $4::timestamptz>COALESCE((SELECT max(m."sentAt") FROM "CrmMessage" m WHERE m."conversationId"=$1::uuid AND m.direction='outbound' AND m."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('m')}),'-infinity'::timestamptz) THEN LEAST(COALESCE("waitingSince",$4::timestamptz),$4::timestamptz) ELSE "waitingSince" END,
-          status=CASE WHEN status='closed' AND $4::timestamptz<="closedAt" THEN 'closed' WHEN "assigneeProfileId" IS NULL THEN 'pending' ELSE 'open' END,"closedAt"=CASE WHEN status='closed' AND $4::timestamptz<="closedAt" THEN "closedAt" ELSE NULL END,version=version+1,"updatedAt"=$5::timestamptz WHERE id=$1::uuid RETURNING id`,id,message.name?crmText(message.name,160):'',message.phone,at,now());
+          "waitingSince"=CASE WHEN $6::boolean THEN NULL WHEN status='closed' AND $4::timestamptz<="closedAt" THEN "waitingSince" WHEN $4::timestamptz>COALESCE((SELECT max(m."sentAt") FROM "CrmMessage" m WHERE m."conversationId"=$1::uuid AND m.direction='outbound' AND m."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('m')}),'-infinity'::timestamptz) THEN LEAST(COALESCE("waitingSince",$4::timestamptz),$4::timestamptz) ELSE "waitingSince" END,
+          status=CASE WHEN $6::boolean THEN 'closed' WHEN status='closed' AND $4::timestamptz<="closedAt" THEN 'closed' WHEN "assigneeProfileId" IS NULL THEN 'pending' ELSE 'open' END,"closedAt"=CASE WHEN $6::boolean THEN GREATEST(COALESCE("closedAt",'-infinity'::timestamptz),$4::timestamptz) WHEN status='closed' AND $4::timestamptz<="closedAt" THEN "closedAt" ELSE NULL END,version=version+1,"updatedAt"=$5::timestamptz WHERE id=$1::uuid RETURNING id`,id,message.name?crmText(message.name,160):'',message.phone,at,now(),Boolean(rejection));
+        if(rejection){await cancelUnsent(tx,id,now(),'TEMPLATE_REJECTED');await audit(tx,'system','CONVERSATION_TEMPLATE_REJECTED',id,{reason:'TEMPLATE_REJECTED',templateName:'retomar_conversacion_conectamos',language:'es_CO',originReplyId:rejection.replyId,originMessageId:rejection.messageId,inboundMessageId:inbound.id,buttonIndex:rejection.buttonIndex},now());}
         received++;
       }
       for(const echo of events.echoes||[]){if(await wasDeleted(echo.id))continue;const [existing]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmMessage" WHERE scope=$1 AND wamid=$2`,scope,echo.id);if(existing)continue;
@@ -576,7 +593,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         const id=await contact({...echo,from:echo.to,name:null}),at=new Date(echo.timestamp);if(!Number.isFinite(at.getTime()))throw new CrmError("Fecha de mensaje inválida.");
         const attachment=echo.media?{kind:echo.type,mediaId:echo.media.id,mimeType:echo.media.mimeType,fileName:echo.media.fileName||null,sha256:echo.media.sha256}:null;
         await tx.$queryRawUnsafe(`INSERT INTO "CrmMessage"("conversationId",scope,wamid,direction,text,author,"sentAt",attachment,"replyToWamid") VALUES($1::uuid,$2,$3,'outbound',$4,'WhatsApp Business',$5::timestamptz,$6::jsonb,$7) RETURNING id`,id,scope,echo.id,crmText(echo.text||echo.media?.caption||'',16000,true),at,attachment?JSON.stringify(attachment):null,echo.replyToId?strictWamid(echo.replyToId):null);
-        await tx.$queryRawUnsafe(`UPDATE "CrmConversation" c SET "lastContactAt"=GREATEST("lastContactAt",$2::timestamptz),"waitingSince"=(SELECT min(i."sentAt") FROM "CrmMessage" i WHERE i."conversationId"=c.id AND i.direction='inbound' AND i."sentAt">COALESCE((SELECT max(o."sentAt") FROM "CrmMessage" o WHERE o."conversationId"=c.id AND o.direction='outbound' AND o."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('o')}),'-infinity'::timestamptz)) WHERE c.id=$1::uuid RETURNING id`,id,at);echoed++;
+        await tx.$queryRawUnsafe(`UPDATE "CrmConversation" c SET "lastContactAt"=GREATEST("lastContactAt",$2::timestamptz),"waitingSince"=${waitingSinceSql} WHERE c.id=$1::uuid RETURNING id`,id,at);echoed++;
       }
       for(const event of events.statuses){if(!await wasDeleted(event.id)&&await applyStatus(tx,s,event))statuses++;}
       return {received,echoed,statuses,ignored:events.ignored};
@@ -596,7 +613,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       await tx.$queryRawUnsafe(`UPDATE "CrmMessage" SET wamid=$5,"deliveryStatus"=$2,"deliveryAt"=$3::timestamptz,"errorCode"=$4 WHERE id=$1::uuid RETURNING id`,row.messageId,next,event.timestamp,code,event.id);
       if(next==='failed'){
         await tx.$queryRawUnsafe(`DELETE FROM "CrmResponseSample" WHERE "outboundMessageId"=$1::uuid RETURNING id`,row.messageId);
-        await tx.$queryRawUnsafe(`UPDATE "CrmConversation" c SET "waitingSince"=(SELECT min(i."sentAt") FROM "CrmMessage" i WHERE i."conversationId"=c.id AND i.direction='inbound' AND i."sentAt">COALESCE((SELECT max(o."sentAt") FROM "CrmMessage" o WHERE o."conversationId"=c.id AND o.direction='outbound' AND o."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('o')}),'-infinity'::timestamptz)) WHERE c.id=$1::uuid RETURNING id`,row.conversationId);
+        await tx.$queryRawUnsafe(`UPDATE "CrmConversation" c SET "waitingSince"=${waitingSinceSql} WHERE c.id=$1::uuid RETURNING id`,row.conversationId);
       }return true;
     }
     const [identity]=await tx.$queryRawUnsafe<{id:string;conversationId:string}[]>(`SELECT m.id,m."conversationId" FROM "CrmMessage" m JOIN "CrmContactAlias" a ON a."conversationId"=m."conversationId" AND a.scope=m.scope AND (a."contactId"=$3 OR a."contactId"=$4) WHERE m.scope=$1 AND m.wamid=$2 AND m.direction='outbound' LIMIT 1`,scopeKey(s),event.id,event.recipient,event.userId||'');
@@ -607,7 +624,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
     if(message.deliveryStatus==='failed'&&event.status==='sent'&&message.deliveryAt&&new Date(event.timestamp)<=new Date(message.deliveryAt))return false;
     const next=event.status==='failed'?(rank[message.deliveryStatus]<3?'failed':message.deliveryStatus):(rank[event.status]>rank[message.deliveryStatus]?event.status:message.deliveryStatus);
     await tx.$queryRawUnsafe(`UPDATE "CrmMessage" SET "deliveryStatus"=$2,"deliveryAt"=$3::timestamptz,"errorCode"=$4 WHERE id=$1::uuid RETURNING id`,message.id,next,event.timestamp,next==='failed'?safeCode(String(event.errorCodes?.[0]||'PROVIDER_ERROR')):null);
-    await tx.$queryRawUnsafe(`UPDATE "CrmConversation" c SET "waitingSince"=(SELECT min(i."sentAt") FROM "CrmMessage" i WHERE i."conversationId"=c.id AND i.direction='inbound' AND i."sentAt">COALESCE((SELECT max(o."sentAt") FROM "CrmMessage" o WHERE o."conversationId"=c.id AND o.direction='outbound' AND o."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('o')}),'-infinity'::timestamptz)) WHERE c.id=$1::uuid RETURNING id`,message.conversationId);
+    await tx.$queryRawUnsafe(`UPDATE "CrmConversation" c SET "waitingSince"=${waitingSinceSql} WHERE c.id=$1::uuid RETURNING id`,message.conversationId);
     return true;
   }
   return store;

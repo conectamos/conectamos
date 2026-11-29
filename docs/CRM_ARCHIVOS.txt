@@ -112,6 +112,7 @@ tests/crm-meta.test.mjs
 tests/crm-photo-capture-ui.test.mjs
 tests/crm-photo-capture-flow-ui.test.mjs
 tests/crm-photo-capture.test.mjs
+tests/crm-template-rejection.test.mjs
 tests/crm-presence.test.mjs
 tests/crm-public-session-boundary.test.mjs
 tests/crm-realtime.test.mjs
