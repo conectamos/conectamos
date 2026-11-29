@@ -12,7 +12,7 @@ test("tablero presenta las siete etapas, totales de API y paginación sin confun
   for(const label of Object.values(stages))assert.ok(html.includes(label));
   assert.match(html,/45 clientes en el tablero/);assert.match(html,/1 \/ 3 · 45 clientes/);
   assert.match(html,/Las conversaciones que tienes asignadas/);assert.match(html,/Mover a etapa/);
-  assert.match(html,/>Bandeja<\/button>/);assert.match(html,/>Tablero<\/button>/);
+  assert.match(html,/<button[^>]*aria-label="Bandeja"/);assert.match(html,/<button[^>]*aria-label="Tablero"/);
 });
 test("managers consultan alcance global; retirado sólo ve clasificación de consulta",()=>{
   assert.match(renderWorkspace("auditor-board"),/Todas las conversaciones de tu cobertura/);

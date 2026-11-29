@@ -14,3 +14,12 @@
 .photos ul{list-style:none;padding:0;margin:.5rem 0 0}
 .photos li{padding:.35rem 0}
 .confirmed{color:#17644e;font-size:.8rem}
+:global([data-chat-theme='dark']) .trigger{min-height:44px;border-color:#3b4b58;background:#202e39;color:#dbe5ed}
+:global([data-chat-theme='dark']) .trigger:hover:not(:disabled){border-color:#596b7b;background:#30424f}
+:global([data-chat-theme='dark']) .dialog{border-color:#53616c;background:#192630;color:#edf3f7;box-shadow:0 18px 60px #0008}
+:global([data-chat-theme='dark']) .dialog::backdrop{background:#000a}
+:global([data-chat-theme='dark']) .dialog p,:global([data-chat-theme='dark']) .photos span,:global([data-chat-theme='dark']) .code span{color:#bdcdd9}
+:global([data-chat-theme='dark']) .dialog .error{color:#ffd4da}
+:global([data-chat-theme='dark']) .photos{border-color:#435562}
+:global([data-chat-theme='dark']) .code img{padding:8px;border-radius:8px;background:#fff}
+:global([data-chat-theme='dark']) .confirmed{color:#92e6b7}

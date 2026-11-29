@@ -275,7 +275,7 @@ test("etiquetas conserva selección mientras guarda o falla y confirma persisten
 test("Cerrados consulta su sección y vuelve a cargar Bandeja desde Tablero o Equipo, sin mezclar filas ni perder metadata y borradores",async()=>{
   const p=workspaceSectionProbe({role:"admin",seeds:{3:"prueba",4:"open",5:"en_estudio_credito",6:"2",7:3}});
   try{
-    assert.match(p.html(),/>Cerrados<\/button>/);await p.runList();const team=p.states.get(0).team;
+    assert.match(p.html(),/<button[^>]*aria-label="Cerrados"/);await p.runList();const team=p.states.get(0).team;
     await p.click("Cerrados");assert.equal(p.states.get(8),"closed");assert.equal(p.states.get(7),1);assert.equal(p.states.get(2),null);
     assert.deepEqual(p.states.get(0).conversations,[]);assert.equal(p.states.get(0).schemaReady,true);assert.equal(p.states.get(0).team,team);assert.match(p.html(),/Cargando conversaciones/);
     await p.runList();const query=new URL(p.calls.at(-1).url,"https://qa.invalid").searchParams;
@@ -307,8 +307,8 @@ test("lecturas tardías de lista o detalle no reintroducen un chat que cerró ni
 });
 
 test("Grupos ofrece navegación al equipo vigente y una conexión pendiente sin nombres ni mensajes inventados",()=>{
-  for(const role of ["advisor","admin","auditor"])assert.match(renderWorkspace(`${role}-chat`),/>Grupos<\/button>/);
-  assert.doesNotMatch(renderWorkspace("advisor-retired"),/>Grupos<\/button>/);
+  for(const role of ["advisor","admin","auditor"])assert.match(renderWorkspace(`${role}-chat`),/<button[^>]*aria-label="Grupos"/);
+  assert.doesNotMatch(renderWorkspace("advisor-retired"),/<button[^>]*aria-label="Grupos"/);
   const pending=groupsProbe({data:{configured:false,group:null,messages:[],hasMore:false}});
   assert.match(pending.html(),/Conexión de grupos pendiente/);assert.doesNotMatch(pending.html(),/Grupo piloto|Participante · prueba|<textarea/);
   const p=groupsProbe();assert.match(p.html(),/aria-label="Mensajes del grupo"/);assert.match(p.html(),/Participante<\/span><strong>Participante · prueba/);

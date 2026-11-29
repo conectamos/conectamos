@@ -97,3 +97,7 @@ test('an ACK from the previous query cannot strand a newer nonquiet list load or
   const oldRead=deferred(),q=setup({respond:request=>request.method==='POST'?oldRead.promise:undefined});
   try{await q.runRead();q.select(otherId);await q.runDetail();oldRead.resolve(Response.json({error:'Asignación anterior revocada'},{status:404}));await q.flush();assert.equal(q.states.get(1).conversation.id,otherId);assert.notEqual(q.states.get(0),null);}finally{oldRead.resolve({ok:true,unreadCount:0});q.dispose();}
 });
+
+test('the on-demand customer overlay defers read until the exposed history is visible again',async()=>{
+  const p=setup();try{p.states.set(9,true);p.startRetry();await p.runRead();await p.retry();assert.equal(p.posts().length,0);p.states.set(9,false);await p.runRead();assert.equal(p.posts().length,1);assert.equal(p.states.get(1).conversation.unreadCount,0);}finally{p.dispose();}
+});
