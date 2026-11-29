@@ -70,6 +70,7 @@ export function renderWorkspace(name) {
   const common={...modules(),react:mockReact};
   const ui = compile(`${uiRoot}crm-ui.tsx`,common);
   const imports={...common,"./crm-ui":ui,"@/lib/crm-types":constantModule};
+  imports["@/lib/crm-quick-replies"] = compile("lib/crm-quick-replies.ts", imports);
   imports["./image-viewer"] = compile(`${uiRoot}image-viewer.tsx`,imports);
   imports["./composer-tools"] = compile(`${uiRoot}composer-tools.tsx`,imports);
   imports["./quick-replies"] = compile(`${uiRoot}quick-replies.tsx`,imports);
@@ -78,6 +79,7 @@ export function renderWorkspace(name) {
   imports["./delete-conversation"] = compile(`${uiRoot}delete-conversation.tsx`,imports);
   imports["./client-name-editor"] = compile(`${uiRoot}client-name-editor.tsx`,imports);
   imports["./financial-tags"] = compile(`${uiRoot}financial-tags.tsx`,imports);
+  imports["./photo-capture"] = { __esModule:true,default:()=>null };
   imports["./groups-workspace"] = compile(`${uiRoot}groups-workspace.tsx`,imports);
   imports["@/lib/crm-template-types"] = compile("lib/crm-template-types.ts",{});
   imports["./template-composer"] = compile(`${uiRoot}template-composer.tsx`,imports);
@@ -106,9 +108,10 @@ function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = []) {
   let stateIndex = 0, refIndex = 0, effectIndex=0, callbackIndex=0;
   const sameDeps=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((value,index)=>Object.is(value,b[index]));
   const hooks = { ...React, useState(initial) { const index=stateIndex++; if(!states.has(index)) states.set(index,typeof initial==="function"?initial():initial); return [states.get(index),next=>states.set(index,typeof next==="function"?next(states.get(index)):next)]; }, useRef(initial) { const index=refIndex++; return refs[index] ||= {current:initial}; }, useEffect(callback,deps){effects[effectIndex++]={callback,deps};},useCallback(callback,deps){const index=callbackIndex++,previous=callbacks[index];if(previous&&sameDeps(previous.deps,deps))return previous.callback;callbacks[index]={callback,deps};return callback;} };
-  const imports={...modules(),react:hooks,"@/lib/crm-types":constantModule};
+  const imports={...modules(),react:hooks,"@/lib/crm-types":constantModule,"../dashboard/_components/dashboard-icon":Icon,"@/lib/crm-photo-capture-types":compile("lib/crm-photo-capture-types.ts",{})};
+  imports["@/lib/crm-quick-replies"] = compile("lib/crm-quick-replies.ts", imports);
   imports["./crm-ui"]=compile(`${uiRoot}crm-ui.tsx`,imports);
-  for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags","groups-workspace"]) imports[`./${name}`]={__esModule:true,default:()=>null};
+  for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags","groups-workspace","photo-capture"]) imports[`./${name}`]={__esModule:true,default:()=>null};
   const Component=compile(path,imports,globals).default;
   const tree=()=>{stateIndex=0;refIndex=0;effectIndex=0;callbackIndex=0;return Component(props);};
   return {states,refs,effects,tree,nodes:predicate=>visit(tree(),predicate),html:()=>renderToStaticMarkup(tree()),updateProps(next){Object.assign(props,next);return tree();},async flush(){for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));},
@@ -125,13 +128,35 @@ export function financialTagsProbe({tags=["Etiqueta histórica · prueba"],optio
   const p=hookProbe(`${uiRoot}financial-tags.tsx`,props);
   return {...p,actions,async choose(value){const select=p.nodes(node=>node.type==="select")[0];if(!select||select.props.disabled)throw new Error("Financial selector unavailable");select.props.onChange({target:{value:String(value)}});await p.flush();},async submit(){const form=p.nodes(node=>node.type==="form")[0];if(!form)throw new Error("Financial tag form unavailable");form.props.onSubmit({preventDefault(){}});await p.flush();},async remove(tag){const button=p.nodes(node=>node.props?.["aria-label"]===`Quitar etiqueta ${tag}`)[0];if(!button||button.props.disabled)throw new Error("Tag removal unavailable");button.props.onClick();await p.flush();}};
 }
-export const groupFixture = {configured:true,group:{id:"opaque-group-id-fixture",name:"Grupo piloto · prueba aislada",canSend:true,reason:null},messages:[{id:"inbound-group-fixture",direction:"inbound",author:"Participante · prueba",text:"Mensaje entrante del fixture aislado",sentAt:"2026-11-28T16:58:00Z",deliveryStatus:"delivered"},{id:"outbound-group-fixture",direction:"outbound",author:"Asesora remitente · prueba",text:"Asesor: Asesora remitente · prueba\nRespuesta registrada",sentAt:"2026-11-28T16:59:00Z",deliveryStatus:"read"}],hasMore:false};
+export function rankingProbe(team) {
+  const actions=[],p=hookProbe(`${uiRoot}team-panel.tsx`,{team,candidates:[],canManage:true,busy:false,ready:true,loading:false,setMembership:async(profileId,enabled)=>{actions.push({profileId,enabled});return true;},openInbox:profileId=>actions.push({open:profileId})});
+  return {...p,actions,rows:()=>p.nodes(node=>node.type==="tbody")[0].props.children};
+}
+export function photoPageProbe(){
+  const imports={...modules(),react:React,"../dashboard/_components/dashboard-icon":Icon,"@/lib/crm-photo-capture-types":compile("lib/crm-photo-capture-types.ts",{})};
+  imports["./photo-capture"]=compile("app/crm-captura/photo-capture.tsx",imports);
+  const page=compile("app/crm-captura/page.tsx",imports);return {metadata:page.metadata,html:renderToStaticMarkup(React.createElement(page.default))};
+}
+export function photoCaptureProbe({hash=`#${"A".repeat(43)}`,respond=()=>({ok:true,count:1})}={}){
+  const calls=[],scrub=[],urls=[],location={hash,pathname:"/crm-captura",search:"?discarded=1"};
+  const p=hookProbe("app/crm-captura/photo-capture.tsx",{}, {},{window:{location,history:{state:{},replaceState(_state,_title,path){scrub.push(path);location.hash="";location.search="";}}},URL:{createObjectURL(){const url=`blob:photo-unit-${urls.length}`;urls.push({created:url});return url;},revokeObjectURL(url){urls.push({revoked:url});}},fetch:async(url,init)=>{const request={url,...init};calls.push(request);const body=await respond(request);return body instanceof Response?body:Response.json(body);}});
+  return {...p,calls,scrub,urls,location,async init(){p.tree();p.effects[0].callback();await new Promise(resolve=>setTimeout(resolve,5));await p.flush();},async choose(file,index=0){const input=p.nodes(node=>node.type==="input"&&node.props.type==="file")[index];if(!input||input.props.disabled)throw new Error("Photo input unavailable");input.props.onChange({target:{files:[file],value:"selected"}});await p.flush();},async submit(){const form=p.nodes(node=>node.type==="form")[0];if(!form)throw new Error("Photo preview unavailable");form.props.onSubmit({preventDefault(){}});await p.flush();},previewLifecycle(){const image={src:"",removeAttribute(){this.src="";}};p.refs[6].current=image;p.tree();const cleanup=p.effects[1].callback();return {image,cleanup};}};
+}
+export const groupFixture = {configured:true,group:{id:"opaque-group-id-fixture",name:"Grupo piloto · prueba aislada",canSend:true,canAudio:false,reason:null},messages:[{id:"inbound-group-fixture",direction:"inbound",author:"Participante · prueba",text:"Mensaje entrante del fixture aislado",sentAt:"2026-11-28T16:58:00Z",deliveryStatus:"delivered"},{id:"outbound-group-fixture",direction:"outbound",author:"Asesora remitente · prueba",text:"Asesor: Asesora remitente · prueba\nRespuesta registrada",sentAt:"2026-11-28T16:59:00Z",deliveryStatus:"read"}],hasMore:false};
 export function groupsProbe({data=groupFixture,enabled=true,recovery={current:null},respond=(_request,body)=>body,environment={}}={}) {
   const calls=[],props={actorKey:actors.advisor.key,enabled,revision:0,connected:true,recovery};let server=data;
   const p=hookProbe(`${uiRoot}groups-workspace.tsx`,props,{0:data?{actorKey:props.actorKey,data}:null,2:false},{...environment,fetch:async(url,init={})=>{
     const request={url,...init,method:init.method||"GET"};calls.push(request);const body=await respond(request,request.method==="POST"?{message:{...groupFixture.messages[1],id:"new-message-fixture",deliveryStatus:"accepted"}}:server);return body instanceof Response?body:Response.json(body);
   }});
-  return {...p,calls,recovery,setServer(next){server=next;},setInbox(next){p.states.set(0,{actorKey:props.actorKey,data:next});p.tree();},async input(value){const field=p.nodes(node=>node.type==="textarea")[0];if(!field||field.props.disabled)throw new Error("Group composer unavailable");field.props.onChange({target:{value}});await p.flush();},async submit(){p.nodes(node=>node.type==="form")[0].props.onSubmit({preventDefault(){}});await p.flush();},async runLoad(){p.tree();p.effects[1].callback();await new Promise(resolve=>setTimeout(resolve,5));await p.flush();},unmount(){p.tree();const cleanup=p.effects[0].callback();cleanup();}};
+  return {...p,calls,recovery,setServer(next){server=next;},setInbox(next){p.states.set(0,{actorKey:props.actorKey,data:next});p.tree();},async input(value){const field=p.nodes(node=>node.type==="textarea")[0];if(!field||field.props.disabled)throw new Error("Group composer unavailable");field.props.onChange({target:{value}});await p.flush();},async attach(file){const field=p.nodes(node=>node.type==="input"&&node.props.type==="file")[0];if(!field||field.props.disabled)throw new Error("Group attachment unavailable");field.props.onChange({target:{files:[file],value:"selected"}});await p.flush();},async submit(){p.nodes(node=>node.type==="form")[0].props.onSubmit({preventDefault(){}});await p.flush();},async runLoad(){p.tree();p.effects[1].callback();await new Promise(resolve=>setTimeout(resolve,5));await p.flush();},unmount(){p.tree();const cleanup=p.effects[0].callback();cleanup();}};
+}
+export function recordingProbe(groupId){
+  const calls=[],files=[],p=hookProbe(`${uiRoot}composer-tools.tsx`,{conversationId:id,groupId,disabled:false,audioAvailable:true,audioDisabled:false,onAudio:file=>files.push(file),onEmoji(){}},{3:{file:new File(["recording-unit-fixture"],"grabacion.webm",{type:"audio/webm"}),url:"blob:recording-unit"}},{fetch:async(url,init)=>{calls.push({url,...init});return new Response(new Blob(["ogg-unit-fixture"],{type:"audio/ogg"}),{headers:{"Content-Type":"audio/ogg"}});}});
+  return {...p,calls,files};
+}
+export function quickReplyVariableProbe(){
+  const calls=[],p=hookProbe(`${uiRoot}quick-replies.tsx`,{items:[],disabled:false,saved(){},denied(){}},{},{fetch:async(url,init)=>{calls.push({url,...init});return Response.json({quickReplies:[]});}});
+  return {...p,calls,async fill(title,text){p.nodes(node=>node.type==="input")[0].props.onChange({target:{value:title}});p.nodes(node=>node.type==="textarea")[0].props.onChange({target:{value:text}});await p.flush();},async submit(){p.nodes(node=>node.type==="form")[0].props.onSubmit({preventDefault(){}});await p.flush();}};
 }
 export function workspaceRenameProbe({role="advisor",manage=true,respond=()=>({ok:true})}={}) {
   const actor=actors[role],calls=[],data=inbox(actor);

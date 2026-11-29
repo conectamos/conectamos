@@ -14,9 +14,9 @@ const emojis = [
   ["📱", "Teléfono"], ["💳", "Tarjeta"], ["💰", "Pago"], ["🙌", "Manos arriba"],
 ] as const;
 type Recording = { file: File; url: string };
-type Props = { conversationId: string; disabled: boolean; audioDisabled?: boolean; audioAvailable?: boolean; inline?: boolean; onAudio: (file: File) => void; onEmoji: (emoji: string) => void };
+type Props = { conversationId: string; groupId?: string; disabled: boolean; audioDisabled?: boolean; audioAvailable?: boolean; inline?: boolean; onAudio: (file: File) => void; onEmoji: (emoji: string) => void };
 
-export default function AttentionComposerTools({ conversationId, disabled, audioDisabled, audioAvailable = true, inline = false, onAudio, onEmoji }: Props) {
+export default function AttentionComposerTools({ conversationId, groupId, disabled, audioDisabled, audioAvailable = true, inline = false, onAudio, onEmoji }: Props) {
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [phase, setPhase] = useState<"idle" | "requesting" | "recording" | "preparing">("idle");
   const [seconds, setSeconds] = useState(0);
@@ -51,7 +51,7 @@ export default function AttentionComposerTools({ conversationId, disabled, audio
     if (recorder.current?.state === "recording") recorder.current.stop();
     stream.current?.getTracks().forEach(track => track.stop());
     if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
-  }, [conversationId]);
+  }, [conversationId, groupId]);
   useEffect(() => {
     if (!disabled && !audioDisabled) return;
     // Defer state cleanup but invalidate pending capture synchronously.
@@ -129,8 +129,8 @@ export default function AttentionComposerTools({ conversationId, disabled, audio
         const abort = new AbortController(); controller.current = abort;
         const timeout = setTimeout(() => abort.abort(), 60_000);
         try {
-          const form = new FormData(); form.set("file", file);
-          const response = await fetch(`/api/crm/${encodeURIComponent(conversationId)}/audio`, { method: "POST", body: form, signal: abort.signal });
+          const form = new FormData(); form.set("file", file); if (groupId) form.set("groupId", groupId);
+          const response = await fetch(groupId ? "/api/crm/groups/audio" : `/api/crm/${encodeURIComponent(conversationId)}/audio`, { method: "POST", body: form, signal: abort.signal });
           if (!response.ok) { const body = await response.json().catch(() => null); throw new Error(body?.error || "No se pudo preparar el audio."); }
           if (response.headers.get("content-type")?.split(";")[0] !== "audio/ogg") throw new Error("La respuesta de audio no es válida.");
           file = new File([await response.blob()], `audio-${Date.now()}.ogg`, { type: "audio/ogg" });

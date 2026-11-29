@@ -191,6 +191,11 @@
 .teamPanel td,.teamPanel tbody th { padding:14px 12px; border-bottom:1px solid #e2e8f0; }
 .teamPanel td:not(:first-child) { white-space:nowrap; }
 .teamPanel small { display:block; color:#64748b; font-size:12px; margin-top:5px; }
+.teamRankingHeading { margin:20px 0 12px; }
+.teamRankingHeading h3 { margin:0 0 6px; color:#11161d; font-size:18px; font-weight:800; }
+.teamRankingHeading p { margin:0; max-width:1000px; color:#64748b; font-size:12px; line-height:1.6; }
+.rankingPosition { display:inline-flex; align-items:center; justify-content:center; min-width:32px; min-height:32px; padding:4px 8px; border:1px solid #e2e8f0; border-radius:8px; color:#475569; background:#f8fafc; font-weight:800; }
+.rankingPosition[data-leading=true] { border-color:#fecaca; color:#b91c1c; background:#fef2f2; }
 .status { display:inline-flex; align-items:center; min-height:28px; padding:4px 7px; color:#475569; background:#f1f5f9; border-radius:6px; font-size:12px; }
 .rowActions { display:flex; gap:6px; flex-wrap:wrap; }
 .quickRepliesPanel { margin-top:28px; padding-top:24px; border-top:1px solid #e2e8f0; }
@@ -293,3 +298,7 @@
 @media(max-width:650px) { .topbar { gap:8px; } .brand { margin-right:auto; } .brand strong { font-size:14px; } .identity { max-width:145px; } .identity strong { font-size:12px; } .identity span { font-size:12px; } .topbar nav { order:3; width:100%; padding-top:4px; } .main { padding:16px 10px; } .heading h1 { font-size:28px; } .heading p:not(.eyebrow) { font-size:13px; } .headingActions { gap:8px; } .headingActions > .button { padding:10px; } .live { font-size:12px; margin-right:auto; } .availability { font-size:12px; padding:8px; } .metrics { grid-template-columns:1fr 1fr; } .metrics article { padding:14px; } .workspace { display:block; height:calc(100dvh - 110px); min-height:610px; max-height:1000px; } .inbox { height:100%; border:0; } .chat { display:none; height:100%; } .hasSelection .inbox { display:none; } .hasSelection .chat { display:flex; } .showContact .chat { display:none; } .showContact .contact { display:flex; height:100%; border:0; } .chatHeader .back { display:inline-flex; min-width:44px; padding:4px 8px; font-size:26px; } .chatHeader { padding:10px; gap:8px; } .chatHeader > .avatar { display:none; } .chatHeader h2 { font-size:14px; } .chatHeader .button { padding:8px 10px; } .messages { padding:16px 10px; } .message { max-width:93%; } .message > p { font-size:14px; } .composer { padding:10px; } .composerRow { gap:6px; } .composerRow > button { width:46px; padding:10px; } .composerRow > button > span { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); } .quickReply select { max-width:200px; } .teamPanel { padding:16px; } .error,.notice { flex-wrap:wrap; } .contactContent > section { padding:18px; } }
 @media(prefers-reduced-motion:reduce) { .shell * { scroll-behavior:auto; transition:none; } }
 @media(max-width:850px) { .replyManagement { grid-template-columns:1fr; } }
+.conversationStatus .unread{background:#fde9ec;color:#97192e;font-weight:650}
+.welcomePreview{border:1px solid #e3e9f2;border-radius:.65rem;padding:.6rem .75rem;color:#273c55;font-size:.85rem}
+.welcomePreview summary{font-weight:700;cursor:pointer}
+.welcomePreview p{white-space:pre-wrap;margin:.55rem 0 0;line-height:1.55}

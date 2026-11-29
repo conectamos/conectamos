@@ -1,8 +1,9 @@
 import "server-only";
-import { AttentionMetaError } from "./crm-meta";
+import { createHash } from "node:crypto";
+import { AttentionMetaError, validateMetaAttentionMedia } from "./crm-meta";
 import { isMetaBusinessUserId, isMetaPhoneRecipient } from "./crm-meta-identity";
 import { isCrmGroupId } from "./crm-groups-types";
-import type { CrmGroupEvents, CrmGroupScope, CrmGroupSendResult } from "./crm-groups-types";
+import type { CrmGroupEvents, CrmGroupScope, CrmGroupSendResult, CrmGroupAttachmentInput } from "./crm-groups-types";
 
 // Official contracts (no provider bridge or credentials from the direct line):
 // https://developers.facebook.com/documentation/business-messaging/whatsapp/groups/groups-messaging
@@ -141,19 +142,18 @@ async function responseJson(response: Response, signal: AbortSignal): Promise<Di
 }
 /** One explicit attempt only. A timeout/malformed ACK after POST is uncertain;
  * the durable outbox reconciles it with scoped statuses, never an automatic retry. */
-export async function sendCrmGroupText(config: CrmGroupsConfig, message: {id:string;text:string}, options: CrmGroupSendOptions = {}): Promise<CrmGroupSendResult> {
-  if (!config || !validScope(config.scope) || config.sendEnabled !== true || !token(config.accessToken) || !/^v\d{2}\.0$/.test(config.graphApiVersion || "") ||
-    !message || !UUID.test(message.id) || !content(message.text,4096)) return {status:"failed"};
-  const scope = {...config.scope}, accessToken = config.accessToken, version = config.graphApiVersion!, id = message.id, text = message.text;
+function createGroupTransport(config: CrmGroupsConfig, options: CrmGroupSendOptions) {
+  if (!config || !validScope(config.scope) || config.sendEnabled !== true || !token(config.accessToken) || !/^v\d{2}\.0$/.test(config.graphApiVersion || "")) return null;
+  const scope = {...config.scope}, accessToken = config.accessToken, version = config.graphApiVersion!;
   const transport = options.fetch || fetch, timeoutMs = Math.max(1,Math.min(30000,options.timeoutMs || 12000)), expires = Date.now()+timeoutMs;
-  async function request(path:string,query:Record<string,string>={},body?:Dict) {
+  async function request(path:string,query:Record<string,string>={},body?:Dict|FormData) {
     const remaining = expires-Date.now(); if (remaining <= 0) throw new Error("Request expired");
     const controller = new AbortController(), url = new URL(`${GRAPH}/${version}/${path}`);
     for (const [key,value] of Object.entries(query)) url.searchParams.set(key,value);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_,reject)=>{ timer=setTimeout(()=>{controller.abort();reject(new Error("Request expired"));},remaining); });
-    const work = (async()=>{const response=await transport(url,{method:body?"POST":"GET",headers:{Authorization:`Bearer ${accessToken}`,...(body?{"Content-Type":"application/json"}:{})},
-      ...(body?{body:JSON.stringify(body)}:{}),signal:controller.signal,redirect:"error",cache:"no-store",credentials:"omit"});
+    const work = (async()=>{const response=await transport(url,{method:body?"POST":"GET",headers:{Authorization:`Bearer ${accessToken}`,...(body&&!(body instanceof FormData)?{"Content-Type":"application/json"}:{})},
+      ...(body?{body:body instanceof FormData?body:JSON.stringify(body)}:{}),signal:controller.signal,redirect:"error",cache:"no-store",credentials:"omit"});
       if(controller.signal.aborted){void response.body?.cancel().catch(()=>undefined);throw new Error("Request expired");}
       return {response,json:await responseJson(response,controller.signal)};})();
     try { return await Promise.race([work,deadline]); } finally { if(timer)clearTimeout(timer); }
@@ -173,20 +173,39 @@ export async function sendCrmGroupText(config: CrmGroupsConfig, message: {id:str
     }
     return false;
   }
-  try {
+  async function verify() {
     const phone=await graph(scope.phoneNumberId,{fields:"id,status"});
-    if(phone.id!==scope.phoneNumberId||phone.status!=="CONNECTED")return {status:"failed"};
-    if(!await contains(`${scope.wabaId}/phone_numbers`,"phone",scope.phoneNumberId)||!await contains(`${scope.phoneNumberId}/groups`,"group",scope.groupId))return {status:"failed"};
+    if(phone.id!==scope.phoneNumberId||phone.status!=="CONNECTED")throw new Error("Phone not verified");
+    if(!await contains(`${scope.wabaId}/phone_numbers`,"phone",scope.phoneNumberId)||!await contains(`${scope.phoneNumberId}/groups`,"group",scope.groupId))throw new Error("Group not verified");
     const group=await graph(encodeURIComponent(scope.groupId),{fields:"id,suspended,total_participant_count"}),participants=group.total_participant_count;
     if(group.messaging_product!=="whatsapp"||group.id!==scope.groupId||group.suspended!==false||
-      !(typeof participants==="number"||typeof participants==="string"&&/^\d+$/.test(participants))||!Number.isSafeInteger(Number(participants))||Number(participants)<1)return {status:"failed"};
-  } catch { return {status:"failed"}; }
+      !(typeof participants==="number"||typeof participants==="string"&&/^\d+$/.test(participants))||!Number.isSafeInteger(Number(participants))||Number(participants)<1)throw new Error("Group unavailable");
+  }
+  const current=()=>Date.now()<expires&&validScope(config.scope)&&config.sendEnabled===true&&config.accessToken===accessToken&&config.graphApiVersion===version&&
+    Object.entries(scope).every(([key,value])=>config.scope[key as keyof CrmGroupScope]===value);
+  return {scope,request,graph,verify,current};
+}
+type GroupMedia = Omit<CrmGroupAttachmentInput,'bytes'|'fileName'> & {mediaId:string};
+function mediaHash(value:unknown):string|null{
+  if(typeof value!=='string')return null;if(/^[a-f\d]{64}$/i.test(value))return value.toLowerCase();
+  return /^[A-Za-z0-9+/]{43}=$/.test(value)?Buffer.from(value,'base64').toString('hex'):null;
+}
+async function sendPayload(config:CrmGroupsConfig,message:{id:string;text:string},options:CrmGroupSendOptions,media?:GroupMedia):Promise<CrmGroupSendResult>{
+  const channel=createGroupTransport(config,options);if(!channel)return {status:'failed'};
+  const {scope}=channel;
+  try{
+    await channel.verify();
+    if(media){
+      const metadata=await channel.graph(media.mediaId,{phone_number_id:scope.phoneNumberId});
+      if(metadata.id!==media.mediaId||str(metadata.mime_type).split(';')[0].trim().toLowerCase()!==media.mimeType||Number(metadata.file_size)!==media.size||mediaHash(metadata.sha256)!==media.sha256) return {status:'failed'};
+    }
+  }catch{return {status:'failed'};}
   // Caller authorization failures remain caller errors, not ambiguous network sends.
   if(options.beforePost)await options.beforePost();
-  if(Date.now()>=expires||!validScope(config.scope)||config.sendEnabled!==true||config.accessToken!==accessToken||config.graphApiVersion!==version||
-    Object.entries(scope).some(([key,value])=>config.scope[key as keyof CrmGroupScope]!==value))return {status:"failed"};
+  if(!channel.current())return {status:'failed'};
   try {
-    const {response,json}=await request(`${scope.phoneNumberId}/messages`,{}, {messaging_product:"whatsapp",recipient_type:"group",to:scope.groupId,type:"text",text:{body:text,preview_url:false},biz_opaque_callback_data:id});
+    const payload:Dict=media?{type:media.kind,[media.kind]:{id:media.mediaId,...(media.kind==='image'&&message.text?{caption:message.text}:{})}}:{type:'text',text:{body:message.text,preview_url:false}};
+    const {response,json}=await channel.request(`${scope.phoneNumberId}/messages`,{}, {messaging_product:"whatsapp",recipient_type:"group",to:scope.groupId,...payload,biz_opaque_callback_data:message.id});
     if(!response.ok){const error=dict(json.error);return {status:response.status>=400&&response.status<500&&Number.isSafeInteger(error.code)?"failed":"uncertain"};}
     const messages=list(json.messages),receipt=dict(messages[0]);
     if(json.error||json.messaging_product!=="whatsapp"||messages.length!==1||!WAMID.test(str(receipt.id)))return {status:"uncertain"};
@@ -194,4 +213,31 @@ export async function sendCrmGroupText(config: CrmGroupsConfig, message: {id:str
     for(const record of [json,receipt])for(const key of ["recipient_id","group_id"])if(record[key]!==undefined&&record[key]!==scope.groupId)return {status:"uncertain"};
     return {status:"accepted",wamid:str(receipt.id)};
   } catch { return {status:"uncertain"}; }
+}
+export async function sendCrmGroupText(config:CrmGroupsConfig,message:{id:string;text:string},options:CrmGroupSendOptions={}):Promise<CrmGroupSendResult>{
+  if(!message||!UUID.test(message.id)||!content(message.text,4096))return {status:'failed'};
+  return sendPayload(config,message,options);
+}
+export async function sendCrmGroupMedia(config:CrmGroupsConfig,message:{id:string;text:string;media:GroupMedia},options:CrmGroupSendOptions={}):Promise<CrmGroupSendResult>{
+  const media=message?.media;
+  const mimes=media?.kind==='image'?['image/png','image/jpeg']:['audio/aac','audio/mp4','audio/mpeg','audio/amr','audio/ogg'];
+  if(!message||typeof message.text!=='string'||!UUID.test(message.id)||!media||!ID.test(media.mediaId)||!['image','audio'].includes(media.kind)||!mimes.includes(media.mimeType)||!Number.isSafeInteger(media.size)||media.size<1||media.size>(media.kind==='image'?5:16)*1024*1024||!/^[a-f\d]{64}$/.test(media.sha256)||
+    media.kind==='audio'&&Boolean(message.text)||media.kind==='image'&&Boolean(message.text)&&!content(message.text,1024))return {status:'failed'};
+  return sendPayload(config,message,options,media);
+}
+export async function uploadCrmGroupMedia(config:CrmGroupsConfig,input:CrmGroupAttachmentInput,options:CrmGroupSendOptions={}):Promise<{mediaId:string}>{
+  const checked=validateMetaAttentionMedia({bytes:input.bytes,mimeType:input.mimeType,kind:input.kind,...(input.fileName?{fileName:input.fileName}:{})});
+  if(!['image','audio'].includes(checked.kind))throw new AttentionMetaError('UNSUPPORTED_GROUP_MEDIA','El grupo sólo admite imágenes JPEG/PNG y audio.',415);
+  if(input.size!==input.bytes.byteLength||input.sha256!==createHash('sha256').update(input.bytes).digest('hex'))throw new AttentionMetaError('INVALID_MEDIA_HASH','Los datos del archivo no coinciden.',400);
+  const channel=createGroupTransport(config,options);if(!channel)throw new AttentionMetaError('GROUP_SEND_DISABLED','El canal de grupos no está habilitado.',503);
+  try{await channel.verify();}catch{throw new AttentionMetaError('GROUP_SCOPE_UNAVAILABLE','No fue posible verificar la línea y el grupo.',503);}
+  if(options.beforePost)await options.beforePost();
+  if(!channel.current())throw new AttentionMetaError('GROUP_SCOPE_CHANGED','El canal de grupos cambió.',503);
+  const form=new FormData();form.set('messaging_product','whatsapp');form.set('type',checked.mimeType);
+  const extensions:Record<string,string>={'image/png':'png','image/jpeg':'jpg','audio/aac':'aac','audio/mp4':'m4a','audio/mpeg':'mp3','audio/amr':'amr','audio/ogg':'ogg'};
+  form.set('file',new Blob([Buffer.from(input.bytes)],{type:checked.mimeType}),input.fileName||`archivo.${extensions[checked.mimeType]}`);
+  try{
+    const {response,json}=await channel.request(`${channel.scope.phoneNumberId}/media`,{},form);
+    if(!response.ok||json.error||!ID.test(str(json.id)))throw new Error('Upload not confirmed');return {mediaId:str(json.id)};
+  }catch{throw new AttentionMetaError('GROUP_UPLOAD_UNCONFIRMED','No se confirmó la carga del archivo. El mensaje no fue enviado.',502);}
 }

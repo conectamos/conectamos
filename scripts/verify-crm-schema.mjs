@@ -20,22 +20,26 @@ const columns={
   CrmResponseSample:{id:'uuid',conversationId:'uuid',outboundMessageId:'uuid',profileId:'integer',seconds:'double precision',createdAt:'timestamp with time zone'},
   CrmGroup:{id:'uuid',wabaId:'text',phoneNumberId:'text',groupId:'text',name:'text',status:'text',statusAt:'timestamp with time zone',lastInboundAt:'timestamp with time zone',createdAt:'timestamp with time zone',updatedAt:'timestamp with time zone'},
   CrmGroupMessage:{id:'uuid',groupRecordId:'uuid',wamid:'text',direction:'text',author:'text',participantId:'text',text:'text',sentAt:'timestamp with time zone',deliveryStatus:'text',deliveryAt:'timestamp with time zone',actorKey:'text',requestId:'uuid',fingerprint:'text',sendStartedAt:'timestamp with time zone',postStartedAt:'timestamp with time zone',createdAt:'timestamp with time zone'},
+  CrmReadState:{actorKey:'text',conversationId:'uuid',readSequence:'bigint',updatedAt:'timestamp with time zone'},
 };
+columns.CrmMessage.readSequence='bigint';
+Object.assign(columns.CrmGroupMessage,{attachment:'jsonb',attachmentBytes:'bytea',uploadedMediaId:'text',signatureMessageId:'uuid',auxiliaryFor:'uuid'});
 const nullable={CrmAdvisor:['userId','sedeId','sessionKey','lastSeenAt'],CrmConversation:['phone','customName','assigneeProfileId','assigneeName','sedeId','lastInboundAt','lastContactAt','waitingSince','closedAt','deletedAt'],CrmMessage:['wamid','author','authorProfileId','deliveryAt','errorCode','replyToWamid','attachment','attachmentBytes'],CrmTask:['dueAt','completedAt'],CrmAudit:['conversationId'],CrmRequest:['resultId'],CrmReply:['profileId','attachment','attachmentBytes','uploadedMediaId','replyToWamid','template','wamid','leaseToken','leaseUntil','sendStartedAt','acceptedAt','deliveryAt','errorCode']};
 nullable.CrmGroup=['statusAt','lastInboundAt'];
-nullable.CrmGroupMessage=['wamid','participantId','deliveryAt','actorKey','requestId','fingerprint','sendStartedAt','postStartedAt'];
+nullable.CrmGroupMessage=['wamid','participantId','deliveryAt','actorKey','requestId','fingerprint','sendStartedAt','postStartedAt','attachment','attachmentBytes','uploadedMediaId','signatureMessageId','auxiliaryFor'];
 const indexes={
   CrmAdvisor:[[true,['profileId']]],CrmRoundRobin:[[true,['id']]],
   CrmDeletedEvent:[[true,['fingerprint']]],
   CrmConversation:[[true,['id']],[true,['scope','contactId']],[false,['assigneeProfileId','status','lastContactAt','id']],[false,['status','lastContactAt','id']]],
   CrmContactAlias:[[true,['scope','contactId']],[false,['conversationId']]],
-  CrmMessage:[[true,['id']],[true,['scope','wamid']],[false,['conversationId','sentAt','id']]],
+  CrmMessage:[[true,['id']],[true,['scope','wamid']],[false,['conversationId','sentAt','id']],[true,['readSequence']],[false,['conversationId','direction','readSequence']]],
   CrmNote:[[true,['id']],[false,['conversationId','createdAt','id']]],CrmTask:[[true,['id']],[false,['conversationId','createdAt','id']]],
   CrmQuickReply:[[true,['id']]],CrmAudit:[[true,['id']],[false,['conversationId','createdAt','id']]],CrmRequest:[[true,['actorKey','requestId']]],
   CrmReply:[[true,['id']],[true,['actorKey','requestId']],[true,['phoneNumberId','wamid']],[true,['messageId']],[false,['conversationId','status']]],
   CrmResponseSample:[[true,['id']],[true,['outboundMessageId']],[false,['profileId','createdAt']]],
   CrmGroup:[[true,['id']],[true,['wabaId','phoneNumberId','groupId']]],
   CrmGroupMessage:[[true,['id']],[true,['groupRecordId','wamid']],[true,['groupRecordId','actorKey','requestId']],[false,['groupRecordId','sentAt','id']]],
+  CrmReadState:[[true,['actorKey','conversationId']],[false,['conversationId']]],
 };
 const checks={
   CrmRoundRobin:['CHECK (id=1)'],
@@ -45,9 +49,11 @@ const checks={
   CrmReply:["CHECK (status=ANY (ARRAY['queued','sending','accepted','sent','delivered','read','failed','uncertain']))",'CHECK (attempts>=0)'],CrmResponseSample:['CHECK (seconds>=0)'],
   CrmGroup:["CHECK (status=ANY (ARRAY['active','suspended','deleted']))"],
   CrmGroupMessage:["CHECK (direction=ANY (ARRAY['inbound','outbound']))","CHECK (deliveryStatus=ANY (ARRAY['queued','sending','accepted','sent','delivered','read','failed','uncertain']))","CHECK (fingerprint IS NULL OR fingerprint ~ '^[a-f0-9]{64}$')","CHECK ((direction='inbound' AND participantId IS NOT NULL AND actorKey IS NULL AND requestId IS NULL AND fingerprint IS NULL AND sendStartedAt IS NULL AND postStartedAt IS NULL) OR (direction='outbound' AND participantId IS NULL AND actorKey IS NOT NULL AND requestId IS NOT NULL AND fingerprint IS NOT NULL AND sendStartedAt IS NOT NULL))"],
+  CrmReadState:['CHECK (readSequence>=0)'],
 };
 const foreignKeys={CrmAdvisor:[['profileId','PerfilVendedor','id'],['userId','Usuario','id'],['sedeId','Sede','id']],CrmConversation:[['assigneeProfileId','PerfilVendedor','id'],['sedeId','Sede','id']],CrmContactAlias:[['conversationId','CrmConversation','id']],CrmMessage:[['conversationId','CrmConversation','id'],['authorProfileId','PerfilVendedor','id']],CrmNote:[['conversationId','CrmConversation','id']],CrmTask:[['conversationId','CrmConversation','id']],CrmAudit:[['conversationId','CrmConversation','id']],CrmReply:[['conversationId','CrmConversation','id'],['messageId','CrmMessage','id']],CrmResponseSample:[['conversationId','CrmConversation','id'],['outboundMessageId','CrmMessage','id'],['profileId','PerfilVendedor','id']]};
-foreignKeys.CrmGroupMessage=[['groupRecordId','CrmGroup','id']];
+foreignKeys.CrmGroupMessage=[['groupRecordId','CrmGroup','id'],['signatureMessageId','CrmGroupMessage','id',' DEFERRABLE INITIALLY DEFERRED'],['auxiliaryFor','CrmGroupMessage','id',' DEFERRABLE INITIALLY DEFERRED']];
+foreignKeys.CrmReadState=[['conversationId','CrmConversation','id']];
 const normalize=v=>v.replace(/::(?:text|double precision|integer)\b/g,'').replace(/[\s"()]/g,'');
 export async function verifyCrmSchema(client){
   for(const [table,expected] of Object.entries(columns)){
@@ -57,8 +63,10 @@ export async function verifyCrmSchema(client){
     for(const [unique,names] of indexes[table])if(!actualIndexes.some(i=>i.unique===unique&&JSON.stringify(i.columns)===JSON.stringify(names)))throw new Error(`Índice CRM ausente o incompatible: ${table}(${names.join(',')})`);
     const constraints=(await client.query(`SELECT c.contype,pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='public' AND t.relname=$1 AND c.convalidated`,[table])).rows;
     for(const expectedCheck of checks[table]||[])if(!constraints.some(c=>c.contype==='c'&&normalize(c.definition)===normalize(expectedCheck)))throw new Error(`Restricción CRM ausente o incompatible: ${table}`);
-    for(const [column,target,targetColumn] of foreignKeys[table]||[]){const expectedFk=`FOREIGN KEY (${column}) REFERENCES ${target}(${targetColumn}) ON DELETE RESTRICT`;if(!constraints.some(c=>c.contype==='f'&&normalize(c.definition)===normalize(expectedFk)))throw new Error(`Relación CRM ausente o incompatible: ${table}.${column}`);}
+    for(const [column,target,targetColumn,deferred=''] of foreignKeys[table]||[]){const expectedFk=`FOREIGN KEY (${column}) REFERENCES ${target}(${targetColumn}) ON DELETE RESTRICT${deferred}`;if(!constraints.some(c=>c.contype==='f'&&normalize(c.definition)===normalize(expectedFk)))throw new Error(`Relación CRM ausente o incompatible: ${table}.${column}`);}
   }
+  const [readSequence]=(await client.query(`SELECT column_default,pg_get_serial_sequence('"CrmMessage"','readSequence') AS sequence FROM information_schema.columns WHERE table_schema='public' AND table_name='CrmMessage' AND column_name='readSequence'`)).rows;
+  if(!readSequence?.column_default?.includes('"CrmMessage_readSequence_seq"')||readSequence.sequence!=='public."CrmMessage_readSequence_seq"')throw new Error('Secuencia de lectura CRM ausente o incompatible.');
   const triggers=(await client.query(`SELECT t.tgname,c.relname,t.tgtype,pg_get_triggerdef(t.oid) AS definition,pg_get_functiondef(t.tgfoid) AS function FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND t.tgenabled='O' AND NOT t.tgisinternal AND t.tgname IN ('conectamos_crm_conversation_change','conectamos_crm_message_change','conectamos_crm_team_change')`)).rows;
   for(const [name,table] of [['conectamos_crm_conversation_change','CrmConversation'],['conectamos_crm_message_change','CrmMessage'],['conectamos_crm_team_change','CrmAdvisor']]){
     const trigger=triggers.find(t=>t.tgname===name&&t.relname===table);

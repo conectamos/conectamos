@@ -18,7 +18,7 @@ async function setup(t){
 }
 
 test('groups additive schema is repeatable, strictly verified and isolated from individual messages',async t=>{
-  const f=await setup(t);await f.db.exec(migration);assert.deepEqual(await verifyCrmSchema(f.db),{tables:15,triggers:3});
+  const f=await setup(t);await f.db.exec(migration);assert.deepEqual(await verifyCrmSchema(f.db),{tables:16,triggers:3});
   await f.groupIngest([f.incoming()]);assert.equal((await f.list()).total,0);
   assert.equal((await f.db.query('SELECT count(*)::int AS n FROM "CrmMessage"')).rows[0].n,0);
   await assert.rejects(f.db.query(`INSERT INTO "CrmGroupMessage"("groupRecordId",direction,author,text,"sentAt","deliveryStatus","participantId") VALUES($1,'inbound','Prueba','x',now(),'sent','CO.test')`,[randomUUID()]));

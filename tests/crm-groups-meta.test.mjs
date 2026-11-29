@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {createJiti} from 'jiti';
 
 const root=path.resolve(import.meta.dirname,'..');
 const jiti=createJiti(import.meta.url,{alias:{'@':root,'server-only':path.join(root,'node_modules/next/dist/compiled/server-only/empty.js')}});
-const {readCrmGroupsConfig,parseCrmGroupWebhook,sendCrmGroupText}=await jiti.import('../lib/crm-groups-meta.ts');
+const {readCrmGroupsConfig,parseCrmGroupWebhook,sendCrmGroupText,uploadCrmGroupMedia,sendCrmGroupMedia}=await jiti.import('../lib/crm-groups-meta.ts');
 // Synthetic independent identifiers; every request below uses an injected fetch.
 const env={CRM_WHATSAPP_GROUPS_WABA_ID:'8800000000011',CRM_WHATSAPP_GROUPS_PHONE_NUMBER_ID:'7700000000011',CRM_WHATSAPP_GROUPS_GROUP_ID:'opaque_QA:group+/==',CRM_WHATSAPP_GROUPS_NAME:'Grupo aprobado QA',
   CRM_WHATSAPP_GROUPS_ACCESS_TOKEN:'groups-fixture-private-token',CRM_WHATSAPP_GROUPS_SEND_ENABLED:'true',CRM_WHATSAPP_GRAPH_API_VERSION:'v23.0',
@@ -34,6 +35,36 @@ function provider(override=()=>undefined){
   };
   return {calls,fetch,posts:()=>calls.filter(row=>row.method==='POST')};
 }
+
+const mediaBytes=Buffer.from('ID3\x04\x00\x00\x00\x00\x00\x00audio-fixture');
+const mediaFile={kind:'audio',mimeType:'audio/mpeg',fileName:'prueba.mp3',bytes:mediaBytes,size:mediaBytes.length,sha256:createHash('sha256').update(mediaBytes).digest('hex')};
+const mediaReceipt={id:'55000000000001',mime_type:mediaFile.mimeType,file_size:mediaFile.size,sha256:Buffer.from(mediaFile.sha256,'hex').toString('base64')};
+test('group uploads validate actual bytes, verify the independent scope and reauthorize before multipart POST',async()=>{
+  let authorized=false;
+  const mock=provider(call=>{if(call.method==='POST'){assert.equal(authorized,true);assert.equal(call.url.pathname,`/v23.0/${scope.phoneNumberId}/media`);assert.ok(call.init.body instanceof FormData);assert.equal(call.init.headers['Content-Type'],undefined);assert.deepEqual([...call.init.body.keys()].sort(),['file','messaging_product','type']);assert.equal(call.init.body.get('type'),'audio/mpeg');return {id:mediaReceipt.id};}});
+  assert.deepEqual(await uploadCrmGroupMedia(config(),mediaFile,{fetch:mock.fetch,beforePost:async()=>{authorized=true;}}),{mediaId:mediaReceipt.id});assert.equal(mock.posts().length,1);
+  const invalid=provider();await assert.rejects(uploadCrmGroupMedia(config(),{...mediaFile,bytes:Buffer.from('<html>fake</html>')},{fetch:invalid.fetch}));assert.equal(invalid.calls.length,0);
+  const revoke=provider(),denied=new Error('revoked');await assert.rejects(uploadCrmGroupMedia(config(),mediaFile,{fetch:revoke.fetch,beforePost:async()=>{throw denied;}}),error=>error===denied);assert.equal(revoke.posts().length,0);
+});
+
+test('group media verifies metadata and SHA before sending; audio has no invented caption and uses a UUID callback',async()=>{
+  let authorized=false;const mock=provider(call=>{
+    if(call.url.pathname.endsWith(`/${mediaReceipt.id}`)){assert.equal(call.url.searchParams.get('phone_number_id'),scope.phoneNumberId);return mediaReceipt;}
+    if(call.method==='POST'){assert.equal(authorized,true);const body=JSON.parse(call.init.body);assert.deepEqual(body.audio,{id:mediaReceipt.id});assert.equal(body.type,'audio');assert.equal(body.recipient_type,'group');assert.equal(body.to,scope.groupId);assert.equal(body.biz_opaque_callback_data,attempt.id);return receipt();}
+  });
+  assert.equal((await sendCrmGroupMedia(config(),{id:attempt.id,text:'',media:{...mediaFile,mediaId:mediaReceipt.id}},{fetch:mock.fetch,beforePost:async()=>{authorized=true;}})).status,'accepted');assert.equal(mock.posts().length,1);
+  for(const patch of [{sha256:'0'.repeat(64)},{file_size:mediaFile.size+1},{id:'55000000000002'},{mime_type:'audio/ogg'}]){
+    const wrong=provider(call=>call.url.pathname.endsWith(`/${mediaReceipt.id}`)?{...mediaReceipt,...patch}:undefined);
+    assert.equal((await sendCrmGroupMedia(config(),{id:attempt.id,text:'',media:{...mediaFile,mediaId:mediaReceipt.id}},{fetch:wrong.fetch})).status,'failed');assert.equal(wrong.posts().length,0);
+  }
+});
+
+test('group media lost POST ACK is uncertain and never retries; malformed upload receipts never trigger a message',async()=>{
+  const lost=provider(call=>{if(call.url.pathname.endsWith(`/${mediaReceipt.id}`))return mediaReceipt;if(call.method==='POST')throw Error('lost private fixture');});
+  assert.equal((await sendCrmGroupMedia(config(),{id:attempt.id,text:'',media:{...mediaFile,mediaId:mediaReceipt.id}},{fetch:lost.fetch})).status,'uncertain');assert.equal(lost.posts().length,1);
+  const badUpload=provider(call=>call.method==='POST'?{id:'invalid'}:undefined);
+  await assert.rejects(uploadCrmGroupMedia(config(),mediaFile,{fetch:badUpload.fetch}),{code:'GROUP_UPLOAD_UNCONFIRMED'});assert.equal(badUpload.posts().length,1);assert.ok(badUpload.posts()[0].url.pathname.endsWith('/media'));
+});
 
 test('group configuration requires an independent explicit scope and enables inbound routing without outbound credentials',()=>{
   const configured=config();assert.deepEqual(configured.scope,scope);assert.equal(configured.sendEnabled,true);

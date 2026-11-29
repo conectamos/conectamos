@@ -48,6 +48,18 @@ Las plantillas sólo se habilitan si contienen una variable aprobada inequívoca
 
 **Bandeja** reúne los chats pendientes y en atención. **Cerrados** permite buscar y consultar el historial de los chats cerrados dentro del alcance de cada usuario. Cerrar o reabrir un chat cambia de apartado la conversación existente. Los filtros y la paginación se aplican dentro del apartado elegido. El tablero comercial conserva su vista por etapas. El cambio reutiliza el estado de conversación existente y no requiere migración.
 
+**No leídos** filtra la bandeja por los mensajes pendientes de lectura del perfil activo. El filtro se combina con la búsqueda, la etapa y la bandeja por asesor. El registro de lectura avanza hasta los mensajes del historial visible y se guarda por perfil. Una llegada posterior vuelve a aparecer sin leer. **Sin responder** sigue la atención pendiente del cliente.
+
+## Operación del equipo
+
+**Equipo** ordena a los asesores de mayor a menor conversión en los últimos 30 días y muestra ventas y atendidos junto a la posición. Administración central y auditoría conservan sus acciones de gestión. Los perfiles sin atendidos figuran como **Sin datos**.
+
+**Fotos por QR** abre una página de captura en el celular. El código vence a los diez minutos y admite hasta seis fotos JPG o PNG de 5 MB cada una. El CRM guarda cada foto como borrador del perfil y chat que abrió el QR. El asesor puede adjuntarla y revisarla antes del envío. Las fotos borrador están disponibles hasta 24 horas. La activación posterior de Grupos utiliza el mismo mecanismo de captura con alcance al grupo.
+
+**Bienvenida** y **Agradecimiento por compra** quedan guardadas en Respuestas rápidas. `{nombre_asesor}` usa el nombre del perfil autenticado. Con `CRM_ADVISOR_WELCOME_REQUIRED=true`, el primer envío de texto libre de un asesor en un chat nuevo muestra **Enviar bienvenida**. Al aceptarlo WhatsApp, el asesor puede completar su respuesta con el borrador original. El flujo de plantillas aprobadas aplica la ventana de atención que exige Meta.
+
+**Audios** reutiliza la grabación del CRM y la conversión a OGG/Opus. `CRM_AUDIO_ENABLED=true` habilita la grabación de voz tras verificar FFmpeg en Railway. Los audios sin campo de texto llevan un mensaje identificando al asesor que los envía. [Verificación de audio](CRM_AUDIO.md)
+
 ## Etiquetas desde el catálogo de financieras
 
 La ficha del cliente ofrece un selector **Financiera** y el botón **Añadir etiqueta**. Las opciones proceden de las filas `FINANCIERA` del catálogo vigente `CatalogoPersonalVenta`, el mismo que utiliza ventas. Sólo se exponen identificador y nombre, sin personas de otros grupos ni porcentajes de intermediación. El catálogo es global y no tiene campos de activación o sede: la disponibilidad corresponde a las filas existentes.
@@ -76,11 +88,11 @@ El número conservado en WhatsApp Business puede participar en grupos desde el c
 
 ## Grupos de WhatsApp
 
-El apartado **Grupos** admite un grupo autorizado de la cuenta de WhatsApp separada de CONECTAMOS. Administración central, auditoría y asesores activos incorporados a Equipo pueden consultar sus mensajes y responder con texto. La API revalida sesión, perfil y pertenencia al equipo. El autor se toma de la sesión del CRM, se conserva en el historial y se añade al texto de WhatsApp. Los mensajes recibidos muestran el nombre del participante cuando Meta lo proporciona.
+El apartado **Grupos** admite un grupo autorizado de la cuenta de WhatsApp separada de CONECTAMOS. Administración central, auditoría y asesores activos incorporados a Equipo pueden consultar sus mensajes y responder con texto, fotos y audios. La API revalida sesión, perfil y pertenencia al equipo. El autor se toma de la sesión del CRM, se conserva en el historial y se añade al texto o a la descripción de la foto en WhatsApp. Los audios llevan la identificación en un mensaje inmediatamente anterior. Los mensajes recibidos muestran el nombre del participante cuando Meta lo proporciona.
 
 `CrmGroup` y `CrmGroupMessage` se agregan mediante `npm run db:apply-crm`. El webhook compartido valida la firma de Meta y separa los eventos por cuenta, número y grupo. El historial y los estados de envío se guardan en esas tablas. La clave de intento evita un segundo envío ante un reintento del navegador. Los cambios se anuncian por SSE tras verificar acceso y los eventos de estado se aplican al mismo grupo. Los grupos quedan fuera de la asignación de clientes, las etapas y las métricas comerciales.
 
-La pantalla indica que falta conectar el grupo hasta que se configure un grupo real. Este alcance admite respuestas de texto dentro de la ventana de atención entre Meta y el grupo. La comprobación de entrega individual por participante, el envío de adjuntos, la administración de miembros y la creación del grupo desde el CRM quedan fuera de esta primera versión.
+La pantalla indica que falta conectar el grupo hasta que se configure un grupo real. Las respuestas del CRM se envían dentro de la ventana de atención entre Meta y el grupo. Las confirmaciones visibles de entrega y lectura reflejan al menos un participante. La cuenta administra miembros y crea el grupo mediante la API de Meta. El historial indica el tipo de los adjuntos entrantes que esta versión no abre en el CRM.
 
 ### Activación del grupo real
 
@@ -121,7 +133,7 @@ npm run db:apply-crm
 npm run build
 ```
 
-`db:apply-crm` ejecuta SQL aditivo y repetible en una transacción, con bloqueo de instalación y verificación posterior. El esquema de conversaciones individuales comprende `CrmAdvisor`, `CrmRoundRobin`, `CrmConversation`, `CrmContactAlias`, `CrmMessage`, `CrmNote`, `CrmTask`, `CrmQuickReply`, `CrmAudit`, `CrmRequest`, `CrmReply`, `CrmResponseSample` y `CrmDeletedEvent`. Grupos suma `CrmGroup` y `CrmGroupMessage` al mismo proceso de instalación, para un total de quince tablas verificadas. Las tablas financieras quedan fuera de esta migración. El DDL se ejecuta al desplegar.
+`db:apply-crm` ejecuta migraciones aditivas y repetibles durante el predeploy, con bloqueo de instalación y verificación posterior. El esquema de conversaciones individuales y grupos verifica 16 tablas y tres triggers e incluye `CrmReadState` para las lecturas del CRM. La migración de captura verifica aparte `CrmPhotoCapture` y `CrmCapturedPhoto`. Los adjuntos de Grupos y las fotos borrador permanecen asociados a sus respectivos chats. El borrado definitivo de una conversación elimina también sus fotos borrador.
 
 El predeploy de producción conserva los pasos de CIERRE y PayJoy y ejecuta `db:apply-crm`. `db push` no sustituye el SQL porque no instala funciones/triggers. Los modelos Prisma reflejan las relaciones para evitar eliminarlas en cambios posteriores. La pertenencia al equipo reutiliza `CrmAdvisor.enabled` y `CrmRoundRobin` se conserva sin asignar chats. La versión manual anterior no necesitó DDL nuevo; esta actualización de borrado sí requiere la ampliación aditiva descrita arriba.
 

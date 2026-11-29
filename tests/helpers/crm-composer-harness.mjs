@@ -40,7 +40,8 @@ function probe(path, seeds, props, respond, rawRequests = false, refSeeds = []) 
   const hooks = { ...React, useState(initial) { const key = stateIndex++; if (!states.has(key)) states.set(key, typeof initial === "function" ? initial() : initial); return [states.get(key), value => states.set(key, typeof value === "function" ? value(states.get(key)) : value)]; }, useRef(initial) { const key = refIndex++; return refs[key] ||= { current: initial }; }, useEffect() {}, useCallback: callback => callback };
   const imports = { react: hooks, "react/jsx-runtime": jsx, "next/link": Link, "next/image": Image, "../_components/dashboard-icon": Icon, "@/lib/crm-types": constants, "@/lib/crm-template-types": templateTypes };
   imports["./crm-ui"] = compile("app/dashboard/crm/crm-ui.tsx", imports);
-  for (const name of ["./image-viewer", "./composer-tools", "./quick-replies", "./template-composer", "./team-panel", "./commercial-board", "./delete-conversation", "./client-name-editor", "./financial-tags", "./groups-workspace"]) imports[name] = emptyModule;
+  imports["@/lib/crm-quick-replies"] = compile("lib/crm-quick-replies.ts", imports);
+  for (const name of ["./image-viewer", "./composer-tools", "./quick-replies", "./template-composer", "./team-panel", "./commercial-board", "./delete-conversation", "./client-name-editor", "./financial-tags", "./groups-workspace", "./photo-capture"]) imports[name] = emptyModule;
   const Component = compile(path, imports, { sessionStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) }, fetch: async (url, init = {}) => {
     const request = { url, ...init, method: init.method || "GET" }; calls.push(request);
     const response = rawRequests ? await respond(request) : url.startsWith("/api/crm?") ? inbox : url === `/api/crm/${id}` && request.method === "GET" ? detail : await respond(request);
@@ -58,6 +59,13 @@ export function workspaceComposerProbe({ canResume = false, canCancel = false, r
   const chat = { ...detail, messages: [{ ...pendingMessage, id: "99999999-9999-4999-8999-999999999999", text: `Asesor: ${actors.advisor.name}`, deliveryStatus: canResume ? "accepted" : "uncertain" },
     { ...pendingMessage, attachment: { id: pendingMessage.id, kind: "audio", mimeType: "audio/ogg", fileName: "audio-prueba.ogg", url: `/api/crm/${id}/messages/${pendingMessage.id}/media` } }] };
   return probe("app/dashboard/crm/workspace.tsx", { 0: inbox, 1: chat, 2: id, 10: false, 11: false, 16: { [id]: draft } }, { actor: actors.advisor }, respond);
+}
+export function workspaceWelcomeProbe() {
+  const text = `¡Hola! 👋 Mi nombre es ${actors.advisor.name}.`;
+  const draft = { text: "Este texto se conserva para después", file: null, quote: null, requestId: null, version: null, locked: false, outcome: null, error: "", canResume: false, canCancel: false };
+  const p = probe("app/dashboard/crm/workspace.tsx", { 0: inbox, 1: { ...detail, welcome: { text } }, 2: id, 10: false, 11: false, 16: { [id]: draft } },
+    { actor: actors.advisor }, () => ({ message: { ...pendingMessage, deliveryStatus: "accepted" }, uncertain: false }), false, [{ current: id }]);
+  return { ...p, text, async submit() { const form = p.nodes(node => node.type === "form" && node.props.className === "crm_composer")[0]; form.props.onSubmit({ preventDefault() {} }); await p.flush(); } };
 }
 export function workspaceAvailabilityProbe(code = "CRM_ADVISOR_NOT_IN_TEAM") {
   const memberInbox = { ...inbox, team: [{ profileId: 2, enabled: true }] };

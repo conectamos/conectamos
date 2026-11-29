@@ -7,10 +7,10 @@ async function assignFirst(f,actor=advisor){await f.store.setAdvisor(admin,{prof
 
 test('additive migration is repeatable and real PostgreSQL enforces uniqueness/foreign keys/checks',async t=>{
   const f=await fixture(t);await f.db.exec(migration);assert.equal(await f.store.schemaReady(),true);
-  assert.deepEqual(await verifyCrmSchema(f.db),{tables:15,triggers:3});
+  assert.deepEqual(await verifyCrmSchema(f.db),{tables:16,triggers:3});
   await f.db.exec(`ALTER TABLE "CrmConversation" DROP COLUMN "customName"`);
   assert.equal(await f.store.schemaReady(),false);await assert.rejects(f.list(),{code:'SCHEMA_REQUIRED'});
-  await f.db.exec(migration);assert.equal(await f.store.schemaReady(),true);assert.deepEqual(await verifyCrmSchema(f.db),{tables:15,triggers:3});
+  await f.db.exec(migration);assert.equal(await f.store.schemaReady(),true);assert.deepEqual(await verifyCrmSchema(f.db),{tables:16,triggers:3});
   await assert.rejects(f.db.query(`INSERT INTO "CrmAdvisor"("profileId") VALUES(999)`));
   await assert.rejects(f.db.query(`INSERT INTO "CrmConversation"(scope,"phoneNumberId","wabaId","contactId",name,status) VALUES('s','p','w','c','x','open')`));
   await assert.rejects(f.db.query(`INSERT INTO "CrmRoundRobin"(id) VALUES(2)`));
@@ -71,7 +71,7 @@ test('versioned mutations and request ledger preserve notes, tasks, tags and com
   await f.store.beforeSend(advisor,reply.id,claim.reply.leaseToken);await f.store.acceptReply(reply.id,claim.reply.leaseToken,'wamid.stage_conversion');
   await f.act(advisor,c.id,'stage',{stage:'venta_realizada'});const inbox=await f.list();assert.equal(inbox.metrics.sales,1);assert.equal(inbox.team[0].conversion,100);
   assert.ok((await f.store.detail(advisor,c.id)).tasks[0].completedAt);assert.equal(JSON.stringify(inbox).includes('advisor-a-session'),false);
-  const requestId=randomUUID();await f.store.saveQuickReply(admin,{title:'Saludo',text:'Hola',requestId});await f.store.saveQuickReply(admin,{title:'Saludo',text:'Hola',requestId});assert.equal((await f.list()).quickReplies.length,1);
+  const requestId=randomUUID();await f.store.saveQuickReply(admin,{title:'Saludo',text:'Hola',requestId});await f.store.saveQuickReply(admin,{title:'Saludo',text:'Hola',requestId});assert.equal((await f.list()).quickReplies.filter(reply=>reply.title==='Saludo').length,1);
   await assert.rejects(f.store.saveQuickReply(advisor,{title:'No autorizado',text:'x',requestId:randomUUID()}),{status:403});
 });
 test('only a new inbound after closure reopens conversation and keeps owner; stale webhook and echo do not reopen',async t=>{

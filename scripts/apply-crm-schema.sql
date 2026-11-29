@@ -56,6 +56,24 @@ CREATE TABLE IF NOT EXISTS "CrmMessage" (
   UNIQUE(scope,wamid)
 );
 CREATE INDEX IF NOT EXISTS "CrmMessage_conversation_sent_idx" ON "CrmMessage"("conversationId","sentAt",id);
+-- Arrival order, not provider timestamps: a delayed inbound must remain unread.
+-- Application writers hold their conversation lock before inserting messages.
+CREATE SEQUENCE IF NOT EXISTS "CrmMessage_readSequence_seq" AS BIGINT;
+-- ADD COLUMN backfills through PostgreSQL's rewrite, without firing message
+-- UPDATE triggers or changing existing conversation activity timestamps.
+ALTER TABLE "CrmMessage" ADD COLUMN IF NOT EXISTS "readSequence" BIGINT DEFAULT nextval('"CrmMessage_readSequence_seq"'::regclass);
+ALTER SEQUENCE "CrmMessage_readSequence_seq" OWNED BY "CrmMessage"."readSequence";
+SELECT setval('"CrmMessage_readSequence_seq"'::regclass,GREATEST(COALESCE((SELECT max("readSequence") FROM "CrmMessage"),0),(SELECT last_value FROM "CrmMessage_readSequence_seq")),true);
+ALTER TABLE "CrmMessage" ALTER COLUMN "readSequence" SET DEFAULT nextval('"CrmMessage_readSequence_seq"'::regclass);
+ALTER TABLE "CrmMessage" ALTER COLUMN "readSequence" SET NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS "CrmMessage_readSequence_key" ON "CrmMessage"("readSequence");
+CREATE INDEX IF NOT EXISTS "CrmMessage_conversation_direction_read_idx" ON "CrmMessage"("conversationId",direction,"readSequence");
+CREATE TABLE IF NOT EXISTS "CrmReadState" (
+  "actorKey" TEXT NOT NULL, "conversationId" UUID NOT NULL REFERENCES "CrmConversation"(id) ON DELETE RESTRICT,
+  "readSequence" BIGINT NOT NULL CHECK("readSequence">=0), "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT now(),
+  PRIMARY KEY("actorKey","conversationId")
+);
+CREATE INDEX IF NOT EXISTS "CrmReadState_conversation_idx" ON "CrmReadState"("conversationId");
 CREATE TABLE IF NOT EXISTS "CrmNote" (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "conversationId" UUID NOT NULL REFERENCES "CrmConversation"(id) ON DELETE RESTRICT,
   text TEXT NOT NULL, author TEXT NOT NULL, "actorKey" TEXT NOT NULL, "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT now()
@@ -71,6 +89,23 @@ CREATE TABLE IF NOT EXISTS "CrmQuickReply" (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(), title TEXT NOT NULL, text TEXT NOT NULL,
   "approvedBy" TEXT NOT NULL, "approvedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT now(), active BOOLEAN NOT NULL DEFAULT true
 );
+INSERT INTO "CrmQuickReply"(id,title,text,"approvedBy") VALUES
+  ('b9ac4dc5-ec1c-4aa4-9ccc-83b3d51f9e01','Bienvenida',$crm_welcome$¡Hola! 👋 Gracias por comunicarse con CONECTAMOS.
+
+Mi nombre es {nombre_asesor} y será un gusto atenderle y brindarle la mejor asesoría.
+
+📱 ¿En qué podemos ayudarle hoy?$crm_welcome$,'Configuración CONECTAMOS'),
+  ('b9ac4dc5-ec1c-4aa4-9ccc-83b3d51f9e02','Agradecimiento por compra',$crm_thanks$¡Gracias por elegirnos! ❤️
+
+En *CONECTAMOS* estamos felices de haber sido parte de tu compra.
+
+Soy *{nombre_asesor}* y ha sido un placer atenderte. Recuerda que puedes contar con nosotros siempre que lo necesites.
+
+¡Esperamos verte pronto! 📱
+
+*CONECTAMOS*
+Conectamos con tu mundo y lo solucionamos.$crm_thanks$,'Configuración CONECTAMOS')
+ON CONFLICT(id) DO NOTHING;
 CREATE TABLE IF NOT EXISTS "CrmAudit" (
   id BIGSERIAL PRIMARY KEY, "conversationId" UUID REFERENCES "CrmConversation"(id) ON DELETE RESTRICT,
   "actorKey" TEXT NOT NULL, action TEXT NOT NULL, metadata JSONB NOT NULL DEFAULT '{}', "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT now()
@@ -129,6 +164,19 @@ CREATE TABLE IF NOT EXISTS "CrmGroupMessage" (
     OR (direction='outbound' AND "participantId" IS NULL AND "actorKey" IS NOT NULL AND "requestId" IS NOT NULL AND fingerprint IS NOT NULL AND "sendStartedAt" IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS "CrmGroupMessage_group_sent_idx" ON "CrmGroupMessage"("groupRecordId","sentAt",id);
+ALTER TABLE "CrmGroupMessage" ADD COLUMN IF NOT EXISTS attachment JSONB;
+ALTER TABLE "CrmGroupMessage" ADD COLUMN IF NOT EXISTS "attachmentBytes" BYTEA;
+ALTER TABLE "CrmGroupMessage" ADD COLUMN IF NOT EXISTS "uploadedMediaId" TEXT;
+ALTER TABLE "CrmGroupMessage" ADD COLUMN IF NOT EXISTS "signatureMessageId" UUID;
+ALTER TABLE "CrmGroupMessage" ADD COLUMN IF NOT EXISTS "auxiliaryFor" UUID;
+DO $$ BEGIN
+  IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='"CrmGroupMessage"'::regclass AND conname='CrmGroupMessage_signatureMessageId_fkey') THEN
+    ALTER TABLE "CrmGroupMessage" ADD CONSTRAINT "CrmGroupMessage_signatureMessageId_fkey" FOREIGN KEY("signatureMessageId") REFERENCES "CrmGroupMessage"(id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED;
+  END IF;
+  IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='"CrmGroupMessage"'::regclass AND conname='CrmGroupMessage_auxiliaryFor_fkey') THEN
+    ALTER TABLE "CrmGroupMessage" ADD CONSTRAINT "CrmGroupMessage_auxiliaryFor_fkey" FOREIGN KEY("auxiliaryFor") REFERENCES "CrmGroupMessage"(id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED;
+  END IF;
+END $$;
 -- Notification metadata contains no customer text, numbers, names or tokens.
 CREATE OR REPLACE FUNCTION conectamos_crm_conversation_notify() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

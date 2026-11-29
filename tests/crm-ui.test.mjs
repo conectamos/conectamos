@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderWorkspace, renderSalesRole, stages, actors, ROOT, clientNameProbe, workspaceRenameProbe, financialTagsProbe, financialOptions, workspaceSectionProbe, groupsProbe, groupFixture } from "./helpers/crm-ui-harness.mjs";
+import { renderWorkspace, renderSalesRole, stages, actors, ROOT, clientNameProbe, workspaceRenameProbe, financialTagsProbe, financialOptions, workspaceSectionProbe, groupsProbe, groupFixture, rankingProbe, recordingProbe, quickReplyVariableProbe } from "./helpers/crm-ui-harness.mjs";
 import { teamPanelProbe, workspaceAvailabilityProbe } from "./helpers/crm-composer-harness.mjs";
 
 test("asesor sólo recibe navegación CRM en el perfil VENDEDOR",()=>{
@@ -299,7 +299,7 @@ test("Grupos ofrece navegación al equipo vigente y una conexión pendiente sin 
   assert.match(pending.html(),/Conexión de grupos pendiente/);assert.doesNotMatch(pending.html(),/Grupo piloto|Participante · prueba|<textarea/);
   const p=groupsProbe();assert.match(p.html(),/aria-label="Mensajes del grupo"/);assert.match(p.html(),/Participante<\/span><strong>Participante · prueba/);
   assert.match(p.html(),/Enviado por<\/span><strong>Asesora remitente · prueba/);assert.match(p.html(),/Asesor: Asesora remitente/);assert.match(p.html(),/Leído por un participante/);
-  assert.equal(p.nodes(node=>node.type==="input"&&node.props.type==="file").length,0);
+  assert.equal(p.nodes(node=>node.type==="input"&&node.props.type==="file").length,1);
   p.updateProps({enabled:false});assert.doesNotMatch(p.html(),/Mensaje entrante del fixture|Asesora remitente|<textarea/);
 });
 test("Grupos sólo confirma la respuesta real y recupera una respuesta perdida con el mismo cuerpo al volver al apartado",async()=>{
@@ -336,4 +336,55 @@ test("Grupos limita sondeos visibles y sólo consulta el estado de un intento pe
   visible="visible";[...intervals.values()][0].callback();await p.flush();assert.equal(p.calls[0].method,"GET");cleanup();
   const recovery={current:{actorKey:actors.advisor.key,groupId:groupFixture.group.id,text:"Pendiente",attempt:{groupId:groupFixture.group.id,requestId:"88888888-8888-4888-8888-888888888888",text:"Pendiente",messageId:null,failed:false,ambiguous:true}}};
   const q=groupsProbe({recovery,environment,respond:()=>({message:null})});q.tree();const stop=q.effects[3].callback();assert.equal([...intervals.values()][0].ms,10000);[...intervals.values()][0].callback();await q.flush();assert.equal(q.calls[0].method,"GET");assert.match(q.calls[0].url,/requestId=/);assert.equal(q.calls.filter(call=>call.method==="POST").length,0);stop();
+});
+
+test("ranking real de equipo ordena conversión, desempata por ventas y nombre y conserva controles sin mutar datos",async()=>{
+  const advisor={key:"fixture",active:true,enabled:true,available:false,online:false,sedeIds:[1],assigned:0,averageResponseSeconds:null,conversionWindowDays:30};
+  const team=[{...advisor,profileId:1,name:"Beatriz · prueba",attended:2,sales:2,conversion:100},{...advisor,profileId:2,name:"Cero ventas · prueba",attended:3,sales:0,conversion:0},{...advisor,profileId:3,name:"Sin atendidos · prueba",attended:0,sales:0,conversion:0},{...advisor,profileId:4,name:"Ángela · prueba",attended:2,sales:2,conversion:100},{...advisor,profileId:5,name:"Ventas mayores · prueba",attended:20,sales:12,conversion:60},{...advisor,profileId:6,name:"Ventas menores · prueba",attended:10,sales:6,conversion:60}];
+  const original=JSON.stringify(team),p=rankingProbe(team),rows=p.rows();
+  assert.deepEqual(rows.map(row=>Number(row.key)),[4,1,5,6,2,3]);assert.equal(JSON.stringify(team),original);
+  const cells=row=>row.props.children.filter(child=>child&&typeof child==="object");
+  assert.equal(cells(rows[0])[0].props.children.props["aria-label"],"Posición 1");assert.equal(cells(rows[0])[5].props.children,2);assert.equal(cells(rows[0])[6].props.children,2);
+  assert.equal(cells(rows[4])[7].props.children,"0%");assert.equal(cells(rows[5])[7].props.children,"Sin datos");assert.equal(cells(rows[5])[0].props.children.props.children,"Sin posición");
+  assert.match(p.html(),/Ranking de conversión · 30 días/);assert.match(p.html(),/Sin clientes atendidos no se asigna posición/);
+  const open=p.nodes(node=>typeof node.props?.onClick==="function"&&node.props.children==="Ver bandeja")[0];open.props.onClick();assert.deepEqual(p.actions,[{open:4}]);
+  const remove=p.nodes(node=>typeof node.props?.onClick==="function"&&node.props.children==="Retirar")[0];remove.props.onClick();await p.click("Confirmar retiro");assert.deepEqual(p.actions[1],{profileId:4,enabled:false});
+  for(const role of ["admin","auditor"])assert.match(renderWorkspace(`${role}-team`),/Ranking de conversión/);
+  assert.doesNotMatch(renderWorkspace("advisor-chat"),/Ranking de conversión/);
+});
+
+test("imagen de Grupos usa multipart canónico y conserva archivo/UUID tras perder ACK; QR respeta el grupo inspeccionado",async()=>{
+  const image=new File(["image-unit-fixture"],"foto-grupo.png",{type:"image/png"}),message={...groupFixture.messages[1],id:"22222222-2222-4222-8222-222222222222",deliveryStatus:"accepted",attachment:{kind:"image",mimeType:"image/png",fileName:"foto-grupo.png",url:`/api/crm/groups/messages/22222222-2222-4222-8222-222222222222/media?groupId=${encodeURIComponent(groupFixture.group.id)}`}};
+  let posts=0;const p=groupsProbe({respond:(request,base)=>{if(request.method==="POST"){if(++posts===1)throw new Error("ACK perdido");return {message,canResume:false,canCancel:false};}return {...base,messages:[...groupFixture.messages,message]};}});
+  await p.input("Texto de la imagen");await p.attach(image);await p.submit();assert.equal(p.recovery.current.file,image);assert.equal(p.recovery.current.attempt.file,image);await p.click("Reintentar mismo envío");
+  const requests=p.calls.filter(call=>call.method==="POST");assert.deepEqual([...requests[0].body.keys()].sort(),["file","groupId","requestId","text"]);assert.equal(requests[0].headers["Content-Type"],undefined);assert.equal(requests[0].body.get("text"),"Texto de la imagen");assert.equal(requests[0].body.get("requestId"),requests[1].body.get("requestId"));assert.deepEqual(await requests[0].body.get("file").arrayBuffer(),await requests[1].body.get("file").arrayBuffer());
+  assert.equal(p.recovery.current.file,null);assert.match(p.html(),/foto-grupo.png/);assert.match(p.html(),/Enviado por<\/span><strong>Asesora remitente/);
+  const qr=p.nodes(node=>node.props?.kind==="group")[0];assert.equal(qr.props.targetId,groupFixture.group.id);assert.equal(qr.props.onUse(image),null);assert.equal(p.recovery.current.file,image);
+  const oldUse=qr.props.onUse;p.setInbox({...groupFixture,group:{...groupFixture.group,id:"changed-group-fixture"}});assert.match(oldUse(image),/grupo o el permiso cambió/);
+});
+test("audio de Grupos conserva texto y sólo continúa con JSON y flags del servidor sin reanexar bytes",async()=>{
+  const audio=new File(["ogg-unit-fixture"],"voz.ogg",{type:"audio/ogg"}),parent={...groupFixture.messages[1],id:"33333333-3333-4333-8333-333333333333",text:"",deliveryStatus:"queued",attachment:{kind:"audio",mimeType:"audio/ogg",fileName:"voz.ogg",url:`/api/crm/groups/messages/33333333-3333-4333-8333-333333333333/media?groupId=${encodeURIComponent(groupFixture.group.id)}`}};
+  let completed=false;const p=groupsProbe({respond:(request,base)=>request.url.includes("?")?{message:parent,canResume:true,canCancel:false}:request.method==="POST"?typeof request.body==="string"?(completed=true,{message:{...parent,deliveryStatus:"accepted"},canResume:false,canCancel:false}):{message:parent,canResume:false,canCancel:false}:{...base,messages:[{...parent,deliveryStatus:completed?"accepted":"queued"}]}});
+  await p.input("Texto para después del audio");await p.attach(audio);await p.submit();const upload=p.calls.find(call=>call.method==="POST");assert.equal(upload.body.get("text"),"");assert.equal(p.recovery.current.text,"Texto para después del audio");assert.doesNotMatch(p.html(),/>Continuar envío</);assert.doesNotMatch(p.html(),/>Cancelar intento</);
+  await p.click("Consultar estado");await p.click("Continuar envío");const resume=p.calls.filter(call=>call.method==="POST")[1];assert.deepEqual(JSON.parse(resume.body),{action:"resume",groupId:groupFixture.group.id,requestId:upload.body.get("requestId")});assert.equal(p.recovery.current.file,null);assert.equal(p.recovery.current.text,"Texto para después del audio");assert.equal(p.recovery.current.attempt,null);
+});
+test("cancelación de Grupos exige flag real, confirma DELETE y conserva archivo para revisar; medios ajenos no se renderizan",async()=>{
+  const file=new File(["photo-unit-fixture"],"foto.png",{type:"image/png"}),queued={...groupFixture.messages[1],deliveryStatus:"queued"};
+  const p=groupsProbe({respond:(request,base)=>request.method==="DELETE"?{message:{...queued,deliveryStatus:"failed"},cancelled:true,canResume:false,canCancel:false}:request.method==="POST"?{message:queued,canResume:false,canCancel:true}:{...base,messages:[queued]}});
+  await p.attach(file);await p.submit();assert.match(p.html(),/>Cancelar intento</);await p.click("Cancelar intento");const cancel=p.calls.find(call=>call.method==="DELETE");assert.deepEqual(JSON.parse(cancel.body),{groupId:groupFixture.group.id,requestId:p.calls.find(call=>call.method==="POST").body.get("requestId")});assert.equal(p.recovery.current.attempt,null);assert.equal(p.recovery.current.file,file);assert.match(p.html(),/Intento cancelado/);
+  const bad=groupsProbe({data:{...groupFixture,messages:[{...queued,attachment:{kind:"image",mimeType:"image/png",fileName:"otro.png",url:"https://invalid.example/otro.png"}}]}});assert.match(bad.html(),/El archivo aún no está disponible/);assert.doesNotMatch(bad.html(),/src="https:\/\/invalid.example/);
+});
+test("grabación de Grupos usa su endpoint sin alterar el individual y respuestas rápidas guardan la variable del asesor",async()=>{
+  for(const groupId of [undefined,groupFixture.group.id]){const p=recordingProbe(groupId);assert.deepEqual(p.calls,[]);await p.click("Usar audio");assert.equal(p.calls[0].url,groupId?"/api/crm/groups/audio":"/api/crm/11111111-1111-4111-8111-111111111111/audio");assert.deepEqual([...p.calls[0].body.keys()].sort(),groupId?["file","groupId"]:["file"]);if(groupId)assert.equal(p.calls[0].body.get("groupId"),groupId);assert.equal(p.files[0].type,"audio/ogg");}
+  const p=quickReplyVariableProbe();await p.fill("Bienvenida","Hola, soy ");await p.click("Insertar nombre del asesor");assert.match(p.html(),/Usa .*nombre_asesor/);await p.submit();assert.equal(JSON.parse(p.calls[0].body).text,"Hola, soy {nombre_asesor}");
+});
+
+test("revocar acceso a Grupos durante un envío impide que ACK o error tardío recupere texto o archivos privados",async()=>{
+  for(const status of [200,500]){
+    let finish;const response=new Promise(resolve=>{finish=resolve;}),p=groupsProbe({respond:request=>request.method==="POST"?response:Response.json({error:"Acceso revocado"},{status:403})});
+    await p.input("Nota privada para después del audio");await p.attach(new File(["ogg-unit-fixture"],"privado.ogg",{type:"audio/ogg"}));await p.submit();
+    p.updateProps({revision:1});await p.runLoad();assert.equal(p.recovery.current,null);
+    finish(status===200?{message:{...groupFixture.messages[1],deliveryStatus:"accepted"},canResume:false,canCancel:false}:Response.json({error:"Respuesta tardía"},{status}));await p.flush();
+    assert.equal(p.recovery.current,null);assert.equal(p.states.get(1).file,null);assert.equal(p.states.get(1).text,"");assert.doesNotMatch(p.html(),/Nota privada|privado.ogg|Asesora remitente/);
+  }
 });

@@ -59,7 +59,7 @@ export function esRutaPublicaBodega(pathname: string) {
   // These assets are public to unauthenticated visitors too. API paths always
   // pass through authorization, even when the URL ends in a file extension.
   return !pathname.startsWith("/api/") && (
-    /^\/(?:privacidad|eliminacion-de-datos)\/?$/.test(pathname) ||
+    /^\/(?:privacidad|eliminacion-de-datos|crm-captura)\/?$/.test(pathname) ||
     pathname.startsWith("/_next/") ||
     /\.(?:png|jpe?g|gif|webp|svg|ico|css|js|woff2?|ttf|map|webmanifest)$/i.test(pathname)
   );

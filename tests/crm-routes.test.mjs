@@ -179,9 +179,9 @@ const groupsUrl = "https://conectamos.test/api/crm/groups";
 
 function groupRoutes({ session = seller, configured = true, sendEnabled = true, beforeSend } = {}) {
   const calls = [];
-  const groupMessage = { id, author: seller.nombre, text: `${seller.nombre}:\nHola`, deliveryStatus: "sending" };
+  const groupMessage = { id, author: seller.nombre, text: `${seller.nombre}:\nHola`, deliveryStatus: "sending", postStartedAt: null, signatureMessageId: null };
   let persisted = null;
-  const loader = modules({}, { session, mocks: {
+  const options = { session, mocks: {
     "server-only": {},
     "@/lib/crm-groups-meta": {
       readCrmGroupsConfig: () => configured ? { scope: groupScope, sendEnabled } : null,
@@ -198,9 +198,12 @@ function groupRoutes({ session = seller, configured = true, sendEnabled = true, 
         calls.push(["inbox", actor.profileId, scope, enabled]);
         return { configured: !!scope, group: null, messages: [], hasMore: false };
       },
-      async attempt(actor, scope, attempt) {
+      async state(actor, scope, attempt) {
         calls.push(["lookup", actor.profileId, scope, attempt]);
-        return persisted;
+        return {message:persisted,canResume:false,canCancel:false};
+      },
+      async outbound() {
+        return persisted ?? groupMessage;
       },
       async startSend(actor, scope, attempt, text, enabled) {
         calls.push(["claim", actor.profileId, scope, attempt, text, enabled]);
@@ -217,7 +220,10 @@ function groupRoutes({ session = seller, configured = true, sendEnabled = true, 
         return persisted;
       },
     } },
-  } });
+  } };
+  options.mocks["./crm-groups-meta"] = options.mocks["@/lib/crm-groups-meta"];
+  options.mocks["./crm-groups-storage"] = options.mocks["@/lib/crm-groups-storage"];
+  const loader = modules({},options);
   return { route: loader.load("app/api/crm/groups/route.ts"), calls };
 }
 
@@ -231,19 +237,19 @@ test("Grupos exige sesión, ignora roles inyectados y conserva el canal apagado 
   assert.deepEqual(await inbox.json(), { configured: false, group: null, messages: [], hasMore: false });
   const reply = { groupId: groupScope.groupId, requestId, text: "Hola" };
   assert.equal((await empty.route.POST(post("/api/crm/groups", reply))).status, 503);
-  assert.deepEqual(empty.calls, [["inbox", 22, null, false], ["authorize", 22]]);
+  assert.deepEqual(empty.calls, [["inbox", 22, null, false], ["authorize", 22], ["authorize", 22]]);
 
   const f = groupRoutes({ sendEnabled: false });
   assert.equal((await f.route.POST(post("/api/crm/groups", reply, "https://foreign.test"))).status, 403);
   assert.equal((await f.route.POST(post("/api/crm/groups", { ...reply, author: "Administrador" }))).status, 400);
   assert.equal((await f.route.GET(new Request(`${groupsUrl}?groupId=otro`))).status, 400);
-  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.calls, [["authorize",22]]);
   assert.equal((await f.route.POST(post("/api/crm/groups", reply))).status, 409);
-  assert.deepEqual(f.calls.map(call => call[0]), ["claim"]);
+  assert.deepEqual(f.calls.map(call => call[0]), ["authorize","authorize","authorize","claim"]);
   const changed = await f.route.POST(post("/api/crm/groups", { ...reply, groupId: "old_group_fixture" }));
   assert.equal(changed.status, 409);
   assert.equal((await changed.json()).code, "CRM_GROUPS_SCOPE_CHANGED");
-  assert.deepEqual(f.calls.map(call => call[0]), ["claim", "authorize"]);
+  assert.deepEqual(f.calls.map(call => call[0]), ["authorize","authorize","authorize","claim","authorize","authorize"]);
 });
 
 test("Grupos envía la fila firmada por el servidor una sola vez y vuelve a validar antes del POST", async () => {
@@ -251,19 +257,19 @@ test("Grupos envía la fila firmada por el servidor una sola vez y vuelve a vali
   const create = () => post("/api/crm/groups", { groupId: groupScope.groupId, requestId, text: " Hola " });
   const first = await f.route.POST(create());
   assert.equal(first.status, 200);
-  assert.deepEqual(f.calls.map(entry => entry[0]), ["claim", "before", "post", "finish"]);
-  assert.deepEqual(f.calls[0], ["claim", 22, groupScope, requestId, "Hola", true]);
-  assert.deepEqual(f.calls[2], ["post", `${seller.nombre}:\nHola`]);
+  assert.deepEqual(f.calls.map(entry => entry[0]), ["authorize","authorize","claim", "before", "post", "finish","lookup"]);
+  assert.deepEqual(f.calls[2], ["claim", 22, groupScope, requestId, "Hola", true]);
+  assert.deepEqual(f.calls[4], ["post", `${seller.nombre}:\nHola`]);
   const replay = await f.route.POST(create());
   assert.deepEqual(await first.json(), await replay.json());
-  assert.deepEqual(f.calls.map(entry => entry[0]), ["claim", "before", "post", "finish", "claim"]);
+  assert.deepEqual(f.calls.map(entry => entry[0]), ["authorize","authorize","claim", "before", "post", "finish","lookup","authorize","authorize","claim","lookup"]);
   const lookup = await f.route.GET(new Request(`${groupsUrl}?groupId=${groupScope.groupId}&requestId=${requestId}`));
   assert.equal((await lookup.json()).message.deliveryStatus, "accepted");
   assert.deepEqual(f.calls.at(-1), ["lookup", 22, groupScope, requestId]);
 
   const revoked = groupRoutes({ beforeSend: true });
   assert.equal((await revoked.route.POST(create())).status, 403);
-  assert.deepEqual(revoked.calls.map(entry => entry[0]), ["claim", "before", "finish"]);
+  assert.deepEqual(revoked.calls.map(entry => entry[0]), ["authorize","authorize","claim", "before", "finish"]);
   assert.equal(revoked.calls.at(-1).at(-1), "failed");
 });
 

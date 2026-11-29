@@ -24,7 +24,12 @@ export async function readCrmRecording(request: Request) {
   try { form = await new Response(Buffer.from(raw), { headers: { "Content-Type": type } }).formData(); }
   catch { throw new CrmError("No se pudo leer la grabación.", 400); }
   if ([...form.keys()].some(key => key !== "file") || form.getAll("file").length !== 1) throw new CrmError("Adjunta una única grabación.");
-  const file = form.get("file");
+  return readCrmRecordingFile(form.get("file"));
+}
+
+/** Share validation with the scoped Groups recording endpoint without copying
+ * the uploaded recording into a second multipart request. */
+export async function readCrmRecordingFile(file: FormDataEntryValue | null) {
   if (!file || typeof file === "string") throw new CrmError("El formato de la grabación no es válido.", 415);
   const mime=file.type.split(";")[0].trim().toLowerCase();
   const formats:Record<string,string>={"audio/webm":"matroska","audio/ogg":"ogg","audio/mp4":"mov"};

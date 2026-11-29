@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { pendingMessage, workspaceComposerProbe, templateComposerProbe, publicPolicyProbe } from "./helpers/crm-composer-harness.mjs";
+import { pendingMessage, workspaceComposerProbe, workspaceWelcomeProbe, templateComposerProbe, publicPolicyProbe } from "./helpers/crm-composer-harness.mjs";
+
+test("el primer envío manda la bienvenida y conserva el borrador hasta que el asesor lo envíe", async () => {
+  const p = workspaceWelcomeProbe();
+  assert.match(p.html(), /Enviar bienvenida/);
+  assert.match(p.html(), /Vista previa de la bienvenida/);
+  await p.submit();
+  const sent = p.calls.filter(call => call.method === "POST");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].body.get("text"), p.text);
+  assert.equal(sent[0].body.get("file"), null);
+  assert.match(p.html(), /aceptó la bienvenida/);
+  assert.match(p.html(), />Este texto se conserva para después<\/textarea>/);
+  await p.submit();
+  const replies = p.calls.filter(call => call.method === "POST");
+  assert.equal(replies.length, 2);
+  assert.equal(replies[1].body.get("text"), "Este texto se conserva para después");
+});
 
 test("audio con identificación incierta conserva el borrador bloqueado y sólo permite consultar", () => {
   const html = workspaceComposerProbe().html();
