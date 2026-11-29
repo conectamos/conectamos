@@ -42,7 +42,7 @@ export default async function BodegaHistory({ imei, nombre }: { imei: string; no
           <h2 className="border-b border-slate-200 bg-slate-50 px-5 py-4 text-lg font-black">Movimientos de bodega</h2>
           {history.movimientos.length === 0 ? <p className="p-5 text-slate-600">No hay movimientos adicionales registrados.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[720px] border-collapse text-left text-sm">
             <thead className="bg-slate-50"><tr>{["Fecha", "Movimiento", "Sede", "Detalle"].map(label => <th key={label} className="border-b border-r border-slate-200 px-5 py-3">{label}</th>)}</tr></thead>
-            <tbody>{history.movimientos.map(item => <tr key={item.id}><td className="border-b border-r border-slate-200 px-5 py-4">{fecha(item.createdAt)}</td><td className="border-b border-r border-slate-200 px-5 py-4 font-bold">{item.tipoMovimiento.replaceAll("_", " ")}</td><td className="border-b border-r border-slate-200 px-5 py-4">{sede(item.sedeId)}</td><td className="whitespace-pre-wrap border-b border-slate-200 px-5 py-4">{item.observacion || "—"}</td></tr>)}</tbody>
+            <tbody>{history.movimientos.map(item => <tr key={item.id}><td className="border-b border-r border-slate-200 px-5 py-4">{fecha(item.createdAt)}</td><td className="border-b border-r border-slate-200 px-5 py-4 font-bold">{item.etiqueta}</td><td className="border-b border-r border-slate-200 px-5 py-4">{sede(item.sedeId)}</td><td className="whitespace-pre-wrap border-b border-slate-200 px-5 py-4">{item.observacion || "—"}</td></tr>)}</tbody>
           </table></div>}
         </section>
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">

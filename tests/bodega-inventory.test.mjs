@@ -252,6 +252,7 @@ function uiProbe(path, { user = bodega, state: initial = {}, refs = {}, fetchImp
     "@/lib/warehouse-debt-groups": { agruparDeudasPorSede: () => [], claveSedeDeudora: () => "sede:2" },
     "./warehouse.module.css": { __esModule: true, default: new Proxy({}, { get: (_, key) => String(key) }) },
     "./_components/dispatch-confirmation-dialog": noop,
+    "./_components/warehouse-correction-dialog": noop,
     "./nuevo.module.css": { __esModule: true, default: new Proxy({}, { get: (_, key) => String(key) }) },
     "./distributor-selector": { __esModule: true, default: props => jsx.jsx("select", { id: "ingreso-distribuidor", value: props.value, disabled: props.disabled, onChange: event => props.onChange(event.target.value) }) },
   };
@@ -274,6 +275,13 @@ test("las dos pantallas BODEGA exponen solo navegación y destino de bodega prin
     const pending = uiProbe(path, { user: null });
     assert.deepEqual(pending.captured.navigation || pending.captured.navigationItems, []);
   }
+});
+
+test("BODEGA no hereda la corrección administrativa de equipos pagados", () => {
+  const ui = uiProbe("app/inventario-principal/page.tsx", { state: { items: [{ id: 73, imei: "001234567890123", referencia: "EQUIPO QA", tipoProducto: "TELEFONIA", costo: 500000, estado: "PAGO", estadoCobro: "PAGADO" }] } });
+  assert.equal(ui.captured.puedeCorregirBodega, false);
+  assert.ok(!uiNodes(ui.tree).some(node => node.props?.label === "Corregir a bodega"));
+  assert.deepEqual(ui.calls, []);
 });
 
 test("formulario BODEGA guarda la pestaña individual o masiva solo en principal", async () => {

@@ -6,6 +6,7 @@ const WAREHOUSE_MOVEMENTS = [
   "SALIDA_PRINCIPAL_A_SEDE",
   "EDICION_PRINCIPAL",
   "CORRECCION_RETORNO_PRINCIPAL",
+  "CORRECCION_RETORNO_PAGADO_PRINCIPAL",
 ];
 
 export async function obtenerHistorialBodega(imei: string) {
@@ -44,5 +45,11 @@ export async function obtenerHistorialBodega(imei: string) {
   const sedes = await prisma.sede.findMany({
     where: { id: { in: sedeIds } }, select: { id: true, nombre: true },
   });
-  return { principal, movimientos, prestamos, sedes };
+  // This reader is the restricted BODEGA view. The correction's persisted
+  // observation contains the administrative audit snapshot; do not send that
+  // JSON, its actor/linked IDs, or the free-form reason to this role.
+  const movimientosBodega = movimientos.map(item => item.tipoMovimiento === "CORRECCION_RETORNO_PAGADO_PRINCIPAL"
+    ? { ...item, etiqueta: "Corrección administrativa a bodega", observacion: "Equipo devuelto a Bodega Principal. Los pagos históricos se conservaron." }
+    : { ...item, etiqueta: item.tipoMovimiento.replaceAll("_", " ") });
+  return { principal, movimientos: movimientosBodega, prestamos, sedes };
 }

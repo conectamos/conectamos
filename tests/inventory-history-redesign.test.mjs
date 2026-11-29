@@ -158,13 +158,14 @@ test("indicadores conservan la ubicación actual, deuda, precisión y caja real 
   assert.match(date, /13/);
 });
 
-test("navegación superior conserva Inventario activo, CIERRE, permisos de configuración, perfil y destinos", async () => {
+test("navegación superior conserva Inventario activo, CIERRE según permiso, configuración, perfil y destinos", async () => {
   for (const role of ["ADMIN", "AUDITOR", "SUPERVISOR"]) {
     const instance = probe({ user: { ...admin, rolNombre: role } }); const tree = await instance.page();
     assert.ok(!components(tree).some(node => node?.type?.name === "DashboardSidebar"), "El rediseño sustituye la navegación lateral");
     const nav = find(tree, node => node.type === "nav" && node.props["aria-label"] === "Navegación principal");
     const links = components(nav).filter(node => node?.type === "a");
-    for (const href of ["/dashboard", "/ventas", "/inventario", "/prestamos", "/caja", "/cierre", "/dashboard/aprobaciones"]) assert.ok(links.some(node => node.props.href === href), `${role}: ${href}`);
+    for (const href of ["/dashboard", "/ventas", "/inventario", "/prestamos", "/caja", "/dashboard/aprobaciones"]) assert.ok(links.some(node => node.props.href === href), `${role}: ${href}`);
+    assert.equal(links.some(node => node.props.href === "/cierre"), role !== "SUPERVISOR");
     assert.equal(find(nav, node => node.type === "a" && node.props["aria-current"] === "page").props.href, "/inventario");
     assert.equal(links.some(node => node.props.href === "/dashboard/sedes"), role !== "SUPERVISOR");
     assert.ok(links.some(node => node.props.href === (role === "SUPERVISOR" ? "/dashboard/analitico" : "/dashboard/reportes")));
@@ -201,11 +202,35 @@ test("BODEGA mantiene la consulta logística restringida y nunca consulta ventas
   for (const href of ["/dashboard", "/inventario-principal", "/inventario/nuevo", "/prestamos", "/dashboard/radar", "/dashboard#quien-me-debe"]) assert.ok(hrefs.includes(href), href);
   assert.ok(!instance.calls.some(call => ["venta", "registroVendedorVenta", "cajaMovimiento", "movimientoCajaSede", "inventarioSede"].includes(call.model)));
   const movement = instance.calls.find(call => call.model === "movimientoInventario");
-  assert.deepEqual(movement.args.where.tipoMovimiento.in, ["INGRESO_PRINCIPAL", "SALIDA_PRINCIPAL_A_SEDE", "EDICION_PRINCIPAL", "CORRECCION_RETORNO_PRINCIPAL"]);
+  assert.deepEqual(movement.args.where.tipoMovimiento.in, ["INGRESO_PRINCIPAL", "SALIDA_PRINCIPAL_A_SEDE", "EDICION_PRINCIPAL", "CORRECCION_RETORNO_PRINCIPAL", "CORRECCION_RETORNO_PAGADO_PRINCIPAL"]);
   const loans = instance.calls.find(call => call.model === "prestamoSede");
   assert.deepEqual(loans.args.where.OR, [{ sedeOrigenId: 1 }, { sedeDestinoId: 1 }]);
   assert.ok(!textOf(result).includes("Cliente QA de nombre completo"));
   assert.ok(!textOf(result).includes("Recaudo de prueba"));
+});
+
+test("BODEGA ve la corrección de equipo pagado sin recibir el snapshot administrativo ni datos libres", async () => {
+  const snapshots = [
+    JSON.stringify({ version: 1, motivo: "Motivo administrativo privado", actor: { usuario: "usuario-interno-qa", usuarioId: 991 }, antes: { estado: "PAGO" }, prestamosPagadosIds: [91234] }),
+    "JSON incompleto: usuario-interno-qa / Motivo administrativo privado",
+    null,
+  ];
+  for (const observacion of snapshots) {
+    const correction = { id: 940, imei: IMEI, tipoMovimiento: "CORRECCION_RETORNO_PAGADO_PRINCIPAL", sedeId: 1, observacion, createdAt: at(13) };
+    const data = { ...fixture, movimientos: [...fixture.movimientos, correction] };
+    const instance = probe({ user: { ...admin, rolNombre: "BODEGA" }, data });
+    const page = await instance.page();
+    const element = components(page).find(node => node.type?.name === "BodegaHistory");
+    const tree = await element.type(element.props);
+    const text = textOf(tree);
+    assert.ok(text.includes("Corrección administrativa a bodega"));
+    assert.ok(text.includes("Equipo devuelto a Bodega Principal. Los pagos históricos se conservaron."));
+    assert.ok(text.includes("BODEGA PRINCIPAL"));
+    assert.ok(text.includes("Salida de prueba"), "Los otros tipos conservan su detalle logístico");
+    for (const privateText of ["usuario-interno-qa", "Motivo administrativo privado", "prestamosPagadosIds", "91234", "CORRECCION RETORNO PAGADO PRINCIPAL"]) assert.ok(!text.includes(privateText), privateText);
+    assert.equal(correction.observacion, observacion, "La lectura no altera la auditoría persistida");
+    assert.ok(!instance.calls.some(call => ["venta", "registroVendedorVenta", "cajaMovimiento", "movimientoCajaSede"].includes(call.model)));
+  }
 });
 
 test("BODEGA no revela equipos ajenos a principal ni consulta otras tablas cuando no existe el IMEI", async () => {

@@ -87,6 +87,7 @@ function probe({ initial = {}, fetchImpl, confirmation = true } = {}) {
     xlsx: { ...XLSX, writeFile(book, filename) { captures.push({ book, filename }); } },
     './warehouse.module.css': css,
     './_components/dispatch-confirmation-dialog': { __esModule: true, default: () => null },
+    './_components/warehouse-correction-dialog': { __esModule: true, default: props => jsx.jsx('div', { 'data-correction': true, ...props }) },
   };
   const workspace = load(file, imports, {
     __capture: value => { captured = value; },
@@ -364,6 +365,31 @@ test('cada equipo entrega su propia imagen de catálogo o alternativa Apple, And
   assert.equal(media.resolveRecordDeviceVisual(devices[0].props['data-media-props'], true).kind, 'android');
   assert.equal(media.resolveRecordDeviceVisual({ ...devices[1].props['data-media-props'], imageSrc: '/fallida.png' }, true).kind, 'apple');
   assert.equal(media.resolveRecordDeviceVisual({ ...devices[0].props['data-media-props'], catalogReference: 'OTRO MODELO' }).kind, 'android');
+});
+
+test('solo administración central puede abrir la corrección de equipos pagados y eliminar queda bloqueado por estado', () => {
+  for (const [user, allowed] of [[administrator, true], [{ ...administrator, perfilTipo: 'ADMINISTRADOR' }, true], [{ ...administrator, perfilTipo: 'VENDEDOR' }, false], [{ ...administrator, perfilTipo: 'SUPERVISOR_TIENDA' }, false], [{ ...administrator, perfilTipo: 'AUDITOR' }, false], [{ ...administrator, rolNombre: 'AUDITOR' }, false], [{ ...administrator, rolNombre: 'BODEGA' }, false]]) {
+    const instance = probe({ initial: { user, items: [rows[0], rows[5], rows[6], { ...rows[1], estado: 'PRESTAMO', estadoCobro: 'PAGADO' }] } });
+    let tree = instance.render().tree;
+    const corrections = elements(tree).filter(node => node.type === 'button' && node.props['aria-label'] === 'Corregir a bodega');
+    assert.equal(corrections.length, allowed ? 2 : 0, JSON.stringify(user));
+    for (const item of [rows[6], rows[1]]) {
+      const row = control(tree, node => node.type === 'tr' && textOf(node).includes(item.imei));
+      assert.equal(control(row, node => node.type === 'button' && node.props['aria-label'] === 'Eliminar').props.disabled, true);
+    }
+    const loan = control(tree, node => node.type === 'tr' && textOf(node).includes(rows[5].imei));
+    assert.equal(control(loan, node => node.type === 'button' && node.props['aria-label'] === 'Volver a bodega').props.disabled, false);
+    assert.equal(control(loan, node => node.type === 'button' && node.props['aria-label'] === 'Editar').props.disabled, false);
+    if (allowed) { corrections[0].props.onClick(); tree = instance.render().tree; assert.equal(control(tree, node => node.props?.['data-correction']).props.equipo.id, rows[6].id); assert.deepEqual(instance.calls, []); }
+  }
+});
+
+test('corrección confirmada por servidor actualiza el inventario y cierra sin borrar ni recrear el equipo', async () => {
+  const instance = probe({ initial: { items: [rows[6]], equipoCorreccion: rows[6] }, fetchImpl: url => ({ ok: true, data: url === '/api/inventario-principal' ? [{ ...rows[6], estado: 'BODEGA', estadoCobro: null, sedeDestinoId: null }] : [] }) });
+  const dialog = control(instance.render().tree, node => node.props?.['data-correction']);
+  await dialog.props.onSuccess('Equipo corregido. Pagos anteriores conservados.'); instance.render();
+  assert.equal(instance.state.equipoCorreccion, null); assert.equal(instance.state.items[0].estado, 'BODEGA'); assert.match(instance.state.mensaje, /Pagos anteriores conservados/);
+  assert.deepEqual(instance.calls.map(call => [call.url, call.options.method]), [['/api/inventario-principal', undefined]]);
 });
 
 test('carga, error y ausencia de equipos tienen estados distintos y un error permite reintentar', async () => {

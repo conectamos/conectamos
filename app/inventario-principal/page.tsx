@@ -5,7 +5,7 @@ import { getBodegaNavigation } from "@/lib/bodega-navigation";
 import Image from "next/image";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NOMBRE_SEDE_BODEGA, PROVEEDOR_FINSER } from "@/lib/prestamos";
-import { esRolAdministrativo, esRolBodega } from "@/lib/access-control";
+import { esAdministradorCentral, esRolAdministrativo, esRolBodega } from "@/lib/access-control";
 import { puedeIngresarInventarioPrincipal } from "@/lib/inventory-intake-access";
 import { TIPOS_PRODUCTO } from "@/lib/product-types";
 import { esSedeOperativaInventario } from "@/lib/sedes";
@@ -18,6 +18,7 @@ import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import { RecordDeviceVisual } from "@/app/vendedor/registros/buscar/device-visual";
 import { agruparDeudasPorSede, claveSedeDeudora } from "@/lib/warehouse-debt-groups";
 import DispatchConfirmationDialog from "./_components/dispatch-confirmation-dialog";
+import WarehouseCorrectionDialog from "./_components/warehouse-correction-dialog";
 import styles from "./warehouse.module.css";
 
 type ItemPrincipal = {
@@ -226,12 +227,14 @@ function ActionIconButton({
   disabled,
   tone,
   children,
+  title,
 }: {
   label: string;
   onClick: () => void;
   disabled?: boolean;
   tone: "neutral" | "dark" | "success" | "danger";
   children: ReactNode;
+  title?: string;
 }) {
   const toneClass = {
     neutral:
@@ -246,7 +249,7 @@ function ActionIconButton({
     <button
       type="button"
       aria-label={label}
-      title={label}
+      title={title || label}
       onClick={onClick}
       disabled={disabled}
       className={[
@@ -299,11 +302,13 @@ export default function InventarioPrincipalPage() {
   const [exportandoExcel, setExportandoExcel] = useState(false);
   const [inventoryLoading, setInventoryLoading] = useState(true);
   const [inventoryError, setInventoryError] = useState("");
+  const [equipoCorreccion, setEquipoCorreccion] = useState<ItemPrincipal | null>(null);
 
   const mensajeEsError = mensaje.trim().toUpperCase().startsWith("ERROR");
   const mostrarDeudor = filtroEstado === "COBRO_PENDIENTE";
   const mostrarResumenDeuda = mostrarDeudor && !sedeDeudaAbierta;
   const puedeEditarReferencias = esRolAdministrativo(user?.rolNombre);
+  const puedeCorregirBodega = esAdministradorCentral(user);
 
   const cargarInventarioPrincipal = useCallback(async () => {
     setInventoryLoading(true);
@@ -1536,6 +1541,8 @@ export default function InventarioPrincipalPage() {
                   const estadoNormalizado = String(item.estado || "BODEGA").toUpperCase();
                   const enviado = estadoNormalizado === "PRESTAMO";
                   const pagado = estadoNormalizado === "PAGO";
+                  const equipoPagado = pagado || String(item.estadoCobro || "").toUpperCase() === "PAGADO";
+                  const correccionPagado = puedeCorregirBodega && equipoPagado;
                   const sedeDestino = nombreDestino(item, sedes);
                   return <tr key={item.id} className={idsSeleccionados.includes(item.id) ? styles.selectedRow : undefined}>
                     <td className={styles.selectionCell}><input type="checkbox" checked={idsSeleccionados.includes(item.id)} onChange={() => alternarSeleccion(item.id)} aria-label={`Seleccionar ${item.imei}`} /></td>
@@ -1554,7 +1561,8 @@ export default function InventarioPrincipalPage() {
                       <ActionIconButton label="Editar" onClick={() => abrirModalEdicion([item.id])} disabled={cargando} tone="neutral"><IconoEditar /></ActionIconButton>
                       <ActionIconButton label="Enviar a sede" onClick={() => abrirModalEnvio(item)} disabled={cargando || estadoNormalizado !== "BODEGA"} tone="dark"><IconoEnviar /></ActionIconButton>
                       <ActionIconButton label="Volver a bodega" onClick={() => void restaurarBodega(item.id)} disabled={cargando || estadoNormalizado !== "PRESTAMO"} tone="success"><IconoVolver /></ActionIconButton>
-                      {puedeEliminar && <ActionIconButton label="Eliminar" onClick={() => eliminar(item.id)} disabled={cargando} tone="danger"><IconoEliminar /></ActionIconButton>}
+                      {correccionPagado && <ActionIconButton label="Corregir a bodega" onClick={() => { if (puedeCorregirBodega) setEquipoCorreccion(item); }} disabled={cargando || inventoryLoading} tone="neutral"><DashboardIcon name="inventory" /></ActionIconButton>}
+                      {puedeEliminar && <ActionIconButton label="Eliminar" title={equipoPagado ? (puedeCorregirBodega ? "Usa Corregir a bodega" : "Los equipos pagados no se eliminan") : undefined} onClick={() => eliminar(item.id)} disabled={cargando || equipoPagado} tone="danger"><IconoEliminar /></ActionIconButton>}
                     </div></td>
                   </tr>;
                 })}
@@ -1572,6 +1580,12 @@ export default function InventarioPrincipalPage() {
           </>}
         </section>
       </main>
+
+      {equipoCorreccion && puedeCorregirBodega && <WarehouseCorrectionDialog equipo={equipoCorreccion} onClose={() => setEquipoCorreccion(null)} onSuccess={async (message) => {
+        setMensaje(message);
+        await cargarInventarioPrincipal();
+        setEquipoCorreccion(null);
+      }} />}
 
       {mostrarModalEdicion && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/40 p-4">
