@@ -17,7 +17,9 @@ const output = ts.transpileModule(source, { compilerOptions: { module: ts.Module
 
 const option = { id: "courtesy:24", extensionType: "courtesy", extensionTime: 24, status: "available", available: true, reason: null,
   reasons: [{ id: "medical", label: "Motivo comunicado por PayJoy" }], details: { extensionsRemaining: 1 } };
-const ready = { id: "qa-operation", status: "LISTA", deviceTag: "DABC1234", imei: "000123456789012", clienteDocumentoUltimos4: "4321", asesorNombre: "Asesor QA", createdAt: "2026-10-27T12:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z", currentValidThrough: null, options: [option], selectedOption: null, result: null, errorCode: null, errorMessage: null };
+const ready = { id: "qa-operation", status: "LISTA", deviceTag: "DABC1234", imei: "000123456789012", clienteDocumentoUltimos4: "4321", asesorNombre: "Asesor QA", createdAt: "2026-10-27T12:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z", currentValidThrough: null, options: [option], selectedOption: null, selectedReason: null, result: null, errorCode: null, errorMessage: null };
+const granted = { ...ready, status: "EXITOSA", selectedOption: option, selectedReason: "medical",
+  result: { success: true, status: "GRANTED", newValidThrough: "2026-10-29T12:00:00.000Z" } };
 const response = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const submit = () => ({ preventDefault() {} });
 const settle = async () => { await new Promise(setImmediate); await new Promise(setImmediate); };
@@ -42,6 +44,9 @@ function getButton(tree, label) {
   assert.ok(button, `No se encontró el botón ${label}`);
   return button;
 }
+const byId = (tree, id) => elements(tree).find(node => node.props?.id === id);
+const historyLink = tree => elements(tree).find(node => node.type === "a" && node.props.href === "#payjoy-history");
+const confirmedResult = tree => elements(tree).find(node => node.type === "section" && node.props["aria-labelledby"] === "options-title");
 function probe({ initial = {}, initialDeviceTag, canManage = true, fetchImpl, navigation, session, includeCierre = false } = {}) {
   const state = { ...initial }; const refs = []; const effects = []; const calls = [];
   let stateIndex = 0; let refIndex = 0; let collectEffects = true;
@@ -94,14 +99,26 @@ test("montar con enlace antiguo o recuperar una consulta solo carga el historial
   }
 });
 
-test("la búsqueda distingue registros locales y ofrece consulta manual cuando no encuentra equipos", async () => {
+test("la búsqueda distingue registros locales y las pestañas muestran solo su campo y acción", async () => {
   const ui = probe({ initial: { cedula: "10000001" }, fetchImpl: async call => response(call.method === "GET" ? { operations: [], canManage: true } : { devices: [], source: "CONECTAMOS", limited: true }) });
   let tree = await ui.mount();
+  assert.ok(byId(tree, "payjoy-cedula"));
+  assert.equal(byId(tree, "payjoy-device-tag"), undefined);
+  assert.equal(getButton(tree, "Por cédula").props["aria-pressed"], true);
+  assert.equal(getButton(tree, "Por dispositivo").props["aria-pressed"], false);
   await elements(tree).find(node => node.type === "form").props.onSubmit(submit()); tree = ui.render();
   assert.match(textOf(tree), /No es un listado completo de dispositivos en PayJoy/);
   assert.match(textOf(tree), /Sin equipos en tus registros/);
-  assert.ok(getButton(tree, "Consultar por dispositivo"));
   assert.deepEqual(ui.calls[1].body, { action: "buscar", cedula: "10000001" });
+  getButton(tree, "Por dispositivo").props.onClick(); tree = ui.render();
+  assert.equal(getButton(tree, "Por dispositivo").props["aria-pressed"], true);
+  assert.equal(byId(tree, "payjoy-cedula"), undefined);
+  assert.ok(byId(tree, "payjoy-device-tag"));
+  assert.ok(getButton(tree, "Consultar opciones"));
+  assert.equal(elements(tree).some(node => node.type === "button" && /^Buscar por cédula/.test(textOf(node).trim())), false);
+  getButton(tree, "Por cédula").props.onClick(); tree = ui.render();
+  assert.equal(byId(tree, "payjoy-cedula").props.value, "10000001");
+  assert.equal(ui.calls.length, 2);
 });
 
 test("conserva la UUID al reintentar una consulta cuya respuesta se perdió y bloquea el doble envío", async () => {
@@ -129,7 +146,7 @@ test("exige motivo real, revisión y confirmación; el doble clic solo ejecuta u
   let finish;
   const ui = probe({ initial: { operation: ready }, fetchImpl: async call => {
     if (call.method === "GET") return response({ operations: [ready], canManage: true });
-    return new Promise(resolve => { finish = () => resolve(response({ operation: { ...ready, status: "EXITOSA", selectedOption: option, result: { success: true, status: "GRANTED", newValidThrough: "2026-10-29T12:00:00.000Z" } } })); });
+    return new Promise(resolve => { finish = () => resolve(response({ operation: granted })); });
   } });
   let tree = await ui.mount();
   assert.equal(getButton(tree, "Revisar gestión").props.disabled, true);
@@ -153,8 +170,9 @@ test("exige motivo real, revisión y confirmación; el doble clic solo ejecuta u
   const writes = ui.calls.filter(item => item.method === "POST");
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0].body, { action: "confirmar", operationId: ready.id, optionId: option.id, reason: "medical", confirmed: true });
+  assert.equal(getButton(ui.render(), "Gestionando en PayJoy").props.disabled, true);
   finish(); await settle(); tree = ui.render();
-  assert.match(textOf(tree), /PayJoy confirmó la extensión/);
+  assert.match(textOf(tree), /Extensión confirmada por PayJoy/);
   assert.equal(elements(tree).some(node => node.type === "button" && textOf(node).startsWith("Confirmar extensión")), false);
 });
 
@@ -164,8 +182,12 @@ test("una respuesta perdida al confirmar bloquea la repetición y pide revisar e
     throw new TypeError("network");
   } });
   let tree = await ui.mount(); getButton(tree, "Confirmar extensión").props.onClick(); await settle(); tree = ui.render();
-  assert.match(textOf(tree), /No repitas la extensión/);
-  assert.equal(ui.state.uncertainId, ready.id);
+  assert.match(textOf(tree), /Resultado pendiente de verificar/);
+  assert.ok(getButton(tree, "Actualizar estado"));
+  assert.deepEqual(ui.state.uncertainIds, [ready.id]);
+  getButton(tree, "Nueva consulta").props.onClick(); tree = ui.render();
+  getButton(tree, "Recuperar consulta").props.onClick(); tree = ui.render();
+  assert.match(textOf(tree), /Resultado pendiente de verificar/);
   assert.equal(elements(tree).some(node => node.type === "button" && textOf(node).startsWith("Confirmar extensión")), false);
   assert.equal(ui.calls.filter(item => item.method === "POST").length, 1);
 });
@@ -202,7 +224,7 @@ test("el botón visible no permite revisar opciones no disponibles ni operacione
     { operation: { ...ready, status: "EJECUTANDO", selectedOption: option } },
     { operation: { ...ready, status: "EXITOSA", selectedOption: option } },
     { operation: { ...ready, status: "LISTA", selectedOption: option } },
-    { uncertainId: ready.id },
+    { uncertainIds: [ready.id] },
   ]) {
     const ui = probe({ initial: { operation: ready, optionId: option.id, reason: "medical", ...changes } });
     tree = await ui.mount();
@@ -221,29 +243,39 @@ test("un error de consulta permite una nueva consulta explícita sin confirmar u
   assert.equal(ui.state.operation.status, "LISTA");
 });
 
-test("una respuesta sin dispositivo abre la consulta manual y conserva cliente y equipo sin reintentar el IMEI", async () => {
+test("una respuesta sin dispositivo ofrece la consulta manual y conserva cliente y equipo sin reintentar el IMEI", async () => {
   for (const errorCode of ["DEVICE_UNRESOLVED", "MISSING_DEVICE_TAG"]) {
     const device = { registroId: 7, clienteNombre: "Cliente QA", documentoUltimos4: "4321", imei: ready.imei, modelo: "Equipo QA" };
     const failed = { ...ready, status: "ERROR", deviceTag: null, options: [], errorCode, errorMessage: "PayJoy no devolvió los datos del equipo. Ingresa su identificador." };
-    const ui = probe({ initial: { cedula: "10004321", devices: [device], selectedDevice: 7 }, fetchImpl: async call => response(call.method === "GET" ? { operations: [], canManage: true } : { operation: failed }) });
+    const ui = probe({ initial: { cedula: "10004321" }, fetchImpl: async call => {
+      if (call.method === "GET") return response({ operations: [], canManage: true });
+      if (call.body.action === "buscar") return response({ devices: [device], source: "CONECTAMOS", limited: false });
+      return response({ operation: failed });
+    } });
     let tree = await ui.mount();
+    const search = elements(tree).find(node => node.type === "form" && byId(node, "payjoy-cedula"));
+    await search.props.onSubmit(submit()); tree = ui.render();
+    assert.equal(getButton(tree, "Consultar extensiones del equipo").props.disabled, true);
+    const localDevice = elements(tree).find(node => node.type === "input" && node.props.name === "payjoy-device");
+    localDevice.props.onChange(); tree = ui.render();
     getButton(tree, "Consultar extensiones del equipo").props.onClick(); await settle(); tree = ui.render();
-    assert.equal(ui.state.manual, true);
     assert.equal(ui.state.cedula, "10004321");
     assert.equal(ui.state.selectedDevice, 7);
     assert.deepEqual(ui.state.devices, [device]);
-    assert.ok(elements(tree).find(node => node.props?.id === "payjoy-manual"));
     assert.equal(elements(tree).some(node => node.type === "button" && textOf(node).trim() === "Consultar nuevamente"), false);
     getButton(tree, "Ingresar identificador del dispositivo").props.onClick(); tree = ui.render();
-    assert.equal(ui.calls.filter(item => item.method === "POST").length, 1);
+    assert.equal(ui.state.manual, true);
+    assert.equal(byId(tree, "payjoy-cedula"), undefined);
+    assert.ok(byId(tree, "payjoy-manual"));
+    assert.equal(ui.calls.filter(item => item.method === "POST").length, 2);
     elements(tree).find(node => node.props?.id === "payjoy-device-tag").props.onChange({ target: { value: "DABC1234" } }); tree = ui.render();
     elements(tree).find(node => node.props?.id === "payjoy-manual").props.onSubmit(submit()); await settle();
     const writes = ui.calls.filter(item => item.method === "POST");
-    assert.deepEqual(writes.map(item => item.body.action), ["preparar", "preparar"]);
-    assert.equal(writes[0].body.registroId, 7);
-    assert.equal(writes[1].body.deviceTag, "DABC1234");
-    assert.equal(writes[1].body.registroId, undefined);
-    assert.notEqual(writes[0].body.idempotencyKey, writes[1].body.idempotencyKey);
+    assert.deepEqual(writes.map(item => item.body.action), ["buscar", "preparar", "preparar"]);
+    assert.equal(writes[1].body.registroId, 7);
+    assert.equal(writes[2].body.deviceTag, "DABC1234");
+    assert.equal(writes[2].body.registroId, undefined);
+    assert.notEqual(writes[1].body.idempotencyKey, writes[2].body.idempotencyKey);
   }
 });
 
@@ -264,11 +296,11 @@ test("una selección bloqueada antes del envío no se presenta como gestionada y
     const ui = probe({ initial: { operation }, fetchImpl: async () => response({ operations: [operation], canManage: true }) });
     const tree = await ui.mount();
     assert.match(textOf(tree), /Opción seleccionada/);
-    assert.doesNotMatch(textOf(tree), /Opción gestionada|PayJoy confirmó la extensión/);
+    assert.doesNotMatch(textOf(tree), /Extensión aplicada|Extensión confirmada por PayJoy|Operación registrada en CONECTAMOS/);
     assert.equal(elements(tree).some(node => node.type === "button" && ["Revisar gestión", "Confirmar extensión"].includes(textOf(node).trim())), false);
     assert.equal(ui.calls.filter(item => item.method === "POST").length, 0);
     if (status === "INDETERMINADA") {
-      assert.match(textOf(tree), /No repitas la extensión/);
+      assert.match(textOf(tree), /Resultado pendiente de verificar/);
       assert.equal(elements(tree).some(node => node.type === "button" && textOf(node).trim() === "Consultar nuevamente"), false);
     }
   }
@@ -321,35 +353,38 @@ test("la navegación administrativa conserva todos sus destinos y mantiene PayJo
   assert.equal(active.length, 1);
   assert.equal(active[0].props.href, "/vendedor/payjoy/extensiones");
   assert.equal(overflow.includes(active[0]), false);
+  const mobileNav = elements(tree).find(node => node.type === "nav" && node.props["aria-label"] === "Navegación móvil");
+  const mobileLinks = elements(mobileNav).filter(node => node.type === "a");
+  assert.deepEqual(new Set(mobileLinks.map(node => node.props.href)), new Set(navigation.map(item => item.href)));
+  assert.equal(mobileLinks.find(node => node.props["aria-current"] === "page")?.props.href, "/vendedor/payjoy/extensiones");
   assert.match(textOf(tree), /Asesor QA · Administrador/);
   assert.deepEqual(ui.calls.map(call => call.method), ["GET"]);
 });
 
-test("las reglas permanecen en una ayuda desplegable y los indicadores usan el historial autorizado", async () => {
+test("la sede y el acceso al historial muestran los datos de la sesión y de las operaciones autorizadas", async () => {
   const ui = probe({ fetchImpl: async () => response({ operations: [ready, { ...ready, id: "other", status: "ERROR" }], canManage: true }) });
   const tree = await ui.mount();
-  const rules = elements(tree).find(node => node.type === "details");
+  const rules = elements(tree).find(node => node.type === "details" && node.props.className.includes("lookupRules"));
   assert.ok(rules);
   assert.notEqual(rules.props.open, true);
   assert.ok(elements(rules).some(node => node.type === "summary" && /consulta/.test(textOf(node))));
   assert.match(textOf(rules), /No es un listado completo de dispositivos en PayJoy/);
-  const metrics = elements(tree).find(node => node.type === "section" && node.props["aria-label"] === "Resumen de la gestión");
-  assert.ok(metrics);
-  assert.match(textOf(metrics), /Sede QA/);
-  assert.match(textOf(metrics), /Sin consulta/);
-  assert.match(textOf(metrics), /Operaciones recientes 2/);
+  assert.match(textOf(tree), /Sede QA/);
+  assert.match(textOf(historyLink(tree)), /Historial\s*·\s*2/);
+  assert.equal(byId(tree, "payjoy-history").type, "section");
   assert.equal(ui.calls.length, 1);
 });
 
 test("los pasos distinguen inicio, equipo seleccionado, opciones y resultado confirmado sin adelantar el éxito", async () => {
   const cases = [
-    { initial: {}, active: "Cliente o dispositivo", completed: 0 },
-    { initial: { devices: [{ registroId: 4 }] }, active: "Cliente o dispositivo", completed: 0 },
-    { initial: { devices: [{ registroId: 4 }], selectedDevice: 4 }, active: "Opciones de extensión", completed: 1 },
-    { initial: { operation: { ...ready, status: "ERROR" } }, active: "Cliente o dispositivo", completed: 0 },
-    { initial: { operation: ready }, active: "Revisar y confirmar", completed: 2 },
-    { initial: { operation: ready, optionId: option.id, reason: "medical", review: true }, active: "Revisar y confirmar", completed: 2 },
-    { initial: { operation: { ...ready, status: "EXITOSA", selectedOption: option, result: { success: true, status: "GRANTED", newValidThrough: null } } }, active: "Revisar y confirmar", completed: 3 },
+    { initial: {}, active: "Buscar equipo", completed: 0 },
+    { initial: { devices: [{ registroId: 4 }] }, active: "Buscar equipo", completed: 0 },
+    { initial: { devices: [{ registroId: 4 }], selectedDevice: 4 }, active: "Buscar equipo", completed: 0 },
+    { initial: { operation: { ...ready, status: "ERROR" } }, active: "Buscar equipo", completed: 0 },
+    { initial: { operation: { ...ready, status: "SIN_OPCIONES", options: [] } }, active: "Elegir extensión", completed: 1 },
+    { initial: { operation: ready }, active: "Elegir extensión", completed: 1 },
+    { initial: { operation: ready, optionId: option.id, reason: "medical", review: true }, active: "Confirmar", completed: 2 },
+    { initial: { operation: granted }, active: null, completed: 3 },
   ];
   for (const { initial, active, completed } of cases) {
     const ui = probe({ initial });
@@ -357,10 +392,8 @@ test("los pasos distinguen inicio, equipo seleccionado, opciones y resultado con
     const steps = elements(tree).find(node => node.type === "ol" && node.props["aria-label"] === "Pasos de la gestión");
     assert.ok(steps);
     const current = elements(steps).filter(node => node.type === "li" && node.props["aria-current"] === "step");
-    assert.equal(current.length, 1);
-    assert.ok(textOf(current[0]).includes(active));
-    assert.equal(elements(steps).filter(node => node.type === "svg" && node.props["data-icon"] === "shield").length, completed);
-    if (initial.operation?.status !== "EXITOSA") assert.doesNotMatch(textOf(steps), /Extensión confirmada por PayJoy/);
+    if (active) assert.ok(textOf(current[0]).includes(active));
+    assert.equal(elements(steps).filter(node => node.type === "li" && node.props.className?.includes("stepDone")).length, completed);
     assert.equal(ui.calls.filter(call => call.method === "POST").length, 0);
   }
 });
@@ -393,6 +426,7 @@ test("el historial pagina diez operaciones y busca sobre todas antes de paginar 
   assert.match(textOf(rows()), /DQA00023/);
   assert.match(textOf(rows()), /000000000000023/);
   assert.match(textOf(tree), /Mostrando 1–1 de 1 operación/);
+  assert.match(textOf(historyLink(tree)), /Historial\s*·\s*23/);
   assert.equal(getButton(tree, "Anterior").props.disabled, true);
   getButton(tree, "Recuperar consulta").props.onClick(); tree = ui.render();
   assert.equal(ui.state.operation.id, "history-23");
@@ -416,8 +450,7 @@ test("preparar una consulta nueva conserva el límite reciente de treinta sin oc
     const body = elements(table).find(node => node.type === "tbody");
     return elements(body).filter(node => node.type === "tr");
   };
-  const metrics = elements(tree).find(node => node.type === "section" && node.props["aria-label"] === "Resumen de la gestión");
-  assert.match(textOf(metrics), /Operaciones recientes 30/);
+  assert.match(textOf(historyLink(tree)), /Historial\s*·\s*30/);
   assert.match(textOf(rows()), /DNEW1234/);
   assert.match(textOf(tree), /Mostrando 1–10 de 30 operaciones/);
   getButton(tree, "Siguiente").props.onClick(); tree = ui.render();
@@ -440,13 +473,55 @@ test("preparar una consulta nueva conserva el límite reciente de treinta sin oc
 test("la carga y el fallo del historial no inventan cifras ni limpian los campos de consulta", async () => {
   const ui = probe({ initial: { cedula: "10000001", deviceTag: "DABC1234", manual: true }, fetchImpl: async () => response({ error: "No se pudo cargar el historial de prueba." }, 503) });
   let tree = ui.render();
-  const before = elements(tree).find(node => node.type === "section" && node.props["aria-label"] === "Resumen de la gestión");
-  assert.match(textOf(before), /Operaciones recientes …/);
+  assert.match(textOf(historyLink(tree)), /Historial\s*·\s*…/);
   tree = await ui.mount();
-  const after = elements(tree).find(node => node.type === "section" && node.props["aria-label"] === "Resumen de la gestión");
-  assert.match(textOf(after), /Operaciones recientes No disponible/);
+  assert.equal(textOf(historyLink(tree)).trim(), "Historial");
   assert.match(textOf(tree), /No se pudo cargar el historial/);
   assert.equal(ui.state.cedula, "10000001");
   assert.equal(ui.state.deviceTag, "DABC1234");
   assert.equal(ui.calls.filter(call => call.method === "POST").length, 0);
+});
+
+test("el detalle recuperado usa la nueva vigencia en hora colombiana, el motivo guardado y el IMEI enmascarado", async () => {
+  const ui = probe({ fetchImpl: async () => response({ operations: [granted], canManage: true }) });
+  let tree = await ui.mount();
+  getButton(tree, "Ver detalle").props.onClick(); tree = ui.render();
+  const result = textOf(confirmedResult(tree));
+  assert.match(result, /Extensión confirmada por PayJoy/);
+  assert.match(result, /Nueva vigencia.*29(?:\/10\/2026|\s+(?:oct|de octubre)).*7:00\s*a\.\s*m\./i);
+  assert.match(result, /Operación registrada en CONECTAMOS/);
+  assert.match(result, /Extensión aplicada\s+24 horas/);
+  assert.match(result, /Motivo\s+Motivo comunicado por PayJoy/);
+  assert.match(result, /IMEI[^0-9]+9012\b/);
+  assert.doesNotMatch(result, /000123456789012|\bmedical\b/);
+  assert.deepEqual(ui.calls.map(call => call.method), ["GET"]);
+});
+
+test("Nueva consulta borra la gestión y conserva el resultado recuperable en el historial", async () => {
+  const ui = probe({
+    initial: { manual: true, cedula: "10004321", deviceTag: granted.deviceTag, selectedDevice: 7,
+      devices: [{ registroId: 7 }], operation: granted, optionId: option.id, reason: "medical" },
+    fetchImpl: async () => response({ operations: [granted], canManage: true }),
+  });
+  let tree = await ui.mount();
+  getButton(confirmedResult(tree), "Nueva consulta").props.onClick(); tree = ui.render();
+  for (const field of ["cedula", "deviceTag", "optionId", "reason"]) assert.equal(ui.state[field], "");
+  for (const field of ["devices", "selectedDevice", "operation"]) assert.equal(ui.state[field], null);
+  assert.doesNotMatch(textOf(confirmedResult(tree)), /Extensión confirmada por PayJoy/);
+  assert.match(textOf(historyLink(tree)), /Historial\s*·\s*1/);
+  getButton(tree, "Ver detalle").props.onClick(); tree = ui.render();
+  assert.match(textOf(confirmedResult(tree)), /Extensión confirmada por PayJoy/);
+  assert.deepEqual(ui.calls.map(call => call.method), ["GET"]);
+});
+
+test("una respuesta rechazada o sin nueva vigencia no muestra la confirmación", async () => {
+  for (const operation of [
+    { ...granted, result: { ...granted.result, newValidThrough: null } },
+    { ...granted, status: "RECHAZADA", result: { success: false, status: "DENIED", newValidThrough: null } },
+  ]) {
+    const ui = probe({ initial: { operation } });
+    const result = textOf(confirmedResult(await ui.mount()));
+    assert.doesNotMatch(result, /Extensión aplicada|Extensión confirmada por PayJoy|Operación registrada en CONECTAMOS/);
+    assert.deepEqual(ui.calls.map(call => call.method), ["GET"]);
+  }
 });

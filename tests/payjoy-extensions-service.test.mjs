@@ -498,6 +498,10 @@ test("dos confirmaciones concurrentes ejecutan una sola selección y reenvío po
   const replay = await f.confirmarExtensionPayJoy(vendor, confirm(operation));
   assert.equal(replay.status, "EXITOSA");
   assert.deepEqual(replay.result, response);
+  assert.equal(replay.selectedReason, "income_delay");
+  const history = await f.historialExtensionesPayJoy(vendor);
+  assert.equal(history.operations[0].id, operation.id);
+  assert.equal(history.operations[0].selectedReason, replay.selectedReason);
   assert.equal(countProvider(f, "refreshPayJoyExtensionOptions"), 1);
   assert.equal(countProvider(f, "selectPayJoyExtension"), 1);
   const call = f.providerCalls.find((entry) => entry.name === "selectPayJoyExtension");

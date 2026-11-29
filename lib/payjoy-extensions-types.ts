@@ -12,6 +12,7 @@ export type PayJoyExtensionOperationView = {
   currentValidThrough: string | null;
   options: PayJoyExtensionOption[];
   selectedOption: PayJoyExtensionOption | null;
+  selectedReason: string | null;
   result: PayJoyExtensionResult | null;
   errorCode: string | null;
   errorMessage: string | null;

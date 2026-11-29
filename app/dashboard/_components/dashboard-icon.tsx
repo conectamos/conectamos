@@ -27,6 +27,7 @@ export type DashboardIconName =
   | "wallet"
   | "transfer"
   | "clock"
+  | "check"
   | "shield"
   | "chevron"
   | "refresh"
@@ -63,6 +64,8 @@ export default function DashboardIcon({
   };
 
   switch (name) {
+    case "check":
+      return <svg {...common}><path d="m5 12 4 4L19 6" /></svg>;
     case "message":
       return <svg {...common}><path d="M4 3h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H8l-4 3v-3a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z" /><path d="M20 8a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3v3l-4-3h-3a3 3 0 0 1-3-2" /><path d="M6 9h.1m2.9 0h.1m2.9 0h.1" /></svg>;
     case "plus":

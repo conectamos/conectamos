@@ -96,6 +96,7 @@ function view(row: PayJoyExtensionOperation): PayJoyExtensionOperationView {
     currentValidThrough: row.currentValidThrough?.toISOString() || null,
     options: row.options as unknown as PayJoyExtensionOption[],
     selectedOption: row.selectedOption as unknown as PayJoyExtensionOption | null,
+    selectedReason: row.selectedReason,
     result: row.response as unknown as PayJoyExtensionOperationView["result"],
     errorCode: row.errorCode, errorMessage: row.errorCode ? errors[row.errorCode] || errors.INTERNAL : null,
   };
