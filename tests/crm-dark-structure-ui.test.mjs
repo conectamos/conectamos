@@ -19,9 +19,10 @@ test('conversation summary holds one set of metrics and leaves availability/live
   const team=renderWorkspace('admin-team');assert.doesNotMatch(team,/data-chat-theme="dark"/);assert.match(team,/<h1>Equipo comercial<\/h1>/);assert.equal((team.match(/aria-label="Indicadores de conversaciones"/g)||[]).length,1);
 });
 
-test('customer panel is on demand at every width, restores control focus, and the composer keeps its input/media tools outside a disclosure',async()=>{
+test('customer panel is on demand at every width, restores focus, and the composer keeps the message input outside its accessible action menu',async()=>{
   const html=renderWorkspace('advisor-chat');assert.match(html,/aria-controls="crm-contact-panel" aria-expanded="false"/);assert.match(html,/<aside id="crm-contact-panel"[^>]*hidden=""[^>]*data-open="false"/);
-  assert.match(html,/class="crm_composerToolbar"/);assert.match(html,/<textarea id="crm-reply"/);assert.match(html,/Insertar respuesta rápida/);assert.match(html,/Adjuntar/);assert.doesNotMatch(html,/<details[^>]*class="[^"]*composer/);
+  assert.match(html,/class="[^"]*\bcrm_individualComposerRow\b/);assert.match(html,/<textarea id="crm-reply"/);assert.match(html,/Insertar respuesta rápida/);assert.match(html,/Adjuntar/);assert.match(html,/aria-label="Más acciones del chat"/);
+  const actions=html.indexOf('class="composer_actions_actions"');assert.ok(actions>=0);assert.ok(html.indexOf('<textarea id="crm-reply"')>html.indexOf('</details>',actions));
   const opened=renderWorkspace('advisor-contact');assert.match(opened,/aria-controls="crm-contact-panel" aria-expanded="true"/);assert.doesNotMatch(opened,/<aside id="crm-contact-panel"[^>]*hidden/);assert.match(opened,/aria-label="Volver al chat" title="Cerrar ficha"/);
   const focus=[],p=workspaceSectionProbe({environment:{document:{getElementById:id=>{assert.equal(id,'crm-contact-panel');return {querySelector:()=>({focus:()=>focus.push('panel')})};},querySelector:selector=>{assert.equal(selector,'[aria-controls="crm-contact-panel"]');return {focus:()=>focus.push('trigger')};}}}});
   try{await p.click('Ficha');await new Promise(resolve=>setTimeout(resolve,5));assert.equal(p.states.get(9),true);assert.deepEqual(focus,['panel']);p.nodes(node=>node.props?.['aria-label']==='Volver al chat')[0].props.onClick();await p.flush();assert.equal(p.states.get(9),false);assert.deepEqual(focus,['panel','trigger']);}finally{p.dispose();}

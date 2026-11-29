@@ -493,3 +493,11 @@
 @media(prefers-reduced-motion:reduce) { .shell .railTooltip { transition:none; } }
 @media(max-width:760px) { .shell > .topbar > .brand { min-width:44px; min-height:44px; } }
 @media(max-width:760px) { .topbar nav :is(a,button):focus-visible .railTooltip { position:fixed; top:64px; left:50%; display:block; width:max-content; max-width:calc(100vw - 24px); transform:translateX(-50%); opacity:1; } }
+.shell[data-chat-theme=dark] .individualComposerRow { display:grid; grid-template-columns:44px minmax(0,1fr) 44px 46px; align-items:end; gap:6px; }
+.shell[data-chat-theme=dark] .individualComposerRow[data-audio=false] { grid-template-columns:44px minmax(0,1fr) 46px; }
+.shell[data-chat-theme=dark] .individualComposerRow > textarea { grid-column:2; grid-row:1; width:100%; min-width:0; height:46px; min-height:46px; margin:0; }
+.shell[data-chat-theme=dark] .individualComposerRow > button[type=submit] { grid-column:-2 / -1; grid-row:1; width:46px; min-width:44px; height:46px; padding:10px; }
+.shell[data-chat-theme=dark] .individualComposerRow > button[type=submit] > span { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; }
+.shell[data-chat-theme=dark] .individualComposerRow > [data-composer-tools],.shell[data-chat-theme=dark] .individualComposerRow > [data-composer-tools] > [data-composer-buttons] { display:contents; }
+.shell[data-chat-theme=dark] .individualComposerRow > [data-composer-tools] > [data-composer-buttons] > button { grid-column:3; grid-row:1; align-self:end; width:44px; min-width:44px; height:46px; min-height:44px; margin:0; padding:10px; }
+.shell[data-chat-theme=dark] .individualComposerRow > [data-composer-tools] > :not([data-composer-buttons]) { grid-column:1 / -1; grid-row:auto; min-width:0; max-width:100%; }

@@ -19,8 +19,8 @@ async function captureJson<T>(url: string, init: RequestInit): Promise<T> {
   return value;
 }
 
-export default function PhotoCapture({ kind, targetId, sessions, disabled, onUse }: CrmPhotoTarget & {
-  sessions: PhotoSessions; disabled: boolean; onUse: (photo: File) => string | null;
+export default function PhotoCapture({ kind, targetId, sessions, disabled, onUse, onRecovery }: CrmPhotoTarget & {
+  sessions: PhotoSessions; disabled: boolean; onUse: (photo: File) => string | null; onRecovery?:()=>void;
 }) {
   const key = `${kind}:${targetId}`;
   const dialog = useRef<HTMLDialogElement>(null), trigger = useRef<HTMLButtonElement>(null);
@@ -149,6 +149,8 @@ export default function PhotoCapture({ kind, targetId, sessions, disabled, onUse
       if (!(failure instanceof DOMException && failure.name === "AbortError")) setError(failure instanceof Error ? failure.message : "No se pudieron recuperar las fotos.");
     }
   }
+
+  useEffect(()=>{if(failedPhoto&&!open&&!disabled)onRecovery?.();},[failedPhoto,open,disabled,onRecovery]);
 
   return <>
     <button ref={trigger} type="button" className={styles.trigger} disabled={disabled} onClick={() => { setOpen(true); if (!ticket || Date.parse(ticket.uploadUntil) <= Date.now()) void createQr(); }}>Fotos por QR</button>

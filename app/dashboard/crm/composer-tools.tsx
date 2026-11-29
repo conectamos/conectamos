@@ -6,7 +6,7 @@ import { Mic, Smile, Square, Trash2, X } from "./crm-ui";
 import { Button } from "./crm-ui";
 import styles from "./composer-tools.module.css";
 
-const emojis = [
+export const COMPOSER_EMOJIS = [
   ["😀", "Sonrisa"], ["😊", "Sonrisa amable"], ["🙂", "Cara sonriente"], ["😉", "Guiño"],
   ["👍", "Pulgar arriba"], ["👋", "Saludo"], ["🙏", "Gracias"], ["🤝", "Acuerdo"],
   ["✅", "Confirmado"], ["❤️", "Corazón rojo"], ["🎉", "Celebración"], ["💬", "Mensaje"],
@@ -14,9 +14,9 @@ const emojis = [
   ["📱", "Teléfono"], ["💳", "Tarjeta"], ["💰", "Pago"], ["🙌", "Manos arriba"],
 ] as const;
 type Recording = { file: File; url: string };
-type Props = { conversationId: string; groupId?: string; disabled: boolean; audioDisabled?: boolean; audioAvailable?: boolean; inline?: boolean; onAudio: (file: File) => void; onEmoji: (emoji: string) => void };
+type Props = { conversationId: string; groupId?: string; disabled: boolean; audioDisabled?: boolean; audioAvailable?: boolean; emojiAvailable?:boolean; inline?: boolean; onAudio: (file: File) => void; onEmoji: (emoji: string) => void };
 
-export default function AttentionComposerTools({ conversationId, groupId, disabled, audioDisabled, audioAvailable = true, inline = false, onAudio, onEmoji }: Props) {
+export default function AttentionComposerTools({ conversationId, groupId, disabled, audioDisabled, audioAvailable = true, emojiAvailable=true, inline = false, onAudio, onEmoji }: Props) {
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [phase, setPhase] = useState<"idle" | "requesting" | "recording" | "preparing">("idle");
   const [seconds, setSeconds] = useState(0);
@@ -144,16 +144,16 @@ export default function AttentionComposerTools({ conversationId, groupId, disabl
       if (currentEpoch === epoch.current) { active.current = false; controller.current = null; setPhase("idle"); }
     }
   }
-  return <div className={`${styles.tools} ${inline ? styles.inline : ""}`} ref={tools} onKeyDown={event => {
+  return <div className={`${styles.tools} ${inline ? styles.inline : ""}`} data-composer-tools ref={tools} onKeyDown={event => {
     if (event.key === "Escape" && emojiOpen) { setEmojiOpen(false); tools.current?.querySelector("button")?.focus(); }
   }}>
-    <div className={styles.buttons}>
-      <Button variant="ghost" aria-label="Elegir emoji" aria-expanded={emojiOpen} disabled={disabled} onClick={() => setEmojiOpen(value => !value)}><Smile size={20} aria-hidden="true" /><span>Emojis</span></Button>
-      {audioAvailable && <Button data-attention="record-audio" variant="ghost" disabled={disabled || audioDisabled || phase !== "idle" || !!recording} onClick={() => void start()} title={audioDisabled ? "Envía primero el texto o archivo que estás preparando." : "Grabar un audio"}><Mic size={20} aria-hidden="true" /><span>Grabar audio</span></Button>}
+    <div className={styles.buttons} data-composer-buttons>
+      {emojiAvailable&&<Button variant="ghost" aria-label="Elegir emoji" aria-expanded={emojiOpen} disabled={disabled} onClick={() => setEmojiOpen(value => !value)}><Smile size={20} aria-hidden="true" /><span>Emojis</span></Button>}
+      {audioAvailable && <Button data-attention="record-audio" aria-label="Grabar audio" variant="ghost" disabled={disabled || audioDisabled || phase !== "idle" || !!recording} onClick={() => void start()} title={audioDisabled ? "Envía primero el texto o archivo que estás preparando." : "Grabar un audio"}><Mic size={20} aria-hidden="true" /><span>Grabar audio</span></Button>}
     </div>
     {emojiOpen && !disabled && <div className={styles.emojiPanel} role="group" aria-label="Emojis disponibles">
       <div className={styles.panelHeading}><strong>Elige un emoji</strong><Button variant="ghost" aria-label="Cerrar emojis" onClick={() => { setEmojiOpen(false); tools.current?.querySelector("button")?.focus(); }}><X size={18} /></Button></div>
-      <div className={styles.emojiGrid}>{emojis.map(([emoji, name]) => <Button variant="ghost" key={emoji} aria-label={name} onClick={() => onEmoji(emoji)}>{emoji}</Button>)}</div>
+      <div className={styles.emojiGrid}>{COMPOSER_EMOJIS.map(([emoji, name]) => <Button variant="ghost" key={emoji} aria-label={name} onClick={() => onEmoji(emoji)}>{emoji}</Button>)}</div>
     </div>}
     {(phase === "requesting" || phase === "recording") && <div className={styles.recording}>
       <span role="status">{phase === "requesting" ? "Esperando permiso del micrófono…" : `Grabando ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} / 5:00`}</span>

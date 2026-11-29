@@ -31,7 +31,8 @@ const emptyModule = { __esModule: true, default: () => null };
 function visit(node, predicate) {
   if (Array.isArray(node)) return node.flatMap(item => visit(item, predicate));
   if (!node || typeof node !== "object") return [];
-  return [...(predicate(node) ? [node] : []), ...visit(node.props?.children, predicate)];
+  const attachments=typeof node.props?.attachments==='function'?node.props.attachments(()=>{}):node.props?.attachments;
+  return [...(predicate(node) ? [node] : []), ...visit(node.props?.children, predicate), ...visit(attachments, predicate), ...visit(node.props?.replies, predicate)];
 }
 const text = node => Array.isArray(node) ? node.map(text).join("") : node && typeof node === "object" ? text(node.props?.children) : typeof node === "string" || typeof node === "number" ? String(node) : "";
 function probe(path, seeds, props, respond, rawRequests = false, refSeeds = []) {
@@ -42,6 +43,8 @@ function probe(path, seeds, props, respond, rawRequests = false, refSeeds = []) 
   imports["./crm-ui"] = compile("app/dashboard/crm/crm-ui.tsx", imports);
   imports["@/lib/crm-quick-replies"] = compile("lib/crm-quick-replies.ts", imports);
   for (const name of ["./image-viewer", "./composer-tools", "./quick-replies", "./template-composer", "./team-panel", "./commercial-board", "./delete-conversation", "./client-name-editor", "./financial-tags", "./groups-workspace", "./photo-capture"]) imports[name] = emptyModule;
+  imports["./composer-tools"]={...compile("app/dashboard/crm/composer-tools.tsx",imports),__esModule:true,default:()=>null};
+  imports["./composer-actions"]=compile("app/dashboard/crm/composer-actions.tsx",imports);
   const Component = compile(path, imports, { sessionStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) }, fetch: async (url, init = {}) => {
     const request = { url, ...init, method: init.method || "GET" }; calls.push(request);
     const response = rawRequests ? await respond(request) : url.startsWith("/api/crm?") ? inbox : url === `/api/crm/${id}` && request.method === "GET" ? detail : await respond(request);
