@@ -163,6 +163,20 @@ test("realtime revoca datos y layout ofrece navegación móvil y foco visible",(
   assert.match(css,/:focus-visible/);assert.match(css,/prefers-reduced-motion/);
 });
 
+test("la presentación compacta conserva filtros desplegables, ficha y navegación según el perfil",()=>{
+  for(const role of ["advisor","admin","auditor"]){
+    const html=renderWorkspace(`${role}-chat`);
+    assert.match(html,/<nav aria-label="Navegación del CRM"/);
+    assert.match(html,/<details class="crm_filterDisclosure"><summary>/);
+    assert.match(html,/Estado de atención/);assert.match(html,/Etapa comercial/);
+    assert.match(html,/aria-label="Ficha del cliente"/);assert.match(html,/Información y seguimiento/);
+    assert.match(html,/aria-label="Volver a la bandeja"/);assert.match(html,/id="crm-reply"/);
+    assert.doesNotMatch(html,/Pendientes de atención|Conversaciones abiertas|Historial de atención|CRM · CONECTAMOS/);
+    if(role==="advisor")assert.doesNotMatch(html,/Bandeja de asesor/);
+    else assert.match(html,/Bandeja de asesor/);
+  }
+});
+
 test("editar y restaurar nombre respeta validación, cancelación, permisos y bloqueo durante guardado",async()=>{
   const p=clientNameProbe();
   assert.match(p.html(),/Editar nombre/);assert.doesNotMatch(p.html(),/Usar nombre de WhatsApp/);
@@ -399,7 +413,8 @@ test("No leídos tiene acceso rápido y contador personal accesible junto a la h
 test("Venta realizada enlaza el total real del otro apartado sin mezclar chats y conserva filtros y borradores en ambos sentidos",async()=>{
   const p=workspaceSectionProbe({role:"admin",seeds:{3:"cliente",4:"unread",5:"venta_realizada",6:"2",7:3},respond:(request,base)=>{if(!request.url.startsWith("/api/crm?"))return base;const closed=new URL(request.url,"https://qa.invalid").searchParams.get("section")==="closed";return {...base,total:0,conversations:[],otherSection:{section:closed?"active":"closed",total:closed?3:55}};}});
   try{
-    await p.runList();assert.match(p.html(),/Sin coincidencias en Bandeja/);assert.match(p.html(),/>Ver 55 en Cerrados<\/button>/);assert.doesNotMatch(p.html(),/Los mensajes del canal conectado aparecerán aquí/);
+    await p.runList();assert.equal(p.states.get(7),1);await p.runList(); // React reruns the query after clamping an empty unread page.
+    assert.match(p.html(),/Sin coincidencias en Bandeja/);assert.match(p.html(),/>Ver 55 en Cerrados<\/button>/);assert.doesNotMatch(p.html(),/Los mensajes del canal conectado aparecerán aquí/);
     await p.click("Ver 55 en Cerrados");assert.equal(p.states.get(8),"closed");assert.equal(p.states.get(2),null);assert.equal(p.states.get(7),1);assert.doesNotMatch(p.html(),/>Ver 55 en Cerrados/);await p.runList();
     let query=new URL(p.calls.at(-1).url,"https://qa.invalid").searchParams;for(const [key,value] of Object.entries({section:"closed",search:"cliente",filter:"unread",stage:"venta_realizada",assigneeProfileId:"2",page:"1"}))assert.equal(query.get(key),value);
     assert.match(p.html(),/Sin coincidencias en Cerrados/);await p.click("Ver 3 en Bandeja");await p.runList();query=new URL(p.calls.at(-1).url,"https://qa.invalid").searchParams;assert.equal(query.get("section"),"active");assert.equal(query.get("stage"),"venta_realizada");assert.equal(query.get("filter"),"unread");assert.equal(p.states.get(16)[p.otherId].text,"Borrador de otro cliente");

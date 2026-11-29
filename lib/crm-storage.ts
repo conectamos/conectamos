@@ -298,7 +298,17 @@ async function detail(tx:CrmDb,actor:CrmActor,id:string,now:Date,welcomeEnabled=
   const manage=await isTeamMember(tx,actor),messaging=manage?capability(row,now):{...capability(row,now),canReply:false,reason:"El asesor fue retirado del equipo CRM. El historial cerrado permanece disponible sólo para consulta."};
   const notes=await tx.$queryRawUnsafe<{id:string;text:string;author:string;createdAt:Date|string}[]>(`SELECT id,text,author,"createdAt" FROM "CrmNote" WHERE "conversationId"=$1::uuid ORDER BY "createdAt" DESC,id DESC LIMIT 101`,id);
   const tasks=await tx.$queryRawUnsafe<{id:string;title:string;author:string;dueAt:Date|string|null;completedAt:Date|string|null}[]>(`SELECT id,title,author,"dueAt","completedAt" FROM "CrmTask" WHERE "conversationId"=$1::uuid ORDER BY "createdAt" DESC,id DESC LIMIT 101`,id);
-  const selected=messages.slice(0,200).reverse(),serialized=selected.map(serializeMessage);
+  const selected=messages.slice(0,200).reverse();
+  // Keep an actual inbound in the rendered window even after many outgoing
+  // messages or a late provider timestamp. A read boundary must never point to
+  // a message omitted from this response. The conversation lock holds back
+  // racing inbound inserts until this snapshot is complete.
+  const [latestInbound]=await tx.$queryRawUnsafe<MessageRow[]>(`SELECT * FROM "CrmMessage" WHERE "conversationId"=$1::uuid AND direction='inbound' ORDER BY "readSequence" DESC LIMIT 1`,id);
+  if(latestInbound&&!selected.some(message=>message.id===latestInbound.id)){
+    if(selected.length===200)selected.shift();selected.push(latestInbound);
+    selected.sort((a,b)=>new Date(a.sentAt).getTime()-new Date(b.sentAt).getTime()||(a.id<b.id?-1:a.id>b.id?1:0));
+  }
+  const serialized=selected.map(serializeMessage);
   for(let i=0;i<selected.length;i++)if(selected[i].replyToWamid){const [quoted]=await tx.$queryRawUnsafe<MessageRow[]>(`SELECT * FROM "CrmMessage" WHERE "conversationId"=$1::uuid AND wamid=$2 LIMIT 1`,id,selected[i].replyToWamid);
     if(quoted)serialized[i].replyTo={id:quoted.id,text:quoted.text.slice(0,1000),author:quoted.author,...(quoted.attachment?{attachment:{kind:quoted.attachment.kind,fileName:quoted.attachment.fileName}}:{})};}
   const boundary=selected.filter(message=>message.direction==='inbound').reduce<MessageRow|null>((latest,message)=>!latest||BigInt(message.readSequence)>BigInt(latest.readSequence)?message:latest,null);
