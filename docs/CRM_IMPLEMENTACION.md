@@ -48,7 +48,9 @@ Las plantillas sólo se habilitan si contienen una variable aprobada inequívoca
 
 **Bandeja** reúne los chats pendientes y en atención. **Cerrados** permite buscar y consultar el historial de los chats cerrados dentro del alcance de cada usuario. Cerrar o reabrir un chat cambia de apartado la conversación existente. Los filtros y la paginación se aplican dentro del apartado elegido. El tablero comercial conserva su vista por etapas. El cambio reutiliza el estado de conversación existente y no requiere migración.
 
-**No leídos** filtra la bandeja por los mensajes pendientes de lectura del perfil activo. El filtro se combina con la búsqueda, la etapa y la bandeja por asesor. El registro de lectura avanza hasta los mensajes del historial visible y se guarda por perfil. Una llegada posterior vuelve a aparecer sin leer. **Sin responder** sigue la atención pendiente del cliente.
+Al filtrar por una etapa comercial como **Venta realizada**, el CRM muestra cuántas conversaciones coinciden en el otro apartado y ofrece abrirlo con los mismos filtros. Se cuentan coincidencias según los permisos del perfil antes de paginar.
+
+El acceso rápido **No leídos** filtra la bandeja por los mensajes pendientes de lectura del perfil activo. Cada conversación con mensajes pendientes destaca el nombre y muestra un contador verde. El filtro se combina con la búsqueda, la etapa y la bandeja por asesor. El registro de lectura avanza hasta los mensajes del historial visible y se guarda por perfil. Una llegada posterior vuelve a aparecer sin leer. **Sin responder** sigue la atención pendiente del cliente.
 
 ## Operación del equipo
 

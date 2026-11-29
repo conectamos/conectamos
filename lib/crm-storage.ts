@@ -289,7 +289,14 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       const access=scoped(actor),page=Math.max(1,Math.min(100000,Number(filters.page)||1));
       if(filters.section!==undefined&&filters.section!=='active'&&filters.section!=='closed')throw new CrmError("Sección de conversaciones inválida.");
       const {where:baseWhere,values}=conversationConditions(actor,filters);
-      const where=baseWhere+(filters.section==='active'?` AND c.status<>'closed'`:filters.section==='closed'?` AND c.status='closed'`:''),[count]=await tx.$queryRawUnsafe<{total:number}[]>(`SELECT count(*)::integer AS total FROM "CrmConversation" c WHERE ${where}`,...values);
+      const sectionPredicate=filters.section==='active'?`c.status<>'closed'`:filters.section==='closed'?`c.status='closed'`:'true';
+      const where=`${baseWhere} AND ${sectionPredicate}`,otherSectionName=filters.stage&&filters.section?(filters.section==='active'?'closed':'active'):null;
+      // Both section counts share one snapshot and the exact same ACL/search/
+      // stage/status/unread predicates. Pagination never changes the hint.
+      const [count]=await tx.$queryRawUnsafe<{total:number;otherTotal:number}[]>(otherSectionName
+        ? `SELECT count(*) FILTER(WHERE ${sectionPredicate})::integer AS total,count(*) FILTER(WHERE ${otherSectionName==='closed'?`c.status='closed'`:`c.status<>'closed'`})::integer AS "otherTotal" FROM "CrmConversation" c WHERE ${baseWhere}`
+        : `SELECT count(*)::integer AS total,0::integer AS "otherTotal" FROM "CrmConversation" c WHERE ${where}`,...values);
+      const otherSection:CrmInbox['otherSection']=otherSectionName?{section:otherSectionName,total:count.otherTotal}:null;
       const rows=await tx.$queryRawUnsafe<ConversationRow[]>(`SELECT c.*,${previewSql} AS preview,${unreadCountSql(`$${values.length+2}`)} AS "unreadCount" FROM "CrmConversation" c WHERE ${where} ORDER BY c."lastContactAt" DESC NULLS LAST,c.id LIMIT 40 OFFSET $${values.length+1} FOR SHARE OF c`,...values,(page-1)*40,actor.key);
       const [metrics]=await tx.$queryRawUnsafe<CrmInbox['metrics'][]>(`SELECT count(*) FILTER(WHERE c.status='pending')::integer AS pending,count(*) FILTER(WHERE c.status='open')::integer AS open,count(*) FILTER(WHERE c.status='closed')::integer AS closed,
         count(*) FILTER(WHERE c."assigneeProfileId"=$2::integer)::integer AS mine,count(*) FILTER(WHERE c."assigneeProfileId" IS NULL)::integer AS unassigned,count(*) FILTER(WHERE c."waitingSince" IS NOT NULL)::integer AS unanswered,count(*) FILTER(WHERE EXISTS(${unreadMessagesSql('$3')}))::integer AS unread,
@@ -297,7 +304,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         count(*) FILTER(WHERE c.stage='venta_realizada')::integer AS sales FROM "CrmConversation" c WHERE ${access.sql}`,...access.values,actor.key);
       const totalScoped=metrics.pending+metrics.open+metrics.closed;metrics.conversion=totalScoped?Math.round(metrics.sales/totalScoped*10000)/100:0;
       const financialTags=await financialTagOptions(tx);
-      return {schemaReady:true,conversations:rows.map(serializeConversation),total:count.total,page,pageSize:40,metrics,team:await team(tx,actor,now()),advisorCandidates:await advisorCandidates(tx,role),...financialTags,quickReplies:await quickReplies(tx),actor:publicCrmActor(actor,role)};
+      return {schemaReady:true,conversations:rows.map(serializeConversation),total:count.total,page,pageSize:40,otherSection,metrics,team:await team(tx,actor,now()),advisorCandidates:await advisorCandidates(tx,role),...financialTags,quickReplies:await quickReplies(tx),actor:publicCrmActor(actor,role)};
     });},
     async board(actor:CrmActor,filters:CrmFilters):Promise<CrmBoard> {return userTransaction(actor,async (tx,role)=>{
       const page=filters.page??1,pageSize=20;

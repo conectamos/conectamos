@@ -118,6 +118,7 @@ tests/crm-rename.test.mjs
 tests/crm-routes.test.mjs
 tests/crm-signature-storage.test.mjs
 tests/crm-signature.test.mjs
+tests/crm-stage-sections.test.mjs
 tests/crm-storage.test.mjs
 tests/crm-test-helpers.mjs
 tests/crm-ui.test.mjs

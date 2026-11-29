@@ -47,6 +47,7 @@ export function renderWorkspace(name) {
   const hasDetail = ["advisor-chat","advisor-contact","advisor-expired","advisor-uncertain","advisor-bogota","advisor-authors","advisor-author-missing","advisor-retired","admin-chat","admin-delete","admin-offline-chat","admin-retired-chat","auditor-chat"].includes(name);
   const data = inbox(actor), chat = detail(actor.central);
   if (name === "advisor-empty") { data.conversations=[];data.total=0; }
+  if (name.endsWith("-unread")) { data.conversations=[{...conversation,name:"Remitente nuevo · prueba",unreadCount:actor.central?1:7,waitingSince:null},{...conversation,id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",name:"Remitente leído · prueba",unreadCount:0}];data.total=2; }
   if (name === "advisor-pending") data.integration={configured:false,canSend:false,canTemplates:false,canAudio:false,message:"Conexión de WhatsApp pendiente: falta configuración propia."};
   if (name === "advisor-expired") { chat.messaging={canReply:false,windowExpiresAt:"2026-11-27T16:00:00Z",reason:"La ventana de respuesta terminó."}; }
   if (name === "advisor-bogota") { chat.messages[0].sentAt="2026-11-28T23:59:00Z";chat.messages[1].sentAt="2026-11-29T00:01:00Z"; }
@@ -101,7 +102,7 @@ function visit(node, predicate) {
   if (!node || typeof node !== "object") return [];
   return [...(predicate(node) ? [node] : []), ...visit(node.props?.children, predicate)];
 }
-const text = node => Array.isArray(node) ? node.map(text).join("") : node && typeof node === "object" ? text(node.props?.children) : typeof node === "string" ? node : "";
+const text = node => Array.isArray(node) ? node.map(text).join("") : node && typeof node === "object" ? text(node.props?.children) : typeof node === "string" || typeof node === "number" ? String(node) : "";
 function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = []) {
   const states = new Map(Object.entries(seeds).map(([key,value])=>[Number(key),value])), refs = [...refSeeds];
   const effects=[],callbacks=[];

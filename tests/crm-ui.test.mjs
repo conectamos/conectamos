@@ -388,3 +388,31 @@ test("revocar acceso a Grupos durante un envío impide que ACK o error tardío r
     assert.equal(p.recovery.current,null);assert.equal(p.states.get(1).file,null);assert.equal(p.states.get(1).text,"");assert.doesNotMatch(p.html(),/Nota privada|privado.ogg|Asesora remitente/);
   }
 });
+
+test("No leídos tiene acceso rápido y contador personal accesible junto a la hora, independiente de Sin responder",async()=>{
+  const html=renderWorkspace("advisor-unread"),rows=[...html.matchAll(/<button type="button" class="crm_conversation[\s\S]*?<\/button>/g)].map(match=>match[0]);
+  assert.equal(rows.length,2);assert.match(html,/aria-label="Filtros rápidos de conversaciones"/);assert.match(html,/>No leídos<\/button>/);
+  assert.match(rows[0],/crm_conversationUnread/);assert.match(rows[0],/<time[^>]*>[^<]+<\/time><span class="crm_unreadBadge" aria-hidden="true">7<\/span>/);assert.match(rows[0],/7 mensajes sin leer/);assert.doesNotMatch(rows[0],/Sin responder/);
+  assert.doesNotMatch(rows[1],/crm_unreadBadge/);assert.match(rows[1],/Sin responder/);assert.match(renderWorkspace("admin-unread"),/1 mensaje sin leer/);
+  const p=workspaceSectionProbe({seeds:{7:3}});try{await p.click("No leídos");assert.equal(p.states.get(4),"unread");assert.equal(p.states.get(7),1);await p.runList();const query=new URL(p.calls.at(-1).url,"https://qa.invalid").searchParams;assert.equal(query.get("filter"),"unread");assert.equal(query.get("section"),"active");assert.equal(p.states.get(16)[p.otherId].text,"Borrador de otro cliente");}finally{p.dispose();}
+});
+test("Venta realizada enlaza el total real del otro apartado sin mezclar chats y conserva filtros y borradores en ambos sentidos",async()=>{
+  const p=workspaceSectionProbe({role:"admin",seeds:{3:"cliente",4:"unread",5:"venta_realizada",6:"2",7:3},respond:(request,base)=>{if(!request.url.startsWith("/api/crm?"))return base;const closed=new URL(request.url,"https://qa.invalid").searchParams.get("section")==="closed";return {...base,total:0,conversations:[],otherSection:{section:closed?"active":"closed",total:closed?3:55}};}});
+  try{
+    await p.runList();assert.match(p.html(),/Sin coincidencias en Bandeja/);assert.match(p.html(),/>Ver 55 en Cerrados<\/button>/);assert.doesNotMatch(p.html(),/Los mensajes del canal conectado aparecerán aquí/);
+    await p.click("Ver 55 en Cerrados");assert.equal(p.states.get(8),"closed");assert.equal(p.states.get(2),null);assert.equal(p.states.get(7),1);assert.doesNotMatch(p.html(),/>Ver 55 en Cerrados/);await p.runList();
+    let query=new URL(p.calls.at(-1).url,"https://qa.invalid").searchParams;for(const [key,value] of Object.entries({section:"closed",search:"cliente",filter:"unread",stage:"venta_realizada",assigneeProfileId:"2",page:"1"}))assert.equal(query.get(key),value);
+    assert.match(p.html(),/Sin coincidencias en Cerrados/);await p.click("Ver 3 en Bandeja");await p.runList();query=new URL(p.calls.at(-1).url,"https://qa.invalid").searchParams;assert.equal(query.get("section"),"active");assert.equal(query.get("stage"),"venta_realizada");assert.equal(query.get("filter"),"unread");assert.equal(p.states.get(16)[p.otherId].text,"Borrador de otro cliente");
+  }finally{p.dispose();}
+  for(const filter of ["unanswered","closed"]){const q=workspaceSectionProbe({role:"admin",view:filter==="closed"?"closed":"inbox",seeds:{4:filter,5:"venta_realizada"},respond:(_request,base)=>({...base,total:0,conversations:[],otherSection:{section:filter==="closed"?"active":"closed",total:5}})});try{await q.runList();assert.doesNotMatch(q.html(),/>Ver 5 en (Bandeja|Cerrados)/);}finally{q.dispose();}}
+});
+test("cambiar etapa no reutiliza un total anterior ni admite errores o conteos de una consulta tardía",async()=>{
+  for(const status of [200,403]){
+    let finish,first=true;const p=workspaceSectionProbe({role:"admin",seeds:{5:"venta_realizada"},respond:(_request,base)=>{if(first){first=false;return new Promise(resolve=>{finish=()=>resolve(status===403?Response.json({error:"Error antiguo"},{status}):{...base,total:99,otherSection:{section:"closed",total:77}});});}return {...base,total:0,conversations:[],otherSection:{section:"closed",total:5}};}});
+    try{
+      await p.runList();p.nodes(node=>node.type==="select"&&node.props.value==="venta_realizada")[0].props.onChange({target:{value:"en_atencion"}});p.tree();assert.match(p.html(),/Cargando conversaciones/);assert.doesNotMatch(p.html(),/>Ver 77 en Cerrados/);
+      finish();await p.flush();assert.equal(p.states.get(13),"");assert.notEqual(p.states.get(2),null);assert.doesNotMatch(p.html(),/Error antiguo|>Ver 77 en Cerrados/);
+      await p.runList();assert.match(p.html(),/>Ver 5 en Cerrados/);assert.equal(new URL(p.calls.at(-1).url,"https://qa.invalid").searchParams.get("stage"),"en_atencion");
+    }finally{p.dispose();}
+  }
+});
