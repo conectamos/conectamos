@@ -15,7 +15,8 @@ async function seed(f,definitions){
     const c=(await f.db.query(`SELECT id FROM "CrmConversation" WHERE "contactId"=$1`,[messages[index].from])).rows[0];
     if(row.owner)await f.act(admin,c.id,'assign',{profileId:row.owner.profileId});
     if(row.stage&&row.stage!=='nuevo_cliente')await f.act(admin,c.id,'stage',{stage:row.stage});
-    if(row.tags)await f.act(admin,c.id,'tags',{tags:row.tags});
+    // Existing historical labels are fixtures for filtering, not new financial tags.
+    if(row.tags)await f.db.query(`UPDATE "CrmConversation" SET tags=$2::text[] WHERE id=$1`,[c.id,row.tags]);
     if(row.status==='closed')await f.act(admin,c.id,'status',{status:'closed'});
     conversations.push((await f.store.detail(admin,c.id)).conversation);
   }

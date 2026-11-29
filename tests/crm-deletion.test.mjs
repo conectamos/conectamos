@@ -25,7 +25,8 @@ async function setup(t,{rich=false}={}){
   let c=(await f.store.detail(advisor,pending.id)).conversation,document=null,template=null,echo=null;
   if(rich){
     await f.act(advisor,c.id,'note',{text:personal.note});await f.act(advisor,c.id,'task',{text:personal.task,dueAt:'2026-11-29T15:00:00Z'});
-    await f.act(advisor,c.id,'tags',{tags:['Etiqueta privada QA']});await f.act(advisor,c.id,'stage',{stage:'en_estudio_credito'});
+    // Historical free-form labels remain erasable after catalog-backed tagging.
+    await f.db.query(`UPDATE "CrmConversation" SET tags=$2::text[] WHERE id=$1`,[c.id,['Etiqueta privada QA']]);await f.act(advisor,c.id,'stage',{stage:'en_estudio_credito'});
     document=await accept(f,await enqueue(f,c,{text:'Descripción privada borrable QA',attachment:{kind:'document',mimeType:'application/pdf',fileName:personal.file,bytes:pdf,size:pdf.length,sha256:createHash('sha256').update(pdf).digest('hex')}}));
     const definition=templates.readMetaManualTemplate({id:'77000000000001',name:'seguimiento_privado_qa',status:'APPROVED',category:'UTILITY',language:'es',components:[{type:'BODY',text:'Hola {{1}}\nAsesor: {{2}}'}]});
     const snapshot={definition,parameters:{'body:1':personal.name,'body:2':advisor.name}};

@@ -66,6 +66,12 @@ export function crmCustomerName(value: unknown): string | null {
   if (!name || name.length > 160 || !name.replace(/\p{Cf}/gu,"").trim()) throw new CrmError("El nombre del cliente debe tener entre 1 y 160 caracteres.");
   return name;
 }
+/** Tags are catalog labels or existing historical values. Validate without
+ * rewriting their spelling, whitespace or case into a different label. */
+export function crmTag(value: unknown): string {
+  crmText(value,Infinity);
+  return value as string;
+}
 function positiveId(value: unknown): number {
   if (!Number.isSafeInteger(value) || Number(value) < 1) throw new CrmError("Perfil inválido."); return Number(value);
 }
@@ -76,7 +82,7 @@ export function parseCrmFilters(params: URLSearchParams): CrmFilters {
   if (!["all","mine","pending","open","closed","unassigned","unanswered","attended"].includes(filter) || !Number.isSafeInteger(page) || page < 1 || page > 100000 || stage && !Object.hasOwn(CRM_STAGES,stage)) throw new CrmError("Filtro inválido.");
   return { search: crmText(params.get("search"),120,true), filter: filter as CrmFilters["filter"], page,
     ...(profile ? { assigneeProfileId: positiveId(Number(profile)) } : {}), ...(stage ? { stage: stage as CrmFilters["stage"] } : {}),
-    ...(params.get("tag") ? { tag: crmText(params.get("tag"),40) } : {}) };
+    ...(params.get("tag") ? { tag: crmTag(params.get("tag")) } : {}) };
 }
 export function parseCrmMutation(input: unknown): CrmMutation {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new CrmError("Solicitud inválida.");
@@ -89,7 +95,9 @@ export function parseCrmMutation(input: unknown): CrmMutation {
   if (action === "stage") { if (typeof b.stage !== "string" || !Object.hasOwn(CRM_STAGES,b.stage)) throw new CrmError("Etapa comercial inválida."); result.stage = b.stage as CrmMutation["stage"]; }
   if (action === "rename") result.name = crmCustomerName(b.name);
   if (action === "note" || action === "task") result.text=crmText(b.text, action === "task" ? 240 : 4000);
-  if (action === "tags") { if (!Array.isArray(b.tags) || b.tags.length>15) throw new CrmError("Máximo 15 etiquetas."); result.tags=[...new Set(b.tags.map(t=>crmText(t,40)))]; }
+  // Canonical financial names are TEXT without a catalog length limit. The HTTP
+  // JSON reader bounds total bytes; additions are checked against catalog rows.
+  if (action === "tags") { if (!Array.isArray(b.tags) || b.tags.length>15) throw new CrmError("Máximo 15 etiquetas."); result.tags=[...new Set(b.tags.map(crmTag))]; }
   if (action === "task") {
     if (b.dueAt != null && (typeof b.dueAt !== "string" || !/^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/.test(b.dueAt) || !Number.isFinite(Date.parse(b.dueAt)) || new Date(`${b.dueAt.slice(0,10)}T00:00:00Z`).toISOString().slice(0,10)!==b.dueAt.slice(0,10))) throw new CrmError("La fecha de tarea debe ser ISO con zona horaria explícita.");
     result.dueAt=b.dueAt ? new Date(String(b.dueAt)).toISOString() : null;

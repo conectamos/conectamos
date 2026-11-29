@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import prisma from "@/lib/prisma";
-import { assertCrmActor, CrmError, crmText, crmUuid, parseCrmMutation, publicCrmActor, CRM_CONVERSION_WINDOW_DAYS } from "./crm-core";
+import { assertCrmActor, CrmError, crmTag, crmText, crmUuid, parseCrmMutation, publicCrmActor, CRM_CONVERSION_WINDOW_DAYS } from "./crm-core";
 import type { CrmAccessRole } from "./crm-core";
 import { CRM_STAGES } from "./crm-types";
-import type { CrmActor, CrmAdvisor, CrmAdvisorCandidate, CrmBoard, CrmBoardColumn, CrmStage, CrmConversation, CrmDeleteInput, CrmDetail, CrmFilters, CrmInbox, CrmMessage, CrmMutation, CrmQuickReply, CrmReply, CrmReplyAttachment, CrmReplyInput } from "./crm-types";
+import type { CrmActor, CrmAdvisor, CrmAdvisorCandidate, CrmBoard, CrmBoardColumn, CrmStage, CrmConversation, CrmDeleteInput, CrmDetail, CrmFilters, CrmInbox, CrmMessage, CrmMutation, CrmQuickReply, CrmReply, CrmReplyAttachment, CrmReplyInput, CrmTagOption } from "./crm-types";
 import type { MetaScope, MetaWebhookEvents, MetaDeliveryStatus, MetaInboundMessage } from "./crm-meta";
 import { isMetaRecipient, isMetaBusinessUserId, metaRecipientPhone } from "./crm-meta-identity";
 import { compileMetaTemplate } from "./crm-meta-templates";
@@ -48,7 +48,7 @@ function conversationConditions(actor:CrmActor,filters:CrmFilters,includeStage=t
   if(filters.filter==='attended')conditions.push(`EXISTS(SELECT 1 FROM "CrmMessage" attended WHERE attended."conversationId"=c.id AND attended.direction='outbound' AND attended."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('attended')})`);
   if(filters.assigneeProfileId!==undefined)add(`c."assigneeProfileId"=?::integer`,filters.assigneeProfileId);
   if(includeStage&&filters.stage)add(`c.stage=?`,filters.stage);
-  if(filters.tag)add(`?=ANY(c.tags)`,crmText(filters.tag,40));
+  if(filters.tag)add(`?=ANY(c.tags)`,crmTag(filters.tag));
   return {where:conditions.join(' AND '),values};
 }
 function serializeConversation(row:ConversationRow):CrmConversation {
@@ -196,6 +196,27 @@ async function quickReplies(tx:CrmDb):Promise<CrmQuickReply[]> {
   const rows=await tx.$queryRawUnsafe<(Omit<CrmQuickReply,"approvedAt">&{approvedAt:Date|string})[]>(`SELECT id,title,text,"approvedBy","approvedAt" FROM "CrmQuickReply" WHERE active=true ORDER BY title,id LIMIT 200`);
   return rows.map(r=>({...r,approvedAt:iso(r.approvedAt)}));
 }
+/** Same effective source as ventas-personal.obtenerCatalogoPersonalVenta:
+ * FINANCIERA rows are global and have no active/sede flags. Select only IDs and
+ * names, never the other personnel groups or intermediation rates. A savepoint
+ * preserves CRM reads when this separate catalog is unavailable. */
+async function financialTagOptions(tx:CrmDb,names?:string[],lock=false):Promise<{tagOptions:CrmTagOption[];tagOptionsError:string|null}> {
+  await tx.$queryRawUnsafe(`SAVEPOINT crm_financial_tag_catalog`);
+  try {
+    const rows=await tx.$queryRawUnsafe<{id:unknown;name:unknown}[]>(`SELECT id,nombre AS name FROM "CatalogoPersonalVenta" WHERE tipo='FINANCIERA' ${names?'AND nombre=ANY($1::text[])':''} ORDER BY id ${lock?'FOR SHARE':''}`,...(names?[names]:[]));
+    const unique=new Map<string,CrmTagOption>();
+    for(const row of rows){const id=Number(row.id),name=crmTag(row.name);
+      if(!Number.isSafeInteger(id)||id<1)throw new Error('Invalid financial catalog identifier');
+      if(!unique.has(name))unique.set(name,{id,name});
+    }
+    await tx.$queryRawUnsafe(`RELEASE SAVEPOINT crm_financial_tag_catalog`);
+    return {tagOptions:[...unique.values()],tagOptionsError:null};
+  } catch {
+    await tx.$queryRawUnsafe(`ROLLBACK TO SAVEPOINT crm_financial_tag_catalog`);
+    await tx.$queryRawUnsafe(`RELEASE SAVEPOINT crm_financial_tag_catalog`);
+    return {tagOptions:[],tagOptionsError:"No fue posible cargar las financieras disponibles. Puedes conservar o quitar las etiquetas actuales."};
+  }
+}
 function capability(row:ConversationRow,now:Date) {
   const expires=row.lastInboundAt?new Date(new Date(row.lastInboundAt).getTime()+86400000):null;
   const canReply=row.status!=="closed"&&Boolean(expires&&expires>now);
@@ -261,7 +282,8 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         count(*) FILTER(WHERE EXISTS(SELECT 1 FROM "CrmMessage" m WHERE m."conversationId"=c.id AND m.direction='outbound' AND m."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('m')}))::integer AS attended,
         count(*) FILTER(WHERE c.stage='venta_realizada')::integer AS sales FROM "CrmConversation" c WHERE ${access.sql}`,...access.values);
       const totalScoped=metrics.pending+metrics.open+metrics.closed;metrics.conversion=totalScoped?Math.round(metrics.sales/totalScoped*10000)/100:0;
-      return {schemaReady:true,conversations:rows.map(serializeConversation),total:count.total,page,pageSize:40,metrics,team:await team(tx,actor,now()),advisorCandidates:await advisorCandidates(tx,role),quickReplies:await quickReplies(tx),actor:publicCrmActor(actor,role)};
+      const financialTags=await financialTagOptions(tx);
+      return {schemaReady:true,conversations:rows.map(serializeConversation),total:count.total,page,pageSize:40,metrics,team:await team(tx,actor,now()),advisorCandidates:await advisorCandidates(tx,role),...financialTags,quickReplies:await quickReplies(tx),actor:publicCrmActor(actor,role)};
     });},
     async board(actor:CrmActor,filters:CrmFilters):Promise<CrmBoard> {return userTransaction(actor,async (tx,role)=>{
       const page=filters.page??1,pageSize=20;
@@ -328,7 +350,15 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         } else await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET status=$2,"closedAt"=CASE WHEN $2='closed' THEN $3::timestamptz ELSE NULL END WHERE id=$1::uuid RETURNING id`,id,change.status,now());}
       if(change.action==='stage')await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET stage=$2 WHERE id=$1::uuid RETURNING id`,id,change.stage);
       if(change.action==='rename')await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "customName"=$2 WHERE id=$1::uuid RETURNING id`,id,change.name);
-      if(change.action==='tags')await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET tags=$2::text[] WHERE id=$1::uuid RETURNING id`,id,change.tags);
+      if(change.action==='tags'){
+        const additions=change.tags!.filter(tag=>!row.tags.includes(tag));
+        if(additions.length){const catalog=await financialTagOptions(tx,additions,true);
+          if(catalog.tagOptionsError)throw new CrmError("No fue posible verificar las financieras disponibles. Intenta nuevamente antes de agregar etiquetas.",503,"FINANCIAL_TAG_CATALOG_UNAVAILABLE");
+          const names=new Set(catalog.tagOptions.map(option=>option.name));
+          if(additions.some(tag=>!names.has(tag)))throw new CrmError("Sólo puedes agregar financieras disponibles en el catálogo. Las etiquetas existentes se pueden conservar o quitar.",409,"INVALID_FINANCIAL_TAG");
+        }
+        await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET tags=$2::text[] WHERE id=$1::uuid RETURNING id`,id,change.tags);
+      }
       if(change.action==='note')await tx.$queryRawUnsafe(`INSERT INTO "CrmNote"("conversationId",text,author,"actorKey") VALUES($1::uuid,$2,$3,$4) RETURNING id`,id,change.text,actor.name,actor.key);
       if(change.action==='task')await tx.$queryRawUnsafe(`INSERT INTO "CrmTask"("conversationId",title,author,"actorKey","dueAt") VALUES($1::uuid,$2,$3,$4,$5::timestamptz) RETURNING id`,id,change.text,actor.name,actor.key,change.dueAt??null);
       if(change.action==='complete_task'){const completed=await tx.$queryRawUnsafe(`UPDATE "CrmTask" SET "completedAt"=COALESCE("completedAt",$3::timestamptz) WHERE id=$1::uuid AND "conversationId"=$2::uuid RETURNING id`,change.taskId,id,now());if(!Array.isArray(completed)||!completed.length)throw new CrmError("Tarea no encontrada.",404,"NOT_FOUND");}

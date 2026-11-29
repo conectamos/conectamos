@@ -23,6 +23,7 @@ app/dashboard/crm/commercial-board.tsx
 app/dashboard/crm/crm-ui.tsx
 app/dashboard/crm/crm.module.css
 app/dashboard/crm/delete-conversation.tsx
+app/dashboard/crm/financial-tags.tsx
 app/dashboard/crm/image-viewer.module.css
 app/dashboard/crm/image-viewer.tsx
 app/dashboard/crm/loading.tsx
@@ -71,6 +72,7 @@ tests/crm-board-ui.test.mjs
 tests/crm-composer-recovery-ui.test.mjs
 tests/crm-core.test.mjs
 tests/crm-deletion.test.mjs
+tests/crm-financial-tags.test.mjs
 tests/crm-delete-ui.test.mjs
 tests/crm-http.test.mjs
 tests/crm-integration.test.mjs

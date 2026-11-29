@@ -62,6 +62,8 @@ test('versioned mutations and request ledger preserve notes, tasks, tags and com
   assert.equal((await f.store.detail(advisor,c.id)).notes.length,1);
   await assert.rejects(f.store.mutate(advisor,c.id,{...change,text:'Diferente'}),{code:'IDEMPOTENCY_CONFLICT'});
   await assert.rejects(f.store.mutate(advisor,c.id,{action:'stage',stage:'venta_realizada',version:c.version,requestId:randomUUID()}),{code:'VERSION_CONFLICT'});
+  // Preserve an existing freeform tag from before financial-only additions.
+  await f.db.query(`UPDATE "CrmConversation" SET tags=ARRAY['Interesado']::text[] WHERE id=$1`,[c.id]);
   await f.act(advisor,c.id,'tags',{tags:['Interesado']});await f.act(advisor,c.id,'task',{text:'Llamar mañana',dueAt:'2026-11-29T15:00:00Z'});
   const task=(await f.store.detail(advisor,c.id)).tasks[0];await f.act(advisor,c.id,'complete_task',{taskId:task.id});
   const version=(await f.store.detail(advisor,c.id)).conversation.version;

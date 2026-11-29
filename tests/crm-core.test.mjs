@@ -34,6 +34,11 @@ test('strict filters and versioned mutations reject unknown fields and invalid c
   assert.throws(()=>core.parseCrmMutation({action:'stage',version:1,requestId:randomUUID(),stage:'inventado'}));
   assert.equal(core.parseCrmMutation({action:'assign',version:1,requestId:randomUUID(),profileId:null}).profileId,null);
   assert.deepEqual(core.parseCrmMutation({action:'tags',version:1,requestId:randomUUID(),tags:['Interesado','Interesado']}).tags,['Interesado']);
+  const financialName='Financiera de nombre largo '.repeat(9).trim();
+  assert.deepEqual(core.parseCrmMutation({action:'tags',version:1,requestId:randomUUID(),tags:[financialName,financialName]}).tags,[financialName]);
+  assert.equal(core.parseCrmFilters(new URLSearchParams({tag:financialName})).tag,financialName);
+  assert.deepEqual(core.parseCrmMutation({action:'tags',version:1,requestId:randomUUID(),tags:[' Histórica ','Histórica']}).tags,[' Histórica ','Histórica']);
+  assert.equal(core.parseCrmFilters(new URLSearchParams({tag:' Histórica '})).tag,' Histórica ');
   for(const dueAt of ['2026-11-29','2026-11-29T15:00:00','2026-02-30T15:00:00Z'])assert.throws(()=>core.parseCrmMutation({action:'task',version:1,requestId:randomUUID(),text:'Llamar',dueAt}));
   assert.equal(core.parseCrmMutation({action:'task',version:1,requestId:randomUUID(),text:'Llamar',dueAt:'2026-11-29T10:00:00-05:00'}).dueAt,'2026-11-29T15:00:00.000Z');
 });

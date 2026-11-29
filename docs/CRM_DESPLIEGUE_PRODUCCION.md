@@ -27,6 +27,33 @@ La base `1916d8eb9372d5bf030dc688fbe2af908f8c9717` y sus restricciones de CIERRE
 
 En el despliegue actual, Linux completó compilación en 8,3 segundos, TypeScript en 22,6 segundos, generación 155/155, PDF compilado y arranque. El PDF tuvo 271607 bytes, dos lecturas de fuentes, cero accesos AFM y `databaseAccess=false`. El predeploy confirmó `CRM CONECTAMOS: 13 tablas y 3 triggers verificados`.
 
+## Etiquetas del catálogo de financieras
+
+La ampliación de etiquetas sustituye la escritura libre por el selector **Financiera**, alimentado por `CatalogoPersonalVenta` con `tipo='FINANCIERA'`. La API del CRM entrega únicamente `tagOptions` con identificador/nombre y `tagOptionsError`; no expone tasas ni los grupos de personal del catálogo. El backend revalida nuevas etiquetas y conserva las históricas aunque su financiera haya sido retirada. Un savepoint permite seguir consultando conversaciones si el catálogo falla. No requiere migración ni modifica los módulos financieros.
+
+Pasaron **217 pruebas CRM**, ESLint de los archivos modificados, build Webpack/TypeScript, 155 páginas y PDF compilado de proveedores. Las nueve pruebas SQL del catálogo y treinta de interfaz están incluidas en ese total. Esta ampliación modifica o añade estos **18 archivos**:
+
+```text
+app/dashboard/crm/crm.module.css
+app/dashboard/crm/financial-tags.tsx
+app/dashboard/crm/workspace.tsx
+docs/CRM_ARCHIVOS.txt
+docs/CRM_DESPLIEGUE_PRODUCCION.md
+docs/CRM_IMPLEMENTACION.md
+docs/CRM_REVISION_TECNICA.md
+lib/crm-core.ts
+lib/crm-storage.ts
+lib/crm-types.ts
+tests/crm-board.test.mjs
+tests/crm-core.test.mjs
+tests/crm-deletion.test.mjs
+tests/crm-financial-tags.test.mjs
+tests/crm-storage.test.mjs
+tests/crm-ui.test.mjs
+tests/helpers/crm-composer-harness.mjs
+tests/helpers/crm-ui-harness.mjs
+```
+
 ## Ampliación de arrastre y nombres
 
 Código [`9b16aedf6999af958a7571f91c83d51b7640c2aa`](https://github.com/conectamos/conectamos/commit/9b16aedf6999af958a7571f91c83d51b7640c2aa); deployment `5bc2a6ff-6ca3-445f-8b6f-f450b6b84464` terminó en **SUCCESS**. Linux compiló en 8,4 segundos, verificó TypeScript en 24,4 segundos, generó 155/155 páginas y aprobó el PDF compilado. El predeploy volvió a verificar trece tablas y tres triggers con `customName` incluido en el verificador estricto.
@@ -35,7 +62,7 @@ CUA comprobó la interfaz desplegada y la configuración autenticada completa: e
 
 El arrastre de tarjetas guarda la etapa mediante el PATCH existente; renombrar usa la acción `rename` con versión e identificador de intento. Ambos conservan los permisos del chat y requieren confirmación positiva del servidor. Se conservan el selector de etapa y la opción de recuperar el nombre de WhatsApp.
 
-Validación de esta ampliación: **205/205 pruebas CRM**, ESLint sin avisos, Prisma válido y cliente regenerado, build Webpack con TypeScript y 155/155 páginas, y PDF compilado correctos. El inventario acumulado comprende 94 archivos; esta entrega modifica o añade estos **22**:
+Validación de esta ampliación: **205/205 pruebas CRM**, ESLint sin avisos, Prisma válido y cliente regenerado, build Webpack con TypeScript y 155/155 páginas, y PDF compilado correctos. El inventario acumulado comprende 96 archivos; esta entrega modifica o añade estos **22**:
 
 ```text
 app/dashboard/crm/client-name-editor.tsx
@@ -64,7 +91,7 @@ tests/helpers/crm-ui-harness.mjs
 
 ## Archivos de la base de Tablero y borrado
 
-El [commit funcional actual](https://github.com/conectamos/conectamos/commit/4883bbbfe0f1288c6a877576e4b0945035930d14) modifica o añade estos **31 archivos**, obtenidos con `git show --format= --name-only 4883bbbfe0f1288c6a877576e4b0945035930d14`. [CRM_ARCHIVOS.txt](CRM_ARCHIVOS.txt) contiene **94 archivos**: es el inventario completo acumulado del CRM, no la cantidad de archivos de este commit. Se excluyen el cambio previo de PayJoy y los artefactos QA/temporales.
+El [commit funcional actual](https://github.com/conectamos/conectamos/commit/4883bbbfe0f1288c6a877576e4b0945035930d14) modifica o añade estos **31 archivos**, obtenidos con `git show --format= --name-only 4883bbbfe0f1288c6a877576e4b0945035930d14`. [CRM_ARCHIVOS.txt](CRM_ARCHIVOS.txt) contiene **96 archivos**: es el inventario completo acumulado del CRM, no la cantidad de archivos de este commit. Se excluyen el cambio previo de PayJoy y los artefactos QA/temporales.
 
 ```text
 app/api/crm/[id]/route.ts

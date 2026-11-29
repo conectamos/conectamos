@@ -152,8 +152,11 @@
 .contactContent form button { justify-self:start; }
 .contactContent textarea { resize:vertical; }
 .tags { display:flex; flex-wrap:wrap; gap:6px; }
-.tags > span { display:inline-flex; align-items:center; gap:5px; padding-left:9px; border:1px solid #e2e8f0; border-radius:16px; font-size:12px; color:#475569; }
-.tags button { display:grid; place-items:center; min-width:44px; min-height:44px; font-size:18px; cursor:pointer; }
+.tags > span { display:inline-flex; align-items:center; gap:5px; min-width:0; max-width:100%; padding-left:9px; border:1px solid #e2e8f0; border-radius:16px; font-size:12px; color:#475569; }
+.tagName { min-width:0; overflow-wrap:anywhere; }
+.tags button { display:grid; flex-shrink:0; place-items:center; min-width:44px; min-height:44px; font-size:18px; cursor:pointer; }
+.tagCatalogError { display:grid; gap:8px; margin-top:10px; }
+.tagCatalogError > button { justify-self:start; }
 .note { border-bottom:1px dashed #e2e8f0; padding:12px 0; }
 .note p { font-size:13px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
 .note small,.task small { display:block; color:#64748b; font-size:12px; line-height:1.5; margin-top:5px; }

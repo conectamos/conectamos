@@ -30,11 +30,12 @@ export type CrmAdvisor = {
   conversionWindowDays: number;
 };
 export type CrmAdvisorCandidate = { profileId: number; name: string; sedeIds: number[] };
+export type CrmTagOption = { id: number; name: string };
 export type CrmFilters = { search: string; filter: "all" | "mine" | "pending" | "open" | "closed" | "unassigned" | "unanswered" | "attended";
   page: number; assigneeProfileId?: number; stage?: CrmStage; tag?: string };
 export type CrmInbox = { schemaReady: boolean; conversations: CrmConversation[]; total: number; page: number; pageSize: number;
   metrics: { pending: number; open: number; closed: number; mine: number; unassigned: number; unanswered: number; attended: number; sales: number; conversion: number };
-  team: CrmAdvisor[]; advisorCandidates: CrmAdvisorCandidate[]; quickReplies: CrmQuickReply[]; actor: CrmPublicActor };
+  team: CrmAdvisor[]; advisorCandidates: CrmAdvisorCandidate[]; tagOptions: CrmTagOption[]; tagOptionsError: string | null; quickReplies: CrmQuickReply[]; actor: CrmPublicActor };
 export type CrmBoardColumn = { stage: CrmStage; title: string; conversations: CrmConversation[]; total: number; page: number; pageSize: number };
 export type CrmBoard = { schemaReady: boolean; columns: CrmBoardColumn[]; totals: Record<CrmStage,number>; totalAll: number; pageSize: number; actor: CrmPublicActor };
 export type CrmDetail = { conversation: CrmConversation; messages: CrmMessage[]; notes: CrmNote[]; tasks: CrmTask[];

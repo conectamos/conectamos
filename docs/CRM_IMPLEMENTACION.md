@@ -44,6 +44,16 @@ El autor del mensaje es el usuario autenticado que lo envió, conservado en el h
 
 Las plantillas sólo se habilitan si contienen una variable aprobada inequívoca en una línea `Asesor: {{n}}` o `Asesora: {{n}}`. El catálogo muestra ese valor de sólo lectura, la vista previa conserva las demás variables y el servidor vuelve a completar la firma con la identidad autenticada al enviar. No se modifica el texto fijo aprobado por Meta para añadir una firma arbitraria.
 
+## Etiquetas desde el catálogo de financieras
+
+La ficha del cliente ofrece un selector **Financiera** y el botón **Añadir etiqueta**. Las opciones proceden de las filas `FINANCIERA` del catálogo vigente `CatalogoPersonalVenta`, el mismo que utiliza ventas. Sólo se exponen identificador y nombre, sin personas de otros grupos ni porcentajes de intermediación. El catálogo es global y no tiene campos de activación o sede: la disponibilidad corresponde a las filas existentes.
+
+Las altas de etiquetas se comprueban nuevamente contra el catálogo al guardar. Se evitan duplicados y se mantiene el límite de quince etiquetas. Los nombres se conservan completos, sin el antiguo límite de cuarenta caracteres. Las etiquetas históricas o de financieras retiradas siguen visibles y pueden conservarse o quitarse. Un fallo del catálogo bloquea únicamente las altas y permite reintentar, conservando el historial del CRM.
+
+No requiere migración ni modifica el catálogo, cálculos financieros, credenciales o integración de WhatsApp. Se reutilizan las columnas, permisos, versión e idempotencia existentes del CRM.
+
+Validación de esta ampliación: **217/217 pruebas CRM**, incluidas nueve SQL del catálogo y treinta pruebas de interfaz (subconjuntos del total), ESLint sin errores ni advertencias y build Webpack aprobado. La compilación tomó 71 segundos; TypeScript, 105 segundos; se generaron 155/155 páginas. El PDF compilado de proveedores pasó con dos lecturas de fuentes, cero AFM y ningún acceso a base. Las pruebas usan catálogo de QA aislado y no introducen datos de demostración en producción.
+
 ## Arrastre y nombre de clientes
 
 Publicado en [`9b16aedf6999af958a7571f91c83d51b7640c2aa`](https://github.com/conectamos/conectamos/commit/9b16aedf6999af958a7571f91c83d51b7640c2aa), con 22 archivos, deployment `5bc2a6ff-6ca3-445f-8b6f-f450b6b84464` SUCCESS. El predeploy aplicó el cambio de `customName` y su verificador estricto confirmó trece tablas y tres triggers. Linux aprobó compilación, TypeScript, las 155 páginas y el PDF compilado.
@@ -154,7 +164,7 @@ Contratos: [colección oficial WhatsApp de Meta](https://www.postman.com/meta/wh
 | Pruebas/QA | `tests/crm-*.test.mjs`, `crm-test-helpers.mjs`, `tests/helpers/crm-ui-harness.mjs`, `crm-composer-harness.mjs`, `scripts/render-crm-ui-qa.mjs`; regresiones de sesión, bodega y navegación |
 | Operación | `package.json`, `package-lock.json`, `DEPLOYMENT-RAILWAY.md`, este informe y revisión técnica |
 
-Inventario completo: [CRM_ARCHIVOS.txt](CRM_ARCHIVOS.txt), con 94 archivos del CRM. La actualización funcional `4883bbbfe0f1288c6a877576e4b0945035930d14` modifica o añade 31 de ellos; su lista exacta está en [CRM_DESPLIEGUE_PRODUCCION.md](CRM_DESPLIEGUE_PRODUCCION.md). No se confunde el inventario acumulado con el tamaño de ese commit. También se adaptó `tests/proveedores-recibo-build.cjs` para verificar el generador PDF compilado con Turbopack y Webpack conservando sus comprobaciones. El harness de ventas se ajustó al import de permisos introducido previamente por CIERRE; no se modificaron su página ni sus reglas financieras.
+Inventario completo: [CRM_ARCHIVOS.txt](CRM_ARCHIVOS.txt), con 96 archivos del CRM. La actualización funcional `4883bbbfe0f1288c6a877576e4b0945035930d14` modifica o añade 31 de ellos; su lista exacta está en [CRM_DESPLIEGUE_PRODUCCION.md](CRM_DESPLIEGUE_PRODUCCION.md). No se confunde el inventario acumulado con el tamaño de ese commit. También se adaptó `tests/proveedores-recibo-build.cjs` para verificar el generador PDF compilado con Turbopack y Webpack conservando sus comprobaciones. El harness de ventas se ajustó al import de permisos introducido previamente por CIERRE; no se modificaron su página ni sus reglas financieras.
 
 La modificación previa en `tests/payjoy-dapta-ui.test.mjs` y los archivos preexistentes sin seguimiento no pertenecen a este trabajo.
 
