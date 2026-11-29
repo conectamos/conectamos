@@ -67,7 +67,7 @@ async function ensureGroup(tx:CrmDb,scope:CrmGroupScope,at:Date):Promise<{group:
 }
 async function changed(tx:CrmDb) {
   // Only an invalidation; group IDs, participants and content never enter NOTIFY.
-  await tx.$queryRawUnsafe(`SELECT pg_notify('conectamos_crm_changes','{"kind":"groups"}')`);
+  await tx.$queryRawUnsafe(`SELECT pg_notify('conectamos_crm_changes','{"kind":"groups"}')::text AS notified`);
 }
 function sendReason(group:GroupRow|null,sendEnabled:boolean,now:Date):string|null {
   if(!sendEnabled)return "El envío al grupo todavía no está habilitado.";
