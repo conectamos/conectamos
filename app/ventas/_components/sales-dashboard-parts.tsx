@@ -30,7 +30,9 @@ export function SalesMetric({ icon, label, value, negative = false, primary = fa
   </article>;
 }
 
-export function SalesProfile({ name, role }: { name: string; role: string }) {
+export function SalesProfile({ name, role, sidebar = false, profileName }: {
+  name: string; role: string; sidebar?: boolean; profileName?: string | null;
+}) {
   const details = useRef<HTMLDetailsElement>(null);
   const letters = name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("");
   useEffect(() => {
@@ -40,9 +42,9 @@ export function SalesProfile({ name, role }: { name: string; role: string }) {
     document.addEventListener("keydown", escape);
     return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
   }, []);
-  return <details ref={details} className={styles.profile}>
+  return <details ref={details} className={sidebar ? `${styles.profile} ${styles.sidebarProfile}` : styles.profile}>
     <summary><span className={styles.avatar}>{letters || <DashboardIcon name="user" />}</span><span className={styles.profileIdentity}><strong>{name}</strong><span>{role}</span></span><DashboardIcon name="chevron" /></summary>
-    <div className={styles.profileMenu}><strong>{name}</strong><span>{role}</span><Link href="/dashboard">Volver al inicio</Link><LogoutButton variant="light" /></div>
+    <div className={styles.profileMenu}><strong>{name}</strong><span>{role}</span>{profileName && <span>Perfil: {profileName}</span>}<Link href="/dashboard">Volver al inicio</Link><LogoutButton variant="light" /></div>
   </details>;
 }
 

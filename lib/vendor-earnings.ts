@@ -199,8 +199,9 @@ async function applySnapshotUpdates(updates: RewardSnapshotUpdate[]) {
   }
 }
 
-async function fetchCurrentMonthRewardRecords() {
-  const period = getCurrentBogotaMonthRange();
+async function fetchMonthRewardRecords(
+  period: ReturnType<typeof getCurrentBogotaMonthRange>
+) {
   const records = await prisma.registroVendedorVenta.findMany({
     where: {
       createdAt: {
@@ -232,16 +233,13 @@ async function fetchCurrentMonthRewardRecords() {
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
 
-  return {
-    period,
-    records: records.filter((record) =>
-      isBolsaProfileType(record.perfilVendedor?.tipo)
-    ) as RewardMonthRecord[],
-  };
+  return records.filter((record) =>
+    isBolsaProfileType(record.perfilVendedor?.tipo)
+  ) as RewardMonthRecord[];
 }
 
-async function ensureCurrentMonthRewardSnapshots() {
-  const { period, records } = await fetchCurrentMonthRewardRecords();
+async function ensureCurrentMonthRewardSnapshots(period = getCurrentBogotaMonthRange()) {
+  const records = await fetchMonthRewardRecords(period);
 
   if (!records.length) {
     return { period, records, ranking: [] as RankingEntry[] };
@@ -320,40 +318,7 @@ export async function syncVendorRewardSnapshotForSale(saleId: number) {
     return null;
   }
 
-  const monthRecords = await prisma.registroVendedorVenta.findMany({
-    where: {
-      createdAt: {
-        gte: period.start,
-        lt: period.end,
-      },
-      eliminadoEn: null,
-      NOT: {
-        estadoVentaRegistro: "CANCELADO",
-      },
-    },
-    select: {
-      id: true,
-      perfilVendedorId: true,
-      referenciaEquipo: true,
-      clienteNombre: true,
-      createdAt: true,
-      bolsaGananciaHabilitada: true,
-      bolsaGananciaValor: true,
-      bolsaGananciaEstado: true,
-      bolsaGananciaEvaluadaEn: true,
-      perfilVendedor: {
-        select: {
-          nombre: true,
-          tipo: true,
-        },
-      },
-    },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-  });
-
-  const filteredRecords = monthRecords.filter((item) =>
-    isBolsaProfileType(item.perfilVendedor?.tipo)
-  ) as RewardMonthRecord[];
+  const filteredRecords = await fetchMonthRewardRecords(period);
 
   if (!filteredRecords.length) {
     return null;
@@ -383,15 +348,19 @@ export async function syncVendorRewardSnapshotForSale(saleId: number) {
 }
 
 export async function getVendorEarningsSummary(
-  perfilVendedorId: number
+  perfilVendedorId: number,
+  month?: string
 ): Promise<VendorEarningsSummary> {
+  const currentPeriod = getCurrentBogotaMonthRange();
+  const period = (month ? getBogotaMonthRangeFromInput(month) : null) ?? currentPeriod;
+
   if (!Number.isInteger(perfilVendedorId) || perfilVendedorId <= 0) {
     return {
       bolsaHabilitada: false,
       puestoActual: null,
       ventasMes: 0,
       mensajeEstado: "FUERA DEL TOP 5, debe esforzarse mas",
-      periodoLabel: getCurrentBogotaMonthRange().label,
+      periodoLabel: period.label,
       totalGanado: 0,
       totalVentasConComision: 0,
       valorBonoPorVenta: BOLSA_VALOR_TOP_2_AL_5,
@@ -399,7 +368,12 @@ export async function getVendorEarningsSummary(
     };
   }
 
-  const { period, records, ranking } = await ensureCurrentMonthRewardSnapshots();
+  // Past rewards are read from the saved snapshots for the selected month.
+  const synced = period.key === currentPeriod.key
+    ? await ensureCurrentMonthRewardSnapshots(currentPeriod)
+    : null;
+  const records = synced?.records ?? await fetchMonthRewardRecords(period);
+  const ranking = synced?.ranking ?? buildFinalRankingForRecords(records);
   const rankingEntry = ranking.find((item) => item.perfilId === perfilVendedorId) || null;
   const puestoActual = rankingEntry
     ? ranking.findIndex((item) => item.perfilId === perfilVendedorId) + 1

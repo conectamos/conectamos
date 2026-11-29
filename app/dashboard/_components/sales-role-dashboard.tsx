@@ -5,6 +5,7 @@ import type { VendorEarningsSummary } from "@/lib/vendor-earnings";
 import type { SalesRoleActivitySummary } from "@/lib/dashboard-sales-role-summary";
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import DashboardIcon, { type DashboardIconName } from "./dashboard-icon";
+import SellerHome from "./seller-home";
 import styles from "./sales-role-dashboard.module.css";
 
 type SalesRole = "VENDEDOR" | "APOYO_OPERATIVO";
@@ -35,16 +36,19 @@ function SupportWorkflow({ activity }: { activity: SalesRoleActivitySummary }) {
   ];
   return <section className={styles.workflowPanel} aria-labelledby="sales-role-workflow"><div className={styles.sectionHeading}><span className={styles.sectionIcon}><DashboardIcon name="document" /></span><div><h2 id="sales-role-workflow">Flujo operativo</h2><p>Registro y disponibilidad</p></div></div><div className={styles.workflowRows}>{steps.map(step => <div key={step.href} className={styles.workflowRow}><span className={styles.actionIcon}><DashboardIcon name={step.icon} /></span><div><h3>{step.label}</h3><p>{step.description}</p><span>{step.value}</span></div><Link href={step.href} className={styles.button} aria-label={`Abrir ${step.label}`}>Abrir<DashboardIcon name="arrow" /></Link></div>)}</div></section>;
 }
-export default function SalesRoleDashboard({ activity, coverageLabel, earnings, perfilNombre, role, roleLabel, usuario, puedeVerExtensionesPayJoy = false, canAccessCierre = false }: {
+export default function SalesRoleDashboard({ activity, canAccessCrm = false, coverageLabel, earnings, perfilNombre, profileId = null, role, roleLabel, sellerPeriod, usuario, puedeVerExtensionesPayJoy = false, canAccessCierre = false }: {
   activity: SalesRoleActivitySummary; coverageLabel: string; earnings: VendorEarningsSummary;
   perfilNombre?: string | null; role: SalesRole; roleLabel: string; usuario: string;
   puedeVerExtensionesPayJoy?: boolean;
   canAccessCierre?: boolean;
+  canAccessCrm?: boolean;
+  profileId?: number | null;
+  sellerPeriod: { key: string; currentKey: string };
 }) {
   const esApoyo = role === "APOYO_OPERATIVO";
   const navigationItems: NavigationItem[] = [
     { href: "/dashboard", icon: "home", label: "Inicio" },
-    ...(!esApoyo ? [{ href: "/dashboard/crm", icon: "send", label: "CRM" } satisfies NavigationItem] : []),
+    ...(!esApoyo && canAccessCrm ? [{ href: "/dashboard/crm", icon: "send", label: "CRM" } satisfies NavigationItem] : []),
     ...(esApoyo && canAccessCierre ? [{ href: "/cierre", icon: "reports", label: "CIERRE" } satisfies NavigationItem] : []),
     { href: "/vendedor/registros", icon: "sales", label: esApoyo ? "Registrar ventas" : "Registrar venta" },
     ...(esApoyo ? [{ href: "/dashboard/radar", icon: "radar", label: "Radar" } satisfies NavigationItem] : []),
@@ -52,10 +56,23 @@ export default function SalesRoleDashboard({ activity, coverageLabel, earnings, 
     { href: "/vendedor/lista-precios", icon: "tag", label: "Lista de precios" },
     ...(puedeVerExtensionesPayJoy ? [{ href: "/vendedor/payjoy/extensiones", icon: "clock", label: "Extensiones PayJoy" } satisfies NavigationItem] : []),
   ];
+  if (!esApoyo) {
+    const { bolsaHabilitada, periodoLabel, puestoActual, totalGanado, totalVentasConComision, valorBonoPorVenta, ventasMes } = earnings;
+    return <SellerHome
+      canAccessCrm={canAccessCrm}
+      coverageLabel={coverageLabel}
+      earnings={{ bolsaHabilitada, periodoLabel, puestoActual, totalGanado, totalVentasConComision, valorBonoPorVenta, ventasMes }}
+      navigationItems={navigationItems}
+      perfilNombre={perfilNombre}
+      profileId={profileId}
+      roleLabel={roleLabel}
+      sellerPeriod={sellerPeriod}
+      usuario={usuario}
+    />;
+  }
   const quickActions: QuickAction[] = [
-    ...(!esApoyo ? [{ description: "Atender tus clientes y conversaciones", href: "/dashboard/crm", icon: "send", label: "CRM" } satisfies QuickAction] : []),
-    { description: esApoyo ? "Iniciar un registro comercial" : "Registrar una venta nueva", href: "/vendedor/registros", icon: "document-add", label: esApoyo ? "Registrar venta" : "Nueva venta", primary: true },
-    ...(esApoyo ? [{ description: "Consultar disponibilidad", href: "/dashboard/radar", icon: "radar", label: "Abrir radar" } satisfies QuickAction] : []),
+    { description: "Iniciar un registro comercial", href: "/vendedor/registros", icon: "document-add", label: "Registrar venta", primary: true },
+    { description: "Consultar disponibilidad", href: "/dashboard/radar", icon: "radar", label: "Abrir radar" },
     { description: "Validar información del cliente", href: "/vendedor/lista-negra", icon: "warning", label: "Consultar lista negra" },
     { description: "Consultar referencias y precios", href: "/vendedor/lista-precios", icon: "tag", label: "Lista de precios" },
     ...(puedeVerExtensionesPayJoy ? [{ description: "Consultar opciones y gestionar el dispositivo", href: "/vendedor/payjoy/extensiones", icon: "clock", label: "Extensiones PayJoy" } satisfies QuickAction] : []),
@@ -63,20 +80,15 @@ export default function SalesRoleDashboard({ activity, coverageLabel, earnings, 
   return <div className={styles.page}>
     <header className={styles.topbar}><Link href="/dashboard" className={styles.brand}><Image src="/branding/conectamos-logo.png" width={44} height={44} alt="" priority /><strong>CONECTAMOS</strong></Link><nav className={styles.navigation} aria-label="Navegación principal">{navigationItems.map(item => <Link key={item.href} href={item.href} className={`${styles.navItem} ${item.href === "/dashboard" ? styles.navActive : ""}`} aria-current={item.href === "/dashboard" ? "page" : undefined}><DashboardIcon name={item.icon} />{item.label}</Link>)}</nav><SalesProfile name={usuario} role={`${roleLabel} · ${coverageLabel}`} /></header>
     <main className={styles.main}>
-      <div className={styles.heading}><div><p className={styles.eyebrow}>Mi espacio comercial</p><h1>{esApoyo ? "Panel operativo" : "Panel de ventas"}</h1><p>{esApoyo ? "Registro comercial y consulta de disponibilidad" : "Tu rendimiento y accesos comerciales"}</p></div><div className={styles.context}><span><DashboardIcon name="calendar" />{earnings.periodoLabel}</span><span><DashboardIcon name="store" />{coverageLabel}</span>{perfilNombre && <span className={styles.profileName}><DashboardIcon name="user" />Perfil: {perfilNombre}</span>}</div></div>
-      <section className={styles.metrics} aria-label="Indicadores del perfil">{esApoyo ? <>
+      <div className={styles.heading}><div><p className={styles.eyebrow}>Mi espacio comercial</p><h1>Panel operativo</h1><p>Registro comercial y consulta de disponibilidad</p></div><div className={styles.context}><span><DashboardIcon name="calendar" />{earnings.periodoLabel}</span><span><DashboardIcon name="store" />{coverageLabel}</span>{perfilNombre && <span className={styles.profileName}><DashboardIcon name="user" />Perfil: {perfilNombre}</span>}</div></div>
+      <section className={styles.metrics} aria-label="Indicadores del perfil">
         <RoleMetric label="Registros del periodo" value={formatoNumero(activity.registrosPeriodo)} icon="document" />
         <RoleMetric label="Por completar" value={formatoNumero(activity.pendientes)} icon="clock" />
         <RoleMetric label="Convertidos en venta" value={formatoNumero(activity.convertidos)} icon="sales" positive={activity.convertidos > 0} />
         <RoleMetric label="Cobertura" value={coverageLabel} icon="store" textual />
-      </> : <>
-        <RoleMetric label="Ventas del mes" value={formatoNumero(earnings.ventasMes)} icon="sales" />
-        <RoleMetric label="Puesto actual" value={earnings.puestoActual ? `#${earnings.puestoActual}` : "Sin puesto"} icon="trophy" />
-        <RoleMetric label="Ganancia acumulada" value={formatoPesos(earnings.totalGanado)} icon="wallet" positive={earnings.totalGanado > 0} />
-        <RoleMetric label="Ventas con recompensa" value={formatoNumero(earnings.totalVentasConComision)} icon="star" />
-      </>}</section>
-      <div className={styles.workspace}>{esApoyo ? <SupportWorkflow activity={activity} /> : <EarningsPanel earnings={earnings} />}<QuickActions actions={quickActions} /></div>
-      {esApoyo && <div className={styles.supportEarnings}><EarningsPanel earnings={earnings} /></div>}
+      </section>
+      <div className={styles.workspace}><SupportWorkflow activity={activity} /><QuickActions actions={quickActions} /></div>
+      <div className={styles.supportEarnings}><EarningsPanel earnings={earnings} /></div>
     </main>
   </div>;
 }

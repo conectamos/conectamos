@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 200">
+  <defs>
+    <linearGradient id="pine" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#16271b"/>
+      <stop offset=".48" stop-color="#324a24"/>
+      <stop offset="1" stop-color="#899959"/>
+    </linearGradient>
+    <linearGradient id="wire">
+      <stop stop-color="#795020"/>
+      <stop offset=".48" stop-color="#ffdc8b"/>
+      <stop offset="1" stop-color="#b6833b"/>
+    </linearGradient>
+    <radialGradient id="shine">
+      <stop stop-color="#fff6c9" stop-opacity=".95"/>
+      <stop offset=".23" stop-color="#ffd58a" stop-opacity=".65"/>
+      <stop offset=".65" stop-color="#ffb258" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#ff9d35" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="red" cx=".32" cy=".25" r=".75" fx=".25" fy=".18">
+      <stop stop-color="#ff5b49"/>
+      <stop offset=".32" stop-color="#e42520"/>
+      <stop offset=".67" stop-color="#a80713"/>
+      <stop offset="1" stop-color="#41090d"/>
+    </radialGradient>
+    <linearGradient id="brass">
+      <stop stop-color="#6c441e"/>
+      <stop offset=".43" stop-color="#edc572"/>
+      <stop offset=".64" stop-color="#fbdf9a"/>
+      <stop offset="1" stop-color="#8a5322"/>
+    </linearGradient>
+    <g id="sprig" fill="none" stroke-linecap="round">
+      <path d="M0 2C36 3 77 2 114-1" stroke="#5b432b" stroke-width="2"/>
+      <path d="M4 2q11-13 36-20M11 2q9-15 33-23M18 3q14-17 34-22M24 3q11-18 34-22M31 3q10-15 33-20M36 3q13-18 34-22M42 3q13-14 35-20M48 2Q63-13 83-16M56 2q13-13 34-16M61 2q16-12 34-18M67 2q13-12 32-15M73 1q14-11 31-14M80 1q14-10 29-11M87 0q13-8 25-8M94 0q13-7 23-6M102 0l19-3" stroke="url(#pine)" stroke-width="1.25"/>
+      <path d="M3 2q15 10 38 18M10 2q11 14 34 21M16 3q15 14 35 20M23 3q12 15 34 20M28 3q12 13 34 19M35 3q11 13 34 18M41 3q13 14 33 18M47 2q13 14 33 19M54 2q12 14 31 17M60 2q13 14 33 17M67 2q13 11 32 14M74 1q14 11 29 13M81 1q13 10 27 11M88 0q10 8 25 8M94 0q11 7 23 6M102 0l18 3" stroke="url(#pine)" stroke-width="1.1"/>
+      <path d="M13 2q17-7 39-9M26 2q17-8 40-9M49 3q16-8 38-10M64 1q16-5 33-7M71 2q16 4 32 4M42 4q18 7 38 7M13 3q19 7 40 7M84 1q14-5 32-6" stroke="#627341" stroke-width=".7"/>
+    </g>
+    <g id="bulb">
+      <ellipse cx="0" cy="5" rx="16" ry="18" fill="url(#shine)"/>
+      <path d="M-2.25 0h4.5v4h-4.5z" fill="url(#brass)"/>
+      <path d="M-1.65 3.3c.3-.8 3-.8 3.3 0l1.35 3.2a3 3 0 0 1-6 0Z" fill="#fff1bd"/>
+      <path d="M0 4.7v2.8" stroke="#fffbed" stroke-linecap="round" stroke-width="1.35"/>
+    </g>
+    <g id="ornament">
+      <path d="M-2 2V-1a2 2 0 0 1 4 0v3" fill="none" stroke="#ac7540" stroke-width="1.1"/>
+      <rect x="-4" y="1" width="8" height="4.8" rx="1" fill="url(#brass)"/>
+      <circle cy="18" r="13.5" fill="url(#red)" stroke="#920f15" stroke-width=".45"/>
+      <ellipse cx="-4" cy="12" rx="3.2" ry="1.6" transform="rotate(-25 -4 12)" fill="#ffe3c5" opacity=".66"/>
+      <path d="M3 28c3.5-.7 5.7-2.5 7-5" fill="none" stroke="#f84a33" stroke-linecap="round" opacity=".48"/>
+    </g>
+  </defs>
+  <g opacity=".89">
+    <use href="#sprig" transform="translate(-17 3) rotate(62) scale(1.24 .82)"/>
+    <use href="#sprig" transform="translate(-12 2) rotate(35) scale(1.42 .95)"/>
+    <use href="#sprig" transform="translate(5 -13) rotate(5) scale(1.49 .72)"/>
+    <use href="#sprig" transform="translate(19 24) rotate(66) scale(.83 .72)"/>
+    <use href="#sprig" transform="translate(27 13) rotate(25) scale(1.23 .8)"/>
+    <use href="#sprig" transform="translate(49 27) rotate(28) scale(1.04 .78)"/>
+    <use href="#sprig" transform="translate(38 29) rotate(59) scale(.81 .68)"/>
+    <use href="#sprig" transform="translate(61 39) rotate(12) scale(1.18 .76)"/>
+    <use href="#sprig" transform="translate(15 13) rotate(80) scale(.91 .66)"/>
+    <use href="#sprig" transform="translate(73 48) rotate(3) scale(.81 .67)"/>
+  </g>
+  <path d="M66 55v92m43-75v36" fill="none" stroke="#ab7961" stroke-width=".85"/>
+  <use href="#ornament" transform="translate(66 146) scale(1.12)"/>
+  <use href="#ornament" transform="translate(109 108) scale(.92)"/>
+  <path d="M-11-8C76 43 136 107 228 85C315 64 350 19 423-15" fill="none" stroke="#a77941" stroke-width="1.7"/>
+  <path d="M-11-9C76 42 136 106 228 84C315 63 350 18 423-16" fill="none" stroke="url(#wire)" stroke-width=".9"/>
+  <use href="#bulb" transform="translate(56 35) rotate(-24) scale(.8)"/>
+  <use href="#bulb" transform="translate(86 56) rotate(-28)"/>
+  <use href="#bulb" transform="translate(125 76) rotate(-21) scale(.88)"/>
+  <use href="#bulb" transform="translate(173 89) rotate(-10)"/>
+  <use href="#bulb" transform="translate(222 86) rotate(18) scale(.9)"/>
+  <use href="#bulb" transform="translate(269 70) rotate(18)"/>
+  <use href="#bulb" transform="translate(318 44) rotate(28) scale(.95)"/>
+  <use href="#bulb" transform="translate(362 17) rotate(32) scale(.92)"/>
+</svg>

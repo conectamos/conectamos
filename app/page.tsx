@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import styles from "./login.module.css";
+import { LOGIN_NAVIDENO } from "./login-config";
 import { useEffect, useState } from "react";
 import {
   type AvatarPerfilKey,
@@ -935,11 +936,13 @@ export default function Home() {
 
   return (
     <main className={styles.login}>
-      <section className={styles.visual} aria-label="CONECTAMOS">
-        <svg className={styles.curves} viewBox="0 0 800 1000" fill="none" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-          <path d="M-240 780C120 800 785 535 750 190C730-20 440-140 180-160" />
-          <path d="M-170 935C185 960 825 620 685 305C615 145 450 105 330 90" />
-        </svg>
+      <header className={styles.header}>
+        {LOGIN_NAVIDENO && (
+          <div className={styles.garlands} aria-hidden="true">
+            <Image src="/branding/login/christmas-garland.svg" alt="" width={420} height={200} unoptimized />
+            <Image src="/branding/login/christmas-garland.svg" alt="" width={420} height={200} unoptimized />
+          </div>
+        )}
         <div className={styles.wordmark} role="img" aria-label="CONECTAMOS">
           <span className={styles.initial}>
             C<span className={styles.underline} />
@@ -950,53 +953,49 @@ export default function Home() {
             <path d="M5 6a20 20 0 0 1 20 20" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
           </svg>
         </div>
-        <div className={styles.mascot}>
-          <Image
-            src="/branding/conectamos-login-phone-transparent-2026.png"
-            alt="Celular mascota de CONECTAMOS, negro con detalles rojos, sonriendo y saludando"
-            fill
-            preload
-            sizes="(max-width: 767px) 220px, 45vw"
-            className={styles.mascotImage}
-          />
-        </div>
-      </section>
+        <p className={styles.slogan}>Conectamos con tu mundo y lo solucionamos</p>
+      </header>
 
       <section className={styles.access} aria-labelledby="login-title">
         <div className={styles.card}>
           <div className={styles.brandIcon}><LoginBrandIcon /></div>
-          <p className={styles.eyebrow}>ACCESO</p>
-          <h1 id="login-title" className={styles.title}>Bienvenido</h1>
-          <p className={styles.subtitle}>Ingresa para continuar.</p>
+          <h1 id="login-title" className={styles.title}>Iniciar sesión</h1>
 
           <form
             className={styles.form}
+            aria-busy={cargando}
             onSubmit={(event) => {
               event.preventDefault();
               void login();
             }}
           >
             <div className={styles.fields}>
-              <label className={styles.label}>
-                Usuario
+              <div>
+                <label className={styles.label} htmlFor="login-usuario">Usuario</label>
                 <span className={styles.inputWrap}>
                   <span className={styles.inputIcon}><LoginUserIcon /></span>
                   <input
+                    id="login-usuario"
+                    name="usuario"
                     type="text"
                     autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     placeholder="Usuario"
                     value={usuario}
                     onChange={(event) => setUsuario(event.target.value)}
                     className={styles.input}
                   />
                 </span>
-              </label>
+              </div>
 
-              <label className={styles.label}>
-                Contraseña
+              <div>
+                <label className={styles.label} htmlFor="login-clave">Contraseña</label>
                 <span className={styles.inputWrap}>
                   <span className={styles.inputIcon}><LoginLockIcon /></span>
                   <input
+                    id="login-clave"
+                    name="clave"
                     type={mostrarClave ? "text" : "password"}
                     autoComplete="current-password"
                     placeholder="Contraseña"
@@ -1009,13 +1008,14 @@ export default function Home() {
                     onClick={() => setMostrarClave((visible) => !visible)}
                     className={styles.reveal}
                     aria-label={mostrarClave ? "Ocultar contraseña" : "Mostrar contraseña"}
+                    aria-controls="login-clave"
                     title={mostrarClave ? "Ocultar contraseña" : "Mostrar contraseña"}
                     aria-pressed={mostrarClave}
                   >
                     <LoginEyeIcon crossed={mostrarClave} />
                   </button>
                 </span>
-              </label>
+              </div>
             </div>
 
             {mensaje && (
@@ -1027,8 +1027,7 @@ export default function Home() {
               disabled={cargando}
               className={styles.submit}
             >
-              {cargando ? "Ingresando..." : "INGRESAR"}
-              {!cargando && <ProfileArrowIcon />}
+              {cargando ? "Ingresando..." : "Ingresar"}
             </button>
           </form>
 
@@ -1038,6 +1037,26 @@ export default function Home() {
           </div>
         </div>
       </section>
+      <div className={styles.mascot} aria-hidden="true">
+        <Image
+          src="/branding/conectamos-login-phone-transparent-2026.png"
+          alt=""
+          width={1055}
+          height={1490}
+          sizes="(max-width: 1023px) 144px, (max-width: 1700px) 17vw, 290px"
+          className={styles.mascotImage}
+        />
+        {LOGIN_NAVIDENO && (
+          <Image
+            src="/branding/login/christmas-mascot-accessories.svg"
+            alt=""
+            width={1055}
+            height={1820}
+            unoptimized
+            className={styles.mascotAccessories}
+          />
+        )}
+      </div>
     </main>
   );
 }

@@ -38,6 +38,11 @@ const utilsOriginal = loadTypeScript("lib/ventas-utils.ts", {
 const periodoActual = utilsOriginal.getBogotaMonthRangeFromInput("2026-10");
 const utils = { ...utilsOriginal, getCurrentBogotaMonthRange: () => periodoActual };
 const access = loadTypeScript("lib/access-control.ts");
+const crmAccess = loadTypeScript("lib/crm-core.ts", {
+  "@/lib/auth": { getSessionUser: async () => null },
+  "@/lib/access-control": access,
+  "./crm-types": loadTypeScript("lib/crm-types.ts"),
+});
 const extensionsAccess = loadTypeScript("lib/payjoy-extensions-access.ts", { "@/lib/access-control": access });
 const sedesHelpers = loadTypeScript("lib/sedes.ts");
 const sedes = [
@@ -84,6 +89,7 @@ function probePage(session, failures = []) {
     "./_components/bodega-dashboard": defaultComponent,
     "@/lib/bodega-dashboard": { getBodegaDashboard: record("bodega", { metrics: { equiposEnBodega: 4 }, deudores: [], equiposConDeuda: [] }) },
     "@/lib/auth": { getSessionUser: record("session", session) },
+    "@/lib/crm-core": crmAccess,
     "@/lib/marketing-access": { marketingAccessFor: async (user) => access.esAdministradorCentral(user) || user?.marketingGrant === true ? { name: user.nombre } : null },
     "@/lib/inventory-intake-policy": { consultarPermisoIngresoInventario: async (user) => user.puedeIngresarInventario === true },
     "@/lib/prisma": { __esModule: true, default: { sede: { findMany: record("sedes", sedes) } } },
@@ -94,7 +100,9 @@ function probePage(session, failures = []) {
     "@/lib/dashboard-financial-summary": { getDashboardCashSummary: record("financial", financialFixture) },
     "@/lib/dashboard-overview": { getDashboardOperationalSummary: record("operational", operationalFixture) },
     "@/lib/vendor-welcome-message": { getVendorWelcomeMessage: record("welcome", "Mensaje real") },
-    "@/lib/vendor-earnings": { getVendorEarningsSummary: record("earnings", { total: 99 }) },
+    "@/lib/vendor-earnings": {
+      getVendorEarningsSummary: (profileId, period) => record("earnings", { total: 99 })({ profileId, period }),
+    },
     "@/lib/dashboard-sales-role-summary": { getSalesRoleActivitySummary: record("activity", { pendientes: 3, registrosPeriodo: 12, convertidos: 8 }) },
     "@/lib/prestamos": { NOMBRE_SEDE_BODEGA: "BODEGA PRINCIPAL" },
     "@/lib/sedes": sedesHelpers,
@@ -371,7 +379,11 @@ test("vendedor/apoyo mantienen resumen propio; facturador y sólo-inventario no 
     assert.equal(result.props, null);
     const sales = findProps(result.tree, (props) => "activity" in props && "earnings" in props);
     assert.equal(sales.role, perfilTipo);
-    assert.equal(getCall(result, "earnings"), 23);
+    assert.deepEqual(getCall(result, "earnings"), {
+      profileId: 23, period: perfilTipo === "VENDEDOR" ? "2026-09" : undefined,
+    });
+    assert.equal(sales.canAccessCrm, perfilTipo === "VENDEDOR");
+    assert.equal(sales.profileId, 23);
     assert.equal(getCall(result, "activity"), 23);
     assert.deepEqual(result.calls.map((call) => call.name), ["session", "welcome", "earnings", "activity"]);
   }

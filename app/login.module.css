@@ -1,50 +1,53 @@
 .login {
   --red: #e30613;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  --overlap: clamp(84px, 13.3svh, 126px);
+  position: relative;
   min-height: 100svh;
-  background: #fafafa;
-  color: #141416;
+  background: #fbf7f1;
+  color: #101012;
   color-scheme: light;
 }
 
-.visual {
+.header {
   position: relative;
   display: flex;
-  min-width: 0;
-  min-height: 100svh;
+  height: clamp(246px, 37.5svh, 382px);
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
+  padding: clamp(27px, 4.6svh, 48px) 16px 0;
   overflow: hidden;
-  background: #0b0b0c;
+  border-bottom: 4px solid var(--red);
+  background: #050505;
+  color: #fff;
 }
 
-.curves {
+.garlands {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  stroke: var(--red);
-  stroke-width: 1;
-  opacity: 0.3;
   pointer-events: none;
 }
 
-.wordmark {
+.garlands img {
   position: absolute;
-  z-index: 1;
-  top: clamp(28px, 4vw, 56px);
-  left: clamp(24px, 3.5vw, 56px);
+  top: 0;
+  width: clamp(150px, 23vw, 420px);
+  height: auto;
+}
+
+.garlands img:first-child { left: 0; }
+.garlands img:last-child { right: 0; transform: scaleX(-1); }
+
+.wordmark {
+  position: relative;
   display: flex;
   align-items: center;
-  color: #fff;
   white-space: nowrap;
 }
 
 .initial {
   position: relative;
   color: var(--red);
-  font-size: clamp(42px, 4vw, 60px);
+  font-size: clamp(54px, 6.3vw, 106px);
   font-weight: 900;
   line-height: 1;
 }
@@ -53,54 +56,76 @@
   position: absolute;
   bottom: 0;
   left: 70%;
-  width: 24px;
+  width: clamp(19px, 2.1vw, 38px);
   height: 2px;
   background: var(--red);
 }
 
 .wordmarkText {
-  margin-left: 3px;
-  font-size: clamp(22px, 2.5vw, 36px);
+  margin-left: 4px;
+  font-size: clamp(26px, 3.45vw, 58px);
   font-weight: 900;
   letter-spacing: -0.035em;
 }
 
 .signal {
   align-self: flex-start;
-  width: clamp(26px, 2.7vw, 38px);
-  height: clamp(26px, 2.7vw, 38px);
-  margin-left: 4px;
+  width: clamp(28px, 3.65vw, 61px);
+  height: auto;
+  margin-left: 5px;
   color: var(--red);
 }
 
-.mascot {
+.slogan {
   position: relative;
-  width: 92%;
-  height: min(78svh, 850px);
-  margin-top: 96px;
+  margin: 9px 0 0;
+  font-size: clamp(16px, 1.65vw, 28px);
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+  text-wrap: balance;
 }
 
-.mascotImage {
-  object-fit: contain;
+.mascot {
+  position: absolute;
+  right: clamp(30px, 5.4vw, 98px);
+  bottom: clamp(24px, 4.8svh, 54px);
+  width: min(17vw, 290px);
+  aspect-ratio: 1055 / 1490;
+  pointer-events: none;
+}
+
+.mascotImage, .mascotAccessories {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.mascotImage { filter: drop-shadow(0 12px 9px rgb(28 16 10 / 14%)); }
+
+.mascotAccessories {
+  position: absolute;
+  inset: -22.1477% auto auto 0;
 }
 
 .access {
+  position: relative;
+  z-index: 1;
   display: flex;
   min-width: 0;
-  align-items: center;
   justify-content: center;
-  padding: 64px clamp(24px, 4vw, 72px);
-  background: #fafafa;
+  margin-top: calc(-1 * var(--overlap));
+  padding: 0 20px clamp(38px, 8svh, 80px);
 }
 
 .card {
-  width: 100%;
-  max-width: 520px;
-  padding: 44px 40px 36px;
-  border: 1px solid #e3e3e5;
-  border-radius: 14px;
+  width: clamp(452px, 39vw, 654px);
+  max-width: 100%;
+  padding: clamp(24px, 3.5svh, 36px) clamp(32px, 3.4vw, 58px) clamp(24px, 3.6svh, 38px);
+  border: 1px solid #acafb5;
+  border-radius: 22px;
   background: #fff;
-  box-shadow: 0 12px 36px rgb(0 0 0 / 5%);
+  box-shadow: 0 10px 30px rgb(24 14 10 / 5%);
 }
 
 .brandIcon {
@@ -109,51 +134,33 @@
 }
 
 .brandIcon svg {
-  width: 64px;
-  height: 64px;
+  width: clamp(58px, 5vw, 84px);
+  height: auto;
   color: var(--red);
-}
-
-.eyebrow {
-  margin-top: 12px;
-  color: var(--red);
-  text-align: center;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.28em;
 }
 
 .title {
-  margin-top: 16px;
+  margin: 12px 0 0;
   text-align: center;
-  font-size: clamp(34px, 3.2vw, 46px);
+  font-size: clamp(34px, 3.3vw, 56px);
   font-weight: 800;
   line-height: 1.12;
   letter-spacing: -0.045em;
 }
 
-.subtitle {
-  margin-top: 10px;
-  color: #727276;
-  text-align: center;
-  font-size: 16px;
-  line-height: 1.5;
-}
-
-.form { margin-top: 32px; }
-.fields { display: grid; gap: 22px; }
+.form { margin-top: clamp(22px, 3.5svh, 35px); }
+.fields { display: grid; gap: clamp(17px, 2.4svh, 24px); }
 
 .label {
   display: block;
-  color: #242426;
-  font-size: 14px;
+  font-size: clamp(16px, 1.3vw, 22px);
   font-weight: 700;
 }
 
 .inputWrap {
   position: relative;
   display: block;
-  margin-top: 9px;
+  margin-top: 7px;
 }
 
 .inputIcon {
@@ -161,7 +168,7 @@
   inset: 0 auto 0 16px;
   display: flex;
   align-items: center;
-  color: #78787e;
+  color: #62656d;
   pointer-events: none;
 }
 
@@ -170,13 +177,13 @@
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  height: 56px;
+  height: clamp(50px, 6.6svh, 62px);
   padding: 0 16px 0 48px;
-  border: 1px solid #dcdcdf;
-  border-radius: 9px;
+  border: 1px solid #c0c3c9;
+  border-radius: 12px;
   background: #fff;
   color: #19191b;
-  font-size: 16px;
+  font-size: clamp(16px, 1.26vw, 21px);
   font-weight: 400;
   outline: none;
   transition: border-color 150ms, box-shadow 150ms;
@@ -184,7 +191,7 @@
 
 .passwordInput { padding-right: 56px; }
 .input::placeholder,
-.passwordInput::placeholder { color: #77777d; opacity: 1; }
+.passwordInput::placeholder { color: #62656d; opacity: 1; }
 
 .input:focus,
 .passwordInput:focus {
@@ -199,8 +206,8 @@
   width: 52px;
   align-items: center;
   justify-content: center;
-  border-radius: 9px;
-  color: #77777d;
+  border-radius: 12px;
+  color: #62656d;
   cursor: pointer;
   transition: color 150ms;
 }
@@ -226,24 +233,21 @@
 .submit {
   display: flex;
   width: 100%;
-  min-height: 60px;
+  min-height: clamp(52px, 7.3svh, 68px);
   align-items: center;
   justify-content: center;
-  gap: 20px;
-  margin-top: 26px;
+  margin-top: clamp(22px, 3.8svh, 37px);
   padding: 14px 20px;
-  border-bottom: 2px solid var(--red);
-  border-radius: 10px;
-  background: #101012;
+  border-radius: 12px;
+  background: var(--red);
   color: #fff;
-  font-size: 16px;
-  font-weight: 700;
+  font-size: clamp(19px, 1.75vw, 28px);
+  font-weight: 800;
   cursor: pointer;
   transition: background 150ms, opacity 150ms;
 }
 
-.submit svg { width: 22px; height: 22px; }
-.submit:hover { background: #252527; }
+.submit:hover:enabled { background: #bb0712; }
 .submit:disabled { cursor: not-allowed; opacity: 0.65; }
 
 .footer {
@@ -251,39 +255,40 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  margin-top: 28px;
-  color: #737378;
+  margin-top: clamp(20px, 3.3svh, 31px);
+  color: #565963;
   text-align: center;
-  font-size: 12px;
+  font-size: clamp(13px, 1.1vw, 18px);
   line-height: 1.5;
 }
 
 .footer svg { flex-shrink: 0; width: 18px; height: 18px; }
 
-@media (min-width: 768px) and (max-width: 1050px) {
-  .access { padding-inline: 24px; }
-  .card { padding: 32px 24px; }
-  .wordmark { left: 24px; }
+@media (max-width: 1023px) {
+  .access { padding-bottom: 0; }
+  .card { width: min(100%, 520px); }
+  .mascot { position: relative; inset: auto; width: 144px; margin: 38px auto 18px; }
+  .login { padding-bottom: 1px; }
 }
 
 @media (max-width: 767px) {
-  .login { grid-template-columns: minmax(0, 1fr); }
-  .visual { min-height: 0; height: 280px; flex-direction: column; }
-  .wordmark { position: relative; top: auto; left: auto; margin-top: 20px; }
-  .initial { font-size: 36px; }
+  .login { --overlap: 40px; }
+  .header { height: 192px; padding-top: 36px; border-bottom-width: 3px; }
+  .garlands img { width: clamp(74px, 26vw, 170px); }
+  .initial { font-size: 49px; }
   .underline { width: 16px; }
-  .wordmarkText { font-size: 23px; }
-  .signal { width: 25px; height: 25px; }
-  .mascot { flex: 1; width: 220px; min-height: 0; margin: 10px 0 12px; }
-  .access { padding: 28px 20px 36px; }
-  .card { max-width: 460px; padding: 28px 24px; }
-  .brandIcon svg { width: 48px; height: 48px; }
-  .eyebrow { margin-top: 8px; font-size: 11px; }
-  .title { margin-top: 12px; font-size: 34px; }
-  .subtitle { margin-top: 8px; }
-  .form { margin-top: 26px; }
-  .fields { gap: 20px; }
-  .footer { margin-top: 24px; }
+  .wordmarkText { font-size: 28px; }
+  .signal { width: 29px; }
+  .slogan { max-width: 305px; margin-top: 10px; font-size: 15px; }
+  .access { padding-inline: 16px; }
+  .card { max-width: 460px; padding: 20px 23px 23px; border-radius: 18px; }
+  .brandIcon svg { width: 52px; }
+  .title { margin-top: 8px; font-size: 34px; }
+  .form { margin-top: 22px; }
+  .fields { gap: 16px; }
+  .input, .passwordInput { height: 49px; }
+  .submit { margin-top: 22px; }
+  .footer { margin-top: 19px; }
 }
 
 @media (max-width: 359px) {

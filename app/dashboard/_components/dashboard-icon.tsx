@@ -19,6 +19,8 @@ export type DashboardIconName =
   | "close"
   | "search"
   | "send"
+  | "message"
+  | "plus"
   | "document"
   | "download"
   | "catalog"
@@ -61,6 +63,10 @@ export default function DashboardIcon({
   };
 
   switch (name) {
+    case "message":
+      return <svg {...common}><path d="M4 3h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H8l-4 3v-3a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z" /><path d="M20 8a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3v3l-4-3h-3a3 3 0 0 1-3-2" /><path d="M6 9h.1m2.9 0h.1m2.9 0h.1" /></svg>;
+    case "plus":
+      return <svg {...common}><path d="M12 5v14M5 12h14" /></svg>;
     case "star":
       return <svg {...common}><path d="m12 3 2.78 5.63 6.22.9-4.5 4.38 1.06 6.2L12 17.18l-5.56 2.93 1.06-6.2L3 9.53l6.22-.9L12 3Z" /></svg>;
     case "barcode":

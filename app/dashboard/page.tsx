@@ -2,6 +2,7 @@ import Link from "next/link";
 import BodegaDashboard from "./_components/bodega-dashboard";
 import { getBodegaDashboard, type BodegaDashboardData } from "@/lib/bodega-dashboard";
 import { getSessionUser } from "@/lib/auth";
+import { canAccessCrm } from "@/lib/crm-core";
 import { marketingAccessFor } from "@/lib/marketing-access";
 import { consultarPermisoIngresoInventario } from "@/lib/inventory-intake-policy";
 import { puedeConsultarExtensionesPayJoy } from "@/lib/payjoy-extensions-access";
@@ -774,9 +775,11 @@ export default async function DashboardPage({
 
   const params = await searchParams;
   const periodoSolicitado = String(params?.period || "").trim();
+  const mesBogota = getCurrentBogotaMonthRange();
   const mesActual =
     getBogotaMonthRangeFromInput(periodoSolicitado) ??
-    getCurrentBogotaMonthRange();
+    mesBogota;
+  const mesVendedor = mesActual.key <= mesBogota.key ? mesActual : mesBogota;
   const sedes = esAdmin
     ? await prisma.sede.findMany({
         where: { activa: true },
@@ -868,7 +871,7 @@ export default async function DashboardPage({
   ] = esPerfilVentas
     ? await Promise.all([
         getVendorWelcomeMessage(),
-        getVendorEarningsSummary(Number(session.perfilId || 0)),
+        getVendorEarningsSummary(Number(session.perfilId || 0), esVendedor ? mesVendedor.key : undefined),
         getSalesRoleActivitySummary(Number(session.perfilId || 0)),
       ])
     : ([null, null, null] as const);
@@ -1011,13 +1014,16 @@ export default async function DashboardPage({
         )}
         <SalesRoleDashboard
           canAccessCierre={puedeAccederCierre(session)}
+          canAccessCrm={esVendedor && canAccessCrm(session)}
           activity={actividadPerfilVentas}
           coverageLabel={session.sedeNombre ?? "Sin sede"}
           earnings={resumenGananciasVendedor}
           perfilNombre={session.perfilNombre}
+          profileId={session.perfilId ?? null}
           puedeVerExtensionesPayJoy={puedeVerExtensionesPayJoy}
           role={esApoyoOperativo ? "APOYO_OPERATIVO" : "VENDEDOR"}
           roleLabel={rolUsuario}
+          sellerPeriod={{ key: mesVendedor.key, currentKey: mesBogota.key }}
           usuario={nombreUsuario}
         />
       </>

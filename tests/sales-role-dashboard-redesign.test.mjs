@@ -28,7 +28,7 @@ function load(path, imports = {}) {
 }
 const esDefault = value => ({ __esModule: true, default: value });
 const Link = ({ children, ...props }) => React.createElement("a", props, children);
-const Image = props => { const attributes = { ...props }; delete attributes.priority; return React.createElement("img", attributes); };
+const Image = props => { const attributes = { ...props }; delete attributes.priority; delete attributes.preload; return React.createElement("img", attributes); };
 const icon = load("app/dashboard/_components/dashboard-icon.tsx");
 const financials = load("lib/ventas-financieras.ts");
 const utils = load("lib/ventas-utils.ts", { "@/lib/ventas-financieras": financials });
@@ -43,10 +43,20 @@ const profile = load("app/ventas/_components/sales-dashboard-parts.tsx", {
   "@/lib/ventas-utils": utils,
   "@/lib/ventas-financieras": financials,
 });
+const conversations = load("app/dashboard/_components/seller-home-conversations.tsx", {
+  "next/link": esDefault(Link), "./dashboard-icon": icon,
+});
+const seller = load("app/dashboard/_components/seller-home.tsx", {
+  "next/link": esDefault(Link), "next/image": esDefault(Image),
+  "@/app/ventas/_components/sales-dashboard-parts": profile,
+  "./dashboard-icon": icon,
+  "./seller-home-conversations": conversations,
+});
 const Dashboard = load("app/dashboard/_components/sales-role-dashboard.tsx", {
   "next/link": esDefault(Link), "next/image": esDefault(Image),
   "@/app/ventas/_components/sales-dashboard-parts": profile,
   "./dashboard-icon": icon,
+  "./seller-home": seller,
 }).default;
 const earnings = {
   bolsaHabilitada: true, puestoActual: 3, ventasMes: 1023,
@@ -54,7 +64,11 @@ const earnings = {
   totalGanado: 2_046_000, totalVentasConComision: 1007, valorBonoPorVenta: 2000, recientes: [],
 };
 const activity = { periodo: utils.getBogotaMonthRangeFromInput("2026-10"), registrosPeriodo: 77, pendientes: 9, convertidos: 62 };
-const base = { activity, coverageLabel: "SEDE QA", earnings, perfilNombre: "Perfil comercial QA", role: "VENDEDOR", roleLabel: "Vendedor", usuario: "Usuario de prueba" };
+const base = {
+  activity, coverageLabel: "SEDE QA", earnings, perfilNombre: "Perfil comercial QA", profileId: 23,
+  role: "VENDEDOR", roleLabel: "Vendedor", usuario: "Usuario de prueba",
+  sellerPeriod: { key: "2026-10", currentKey: "2026-11" },
+};
 const render = changes => renderToStaticMarkup(React.createElement(Dashboard, { ...base, ...changes }));
 test("el acceso a extensiones PayJoy solo aparece con el permiso recibido del servidor", () => {
   assert.doesNotMatch(render({}), /href="\/vendedor\/payjoy\/extensiones"/);
@@ -64,9 +78,11 @@ test("el acceso a extensiones PayJoy solo aparece con el permiso recibido del se
 test("vendedor y apoyo conservan extensiones con permiso PayJoy sin accesos a ficha o seguimiento", () => {
   for (const role of ["VENDEDOR", "APOYO_OPERATIVO"]) {
     const authorized = render({ role, puedeVerExtensionesPayJoy: true });
-    const actions = links(authorized, "Accesos comerciales");
-    assert.ok(actions.includes("/vendedor/payjoy/extensiones"));
-    assert.equal(new Set(actions).size, actions.length);
+    if (role === "APOYO_OPERATIVO") {
+      const actions = links(authorized, "Accesos comerciales");
+      assert.ok(actions.includes("/vendedor/payjoy/extensiones"));
+      assert.equal(new Set(actions).size, actions.length);
+    }
     assert.doesNotMatch(authorized, /Ficha del crédito|Crédito PayJoy|Seguimiento de extensiones|href="\/vendedor\/payjoy\/(?:credito|seguimiento)/);
     assert.ok(links(authorized, "Navegación principal").includes("/vendedor/payjoy/extensiones"));
     for (const puedeVerExtensionesPayJoy of [undefined, false]) {
@@ -86,16 +102,23 @@ function links(html, label) {
   return [...found[1].matchAll(/<a\b[^>]*href="([^"]+)"[^>]*>/g)].map(match => match[1]);
 }
 function metrics(html) {
-  return [...section(html, "Indicadores del perfil").matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/g)].map(match => {
+  const content = section(html, "Indicadores del perfil");
+  if (content.includes("<dl>")) {
+    return [...content.matchAll(/<dt>([^<]+)<\/dt><dd>([^<]+)<\/dd>/g)].map(([, label, value]) => [label, value]);
+  }
+  return [...content.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/g)].map(match => {
     const content = match[1];
     return [text(content.match(/<p\b[^>]*>([\s\S]*?)<\/p>/)[1]), text(content.match(/<strong\b[^>]*>([\s\S]*?)<\/strong>/)[1])];
   });
 }
 
 test("vendedor conserva sus destinos comerciales sin acceso a CIERRE ni módulos administrativos o Radar", () => {
-  const html = render();
-  assert.deepEqual(links(html, "Navegación principal"), ["/dashboard", "/vendedor/registros", "/vendedor/lista-negra", "/vendedor/lista-precios"]);
-  assert.deepEqual(links(html, "Accesos comerciales"), ["/vendedor/registros", "/vendedor/lista-negra", "/vendedor/lista-precios"]);
+  const html = render({ canAccessCrm: true });
+  assert.deepEqual(links(html, "Navegación principal"), ["/dashboard", "/dashboard/crm", "/vendedor/registros", "/vendedor/lista-negra", "/vendedor/lista-precios"]);
+  assert.match(html, /href="\/dashboard\/crm"[^>]*>Abrir CRM<\/a>/);
+  assert.doesNotMatch(render({ canAccessCrm: false }), /href="\/dashboard\/crm"/);
+  assert.match(html, /action="\/dashboard"[^>]*method="get"/);
+  assert.match(html, /type="month"[^>]*name="period"[^>]*value="2026-10"/);
   assert.match(html, /href="\/dashboard"[^>]*aria-current="page"/);
   assert.doesNotMatch(html, /href="\/(?:inventario-principal|dashboard\/(?:radar|financiero|sedes))"/);
 });
@@ -115,7 +138,9 @@ test("CIERRE se oculta por defecto y un vendedor tampoco lo recibe por un permis
 });
 
 test("indicadores vendedor usan ganancias del perfil, sin sustituirlas por actividad o cantidades de la captura", () => {
-  assert.deepEqual(metrics(render()), [["Ventas del mes", "1.023"], ["Puesto actual", "#3"], ["Ganancia acumulada", "$ 2.046.000"], ["Ventas con recompensa", "1.007"]]);
+  const html = render();
+  assert.deepEqual(metrics(html), [["Ventas del mes", "1.023"], ["Puesto actual", "#3"], ["Ventas con recompensa", "1.007"]]);
+  assert.ok(text(html).includes("$ 2.046.000 Ganancia acumulada"));
 });
 
 test("indicadores apoyo usan actividad del perfil y mantienen su bolsa aparte", () => {
@@ -127,22 +152,23 @@ test("indicadores apoyo usan actividad del perfil y mantienen su bolsa aparte", 
 
 test("sin ventas y sin puesto muestra cero real y estado fuera del Top 5", () => {
   const html = render({ earnings: { ...earnings, bolsaHabilitada: false, puestoActual: null, ventasMes: 0, totalGanado: 0, totalVentasConComision: 0 } });
-  assert.deepEqual(metrics(html), [["Ventas del mes", "0"], ["Puesto actual", "Sin puesto"], ["Ganancia acumulada", "$ 0"], ["Ventas con recompensa", "0"]]);
+  assert.deepEqual(metrics(html), [["Ventas del mes", "0"], ["Puesto actual", "Aún sin puesto"], ["Ventas con recompensa", "0"]]);
+  assert.ok(text(html).includes("$ 0 Ganancia acumulada"));
   assert.ok(text(html).includes("Fuera del Top 5"));
-  assert.ok(!text(html).includes("Bolsa habilitada"));
+  assert.ok(!text(html).includes("En el Top 5"));
 });
 
 test("estados de bolsa y bono respetan los valores recibidos para primero, quinto y fuera del Top", () => {
   for (const [puestoActual, bolsaHabilitada, valorBonoPorVenta] of [[1, true, 3000], [5, true, 2000], [6, false, 2000]]) {
     const html = render({ earnings: { ...earnings, puestoActual, bolsaHabilitada, valorBonoPorVenta } });
     assert.ok(text(html).includes(`#${puestoActual}`));
-    assert.ok(text(html).includes(bolsaHabilitada ? "Bolsa habilitada" : "Fuera del Top 5"));
+    assert.ok(text(html).includes(bolsaHabilitada ? "En el Top 5" : "Fuera del Top 5"));
     assert.ok(text(html).includes(`$ ${valorBonoPorVenta.toLocaleString("es-CO")}`));
   }
   // The server is authoritative: rendering must not derive eligibility from rank.
   const inconsistent = text(render({ earnings: { ...earnings, puestoActual: 1, bolsaHabilitada: false } }));
   assert.ok(inconsistent.includes("Fuera del Top 5"));
-  assert.ok(!inconsistent.includes("Bolsa habilitada"));
+  assert.ok(!inconsistent.includes("En el Top 5"));
 });
 
 test("importes completos colombianos mantienen el redondeo anterior y no usan K o M", () => {
@@ -161,7 +187,7 @@ test("nombres, perfil, sede y periodo largos se conservan completos y escapados;
   assert.ok(html.includes(coverageLabel));
   assert.ok(html.includes(perfilNombre));
   assert.ok(text(html).includes("Vendedor · " + coverageLabel));
-  assert.ok(text(html).includes(earnings.periodoLabel));
+  assert.ok(text(html).toLowerCase().includes(earnings.periodoLabel));
   assert.match(html, /<button\b[^>]*>Cerrar sesion<\/button>/);
   assert.doesNotMatch(html, /<script>/);
   assert.ok(!text(render({ perfilNombre: null })).includes("Perfil:"));
