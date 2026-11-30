@@ -1,0 +1,16 @@
+{
+  "id": "/mensajes-internos",
+  "name": "Mensajes internos · CONECTAMOS",
+  "short_name": "Conectamos Chat",
+  "description": "Mensajes privados con el equipo de CONECTAMOS.",
+  "lang": "es-CO",
+  "start_url": "/mensajes-internos",
+  "scope": "/mensajes-internos",
+  "display": "standalone",
+  "background_color": "#f5f6f8",
+  "theme_color": "#ffffff",
+  "icons": [
+    { "src": "/mensajes-internos/app-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/mensajes-internos/app-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

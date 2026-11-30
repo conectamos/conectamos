@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "test:crm": "node --test tests/crm-*.test.mjs",
-    "db:apply-crm": "prisma db execute --file scripts/apply-crm-schema.sql && prisma db execute --file scripts/apply-crm-photo-capture-schema.sql && prisma db execute --file scripts/apply-crm-internal-schema.sql && node scripts/verify-crm-schema.mjs && node scripts/verify-crm-photo-capture-schema.mjs && node scripts/verify-crm-internal-schema.mjs && node scripts/verify-crm-audio.mjs --deploy && npm run db:apply-marketing",
+    "db:apply-crm": "prisma db execute --file scripts/apply-crm-schema.sql && prisma db execute --file scripts/apply-crm-photo-capture-schema.sql && prisma db execute --file scripts/apply-crm-internal-schema.sql && prisma db execute --file scripts/apply-crm-internal-push-schema.sql && node scripts/verify-crm-schema.mjs && node scripts/verify-crm-photo-capture-schema.mjs && node scripts/verify-crm-internal-schema.mjs && node scripts/verify-crm-audio.mjs --deploy && npm run db:apply-marketing",
     "db:apply-marketing": "prisma db execute --file scripts/apply-marketing-schema.sql && prisma db execute --file scripts/apply-marketing-referrals.sql && node scripts/verify-marketing-schema.mjs",
     "marketing:worker": "node scripts/run-marketing-worker.mjs",
     "test:marketing": "node --test tests/marketing-*.test.mjs",

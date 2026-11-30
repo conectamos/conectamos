@@ -2,13 +2,14 @@
 
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
+import { CRM_INTERNAL_MOBILE_PATH, CRM_INTERNAL_MOBILE_LOGIN } from "@/lib/crm-internal-links";
 
 export default function FinancialAccessReset() {
   const pathname = usePathname();
 
   useEffect(() => {
-    // Reading a public CRM notice does not change financial session cookies.
-    if (["/privacidad", "/eliminacion-de-datos", "/crm-captura"].includes(pathname.replace(/\/+$/, ""))) return;
+    if (["/privacidad", "/eliminacion-de-datos", "/crm-captura", CRM_INTERNAL_MOBILE_PATH, CRM_INTERNAL_MOBILE_LOGIN]
+      .includes(pathname.replace(/\/+$/, ""))) return;
     if (
       pathname.startsWith("/dashboard/financiero") ||
       pathname.startsWith("/dashboard/analitico")

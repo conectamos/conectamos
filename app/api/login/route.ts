@@ -8,6 +8,7 @@ import {
   PENDING_PROFILE_COOKIE_NAME,
   SESSION_COOKIE_NAME,
 } from "@/lib/session";
+import { clearPendingLoginCookies, crmInternalLoginOriginError, pendingLoginCookies } from "@/lib/crm-internal-login";
 import { createUserSession } from "@/lib/session-state";
 import { esRolAdministrativo, esRolBodega, esSedeBodegaPrincipal } from "@/lib/access-control";
 import { obtenerPerfilesAccesoPorSede } from "@/lib/vendor-profiles";
@@ -19,6 +20,11 @@ function esAdmin(rolNombre: string | null | undefined) {
 export async function POST(req: Request) {
   try {
     const body = await req.json();
+    const chatOnly = body.chatOnly === true;
+    if (chatOnly) {
+      const originError = crmInternalLoginOriginError(req);
+      if (originError) return originError;
+    }
     const usuario = String(body.usuario ?? "").trim();
     const clave = String(body.clave ?? "");
 
@@ -86,12 +92,13 @@ export async function POST(req: Request) {
       });
     }
 
-    if (!esAdmin(user.rol?.nombre)) {
+    if (chatOnly || !esAdmin(user.rol?.nombre)) {
       const perfiles = await obtenerPerfilesAccesoPorSede(user.sedeId, { soloBodega: esRolBodega(user.rol?.nombre) });
 
       if (perfiles.length > 0) {
         const response = NextResponse.json({
           requiresProfile: true,
+          ...(chatOnly && { chatOnly: true }),
           mensaje: "Selecciona tu perfil y valida el PIN",
           usuario: {
             id: user.id,
@@ -104,17 +111,26 @@ export async function POST(req: Request) {
           perfiles,
         });
 
+        const pending = pendingLoginCookies(chatOnly);
+        if (chatOnly) clearPendingLoginCookies(response, true);
         response.cookies.set(
-          PENDING_PROFILE_COOKIE_NAME,
-          createPendingProfileToken(user.id),
-          getSessionCookieOptions()
+          pending.profile,
+          createPendingProfileToken(user.id, chatOnly),
+          pending.options
         );
-        response.cookies.set(SESSION_COOKIE_NAME, "", {
-          ...getSessionCookieOptions(),
-          expires: new Date(0),
-          maxAge: 0,
-        });
-        response.cookies.delete("userId");
+        if (!chatOnly) {
+          response.cookies.set(SESSION_COOKIE_NAME, "", {
+            ...getSessionCookieOptions(),
+            expires: new Date(0),
+            maxAge: 0,
+          });
+          response.cookies.delete("userId");
+        }
+        return response;
+      }
+      if (chatOnly) {
+        const response = NextResponse.json({ error: "Esta cuenta no tiene un perfil activo para Mensajes internos." }, { status: 403 });
+        clearPendingLoginCookies(response, true);
         return response;
       }
     }

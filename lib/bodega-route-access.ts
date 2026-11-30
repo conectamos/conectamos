@@ -10,14 +10,16 @@ const warehousePages = new Set([
   "/inventario/historial",
   "/dashboard/bodega/deuda",
   "/dashboard/crm/mensajes",
+  "/mensajes-internos",
+  "/mensajes-internos/ingresar",
   "/prestamos",
   "/prestamos/nuevo",
 ]);
 
 const warehouseApiMethods: Record<string, readonly string[]> = {
   "/api/login": ["POST"],
-  "/api/login/perfil": ["POST"],
-  "/api/login/perfil/cambiar-pin": ["POST"],
+  "/api/login/perfil": ["GET", "POST"],
+  "/api/login/perfil/cambiar-pin": ["GET", "POST"],
   "/api/logout": ["POST"],
   "/api/session": ["GET"],
   "/api/session/heartbeat": ["POST"],
@@ -25,6 +27,8 @@ const warehouseApiMethods: Record<string, readonly string[]> = {
   "/api/sedes": ["GET"],
   "/api/dashboard/bodega": ["GET"],
   "/api/crm/internos": ["GET", "POST", "PATCH"],
+  "/api/crm/internos/mobile": ["POST", "DELETE"],
+  "/api/crm/internos/avisos": ["GET", "POST", "DELETE"],
   "/api/bodega/deudas": ["GET", "POST"],
   "/api/bodega/deudas/pagos": ["POST"],
   "/api/dashboard/radar/export": ["GET"],

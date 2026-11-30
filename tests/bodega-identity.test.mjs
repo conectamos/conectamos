@@ -218,23 +218,39 @@ test("AUDITOR tampoco puede retirar el rol BODEGA de un perfil existente", async
 function loginProbe({ base = "USUARIO", sede = warehouse, rows = [profile(10, "BODEGA"), profile(20, "ADMINISTRADOR", [])], pendingId = 10 } = {}) {
   const { prisma, service, state } = profilesProbe(rows);
   state.sessions = [];
+  state.mobileSessions = [];
+  state.cookies = new Map([["pending", "pending-token"], ["pending-pin", "pending-pin-token"]]);
   const user = { id: 1, activo: true, nombre: "Base QA", usuario: "qa", claveHash: "secret", sedeId: sede.id, sede, rol: { nombre: base } };
   const db = { ...prisma, usuario: { findUnique: async () => clone(user), update: async () => assert.fail("No cambiar claves de prueba en este flujo") } };
   const session = {
     SESSION_COOKIE_NAME: "session", PENDING_PROFILE_COOKIE_NAME: "pending", PENDING_PIN_CHANGE_COOKIE_NAME: "pending-pin",
-    getSessionCookieOptions: () => ({}), createPendingProfileToken: () => "pending-token",
-    createPendingPinChangeToken: () => "pending-pin-token", createSessionToken: (...args) => { state.sessions.push(args); return "session-token"; },
-    verifyPendingProfileToken: token => token === "pending-token" ? { userId: 1 } : null,
-    verifyPendingPinChangeToken: token => token === "pending-pin-token" ? { userId: 1, profileId: pendingId } : null,
+    getSessionCookieOptions: () => ({}), createPendingProfileToken: (_, chatOnly) => chatOnly ? "mobile-pending-token" : "pending-token",
+    createPendingPinChangeToken: (_, id, chatOnly) => chatOnly ? `mobile-pin:${id}` : "pending-pin-token",
+    createSessionToken: (...args) => { state.sessions.push(args); return "session-token"; },
+    verifyPendingProfileToken: token => token === "mobile-pending-token" ? { userId: 1, chatOnly: true }
+      : token === "pending-token" ? { userId: 1 } : null,
+    verifyPendingPinChangeToken: token => token?.startsWith("mobile-pin:") ? { userId: 1, profileId: Number(token.slice(11)), chatOnly: true }
+      : token === "pending-pin-token" ? { userId: 1, profileId: pendingId } : null,
   };
   const imports = {
     "next/server": { NextResponse },
-    "next/headers": { cookies: async () => ({ get: name => ({ value: name === "pending" ? "pending-token" : "pending-pin-token" }) }) },
+    "next/headers": { cookies: async () => ({ get: name => ({ value: state.cookies.get(name) }) }) },
     "@/lib/prisma": { __esModule: true, default: db }, "@/lib/vendor-profiles": service,
     "@/lib/access-control": access, "@/lib/session": session,
     "@/lib/password": { verifyPassword: (pin, hash) => hash === pin || hash === `pin:${pin}`, hashPassword: pin => `pin:${pin}`, isPasswordHash: () => true },
     "@/lib/session-state": { createProfileSession: async () => "profile-key", createUserSession: async () => "user-key" },
+    "@/lib/crm-internal-mobile-session": { startCrmInternalMobileSession: async (response, ...args) => {
+      state.mobileSessions.push(args);
+      response.cookies.set("crm_internal_mobile", "mobile-token");
+    } },
   };
+  imports["@/lib/crm-internal-login"] = load("lib/crm-internal-login.ts", {
+    "@/lib/session": session,
+    "@/lib/crm-http": {
+      assertCrmOrigin: req => { if (req.headers.get("origin") !== new URL(req.url).origin) throw new Error("Origen inválido"); },
+      crmHttpError: error => NextResponse.json({ error: error.message }, { status: 403 }),
+    },
+  });
   return { state, login: load("app/api/login/route.ts", imports), profileLogin: load("app/api/login/perfil/route.ts", imports), changePin: load("app/api/login/perfil/cambiar-pin/route.ts", imports) };
 }
 test("login base BODEGA presenta solo sus perfiles y nunca da sesión antes de validar PIN", async () => {
@@ -283,10 +299,72 @@ test("cambio PIN pendiente BODEGA revalida sede y tipo antes de tocar el PIN", a
   ];
   for (const options of invalidScopes) {
     const probe = loginProbe(options);
-    assert.equal((await probe.changePin.GET()).status, 401);
+    assert.equal((await probe.changePin.GET(new Request("http://qa.invalid/api/login/perfil/cambiar-pin"))).status, 401);
     assert.equal((await probe.changePin.POST(request({ nuevoPin: "9876", confirmarPin: "9876" }))).status, 401);
     assert.equal(probe.state.updates.length, 0); assert.equal(probe.state.sessions.length, 0);
   }
+});
+
+const mobilePendingProfile = "crm_internal_pending_profile";
+const mobilePendingPin = "crm_internal_pending_pin";
+const mobileRequest = (url, body, origin = "http://qa.invalid") => new Request(`http://qa.invalid/api/login${url}`, {
+  method: "POST", headers: { "Content-Type": "application/json", Origin: origin },
+  body: JSON.stringify({ ...body, chatOnly: true }),
+});
+
+test("ingreso desde la app de mensajes de un administrador requiere PIN y preserva su sesión general", async () => {
+  const { state, login, profileLogin } = loginProbe({ base: "ADMIN" });
+  state.cookies.delete("pending");
+  const base = await login.POST(mobileRequest("", { usuario: "qa", clave: "secret" }));
+  const data = await base.json();
+  assert.equal(base.status, 200);
+  assert.equal(data.requiresProfile, true);
+  assert.equal(data.chatOnly, true);
+  assert.equal(base.cookieValues.has("session"), false);
+  assert.deepEqual(state.sessions, []);
+  state.cookies.set(mobilePendingProfile, base.cookieValues.get(mobilePendingProfile));
+  assert.equal((await profileLogin.GET(new Request("http://qa.invalid/api/login/perfil"))).status, 401);
+  assert.equal((await profileLogin.GET(new Request("http://qa.invalid/api/login/perfil?chatOnly=1"))).status, 200);
+
+  const completed = await profileLogin.POST(mobileRequest("/perfil", { perfilId: 20, pin: "1234" }));
+  assert.equal((await completed.json()).chatOnly, true);
+  assert.equal(completed.cookieValues.get("crm_internal_mobile"), "mobile-token");
+  assert.equal(completed.cookieValues.has("session"), false);
+  assert.equal(completed.cookieValues.has("pending"), false);
+  assert.equal(completed.cookieValues.get(mobilePendingProfile), "");
+  assert.deepEqual(state.mobileSessions, [[1, 20]]);
+  assert.deepEqual(state.sessions, []);
+});
+
+test("cambio de PIN móvil exige ambos pasos del mismo modo y la cancelación solo borra su progreso", async () => {
+  const { state, profileLogin, changePin } = loginProbe({ rows: [{ ...profile(10, "BODEGA"), debeCambiarPin: true }] });
+  state.cookies.set(mobilePendingProfile, "mobile-pending-token");
+  state.cookies.set(mobilePendingPin, "pending-pin-token");
+  const nextPin = { nuevoPin: "9876", confirmarPin: "9876" };
+  assert.equal((await changePin.POST(mobileRequest("/perfil/cambiar-pin", nextPin))).status, 401);
+  const checkpoint = await profileLogin.POST(mobileRequest("/perfil", { perfilId: 10, pin: "1234" }));
+  assert.equal((await checkpoint.json()).requiresPinChange, true);
+  assert.equal(checkpoint.cookieValues.has("session"), false);
+  state.cookies.set(mobilePendingPin, checkpoint.cookieValues.get(mobilePendingPin));
+  const pending = await changePin.GET(new Request("http://qa.invalid/api/login/perfil/cambiar-pin?chatOnly=1"));
+  assert.equal((await pending.json()).chatOnly, true);
+  const finished = await changePin.POST(mobileRequest("/perfil/cambiar-pin", nextPin));
+  assert.equal((await finished.json()).chatOnly, true);
+  assert.deepEqual(state.mobileSessions, [[1, 10]]);
+  assert.deepEqual(state.sessions, []);
+  const canceled = await profileLogin.POST(mobileRequest("/perfil", { cancelPending: true }));
+  assert.deepEqual([...canceled.cookieValues], [[mobilePendingProfile, ""], [mobilePendingPin, ""]]);
+});
+
+test("el acceso móvil rechaza cuentas sin perfil y solicitudes desde otro origen", async () => {
+  const { state, login } = loginProbe({ rows: [] });
+  const inputs = { usuario: "qa", clave: "secret" };
+  assert.equal((await login.POST(mobileRequest("", inputs, "https://otro.invalid"))).status, 403);
+  const missingProfile = await login.POST(mobileRequest("", inputs));
+  assert.equal(missingProfile.status, 403);
+  assert.match((await missingProfile.json()).error, /perfil activo/);
+  assert.deepEqual(state.sessions, []);
+  assert.deepEqual(state.mobileSessions, []);
 });
 test("migración idempotente agrega solo rol y enum sin usuarios ni claves", () => {
   const sql = source("scripts/apply-bodega-role-schema.sql");
@@ -298,7 +376,7 @@ test("migración idempotente agrega solo rol y enum sin usuarios ni claves", () 
 });
 
 
-test("login, perfil BODEGA y cambio obligatorio de PIN abren su dashboard solo tras confirmar el servidor", async () => {
+test("el acceso navega por documento al destino confirmado para el panel o la app de mensajes", async () => {
   const page = source("app/page.tsx");
   const ast = ts.createSourceFile("login.tsx", page, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const component = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.modifiers?.some(item => item.kind === ts.SyntaxKind.DefaultKeyword));
@@ -307,7 +385,8 @@ test("login, perfil BODEGA y cambio obligatorio de PIN abren su dashboard solo t
   assert.ok(openDashboard);
   const statements = component.body.statements.filter(node => ts.isVariableStatement(node) && node.declarationList.declarations.some(entry => names.includes(entry.name.getText(ast))));
   const handlersSource = [openDashboard, ...statements].map(node => node.getText(ast)).join("\n");
-  for (const [handlerName, endpoint] of [["login", "/api/login"], ["confirmarPerfil", "/api/login/perfil"], ["confirmarCambioPin", "/api/login/perfil/cambiar-pin"]]) {
+  const cases = [["login", "/api/login"], ["confirmarPerfil", "/api/login/perfil"], ["confirmarCambioPin", "/api/login/perfil/cambiar-pin"]];
+  for (const [handlerName, endpoint, modoChat] of cases.flatMap(item => [[...item, false], [...item, true]])) {
     const documentNavigations = []; const calls = [];
     let finishRequest;
     const request = new Promise(resolve => { finishRequest = resolve; });
@@ -322,13 +401,16 @@ test("login, perfil BODEGA y cambio obligatorio de PIN abren su dashboard solo t
       loginRequestErrorMessage: () => "Error de prueba",
       usuario: "principal", clave: "clave-qa", perfilId: "10", pin: "1234",
       nuevoPin: "9876", confirmarPin: "9876",
+      modoChat, CRM_INTERNAL_MOBILE_PATH: "/mensajes-internos",
     };
     const handlers = new Function(...Object.keys(dependencies), `${handlersSource}; return { ${names.join(",")} };`)(...Object.values(dependencies));
     const operation = handlers[handlerName]();
     assert.deepEqual(documentNavigations, [], handlerName);
     assert.equal(calls[0].path, endpoint);
-    finishRequest({ response: { ok: true }, data: { usuario: { nombre: "Bodega QA", rol: { nombre: "BODEGA" } }, perfil: { id: 10, tipo: "BODEGA" } } });
+    assert.equal(JSON.parse(calls[0].options.body).chatOnly, modoChat ? true : undefined);
+    finishRequest({ response: { ok: true }, data: { ...(modoChat && { chatOnly: true }),
+      usuario: { nombre: "Bodega QA", rol: { nombre: "BODEGA" } }, perfil: { id: 10, tipo: "BODEGA" } } });
     await operation;
-    assert.deepEqual(documentNavigations, ["/dashboard"], handlerName);
+    assert.deepEqual(documentNavigations, [modoChat ? "/mensajes-internos" : "/dashboard"], handlerName);
   }
 });

@@ -2,6 +2,15 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  async headers() {
+    return [{
+      source: "/mensajes-internos/push-sw.js",
+      headers: [
+        { key: "Service-Worker-Allowed", value: "/mensajes-internos" },
+        { key: "Cache-Control", value: "no-cache" },
+      ],
+    }];
+  },
   outputFileTracingIncludes: {
     "/api/proveedores/*/abonos/*/recibo": [
       "./public/pdf-fonts/LiberationSans-Regular.ttf",

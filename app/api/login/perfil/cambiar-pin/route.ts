@@ -5,12 +5,12 @@ import { hashPassword, verifyPassword } from "@/lib/password";
 import {
   createSessionToken,
   getSessionCookieOptions,
-  PENDING_PIN_CHANGE_COOKIE_NAME,
-  PENDING_PROFILE_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   verifyPendingPinChangeToken,
   verifyPendingProfileToken,
 } from "@/lib/session";
+import { clearPendingLoginCookies, crmInternalLoginOriginError, pendingLoginCookies } from "@/lib/crm-internal-login";
+import { startCrmInternalMobileSession } from "@/lib/crm-internal-mobile-session";
 import { createProfileSession } from "@/lib/session-state";
 import { esPerfilBodega, esRolBodega, esSedeBodegaPrincipal } from "@/lib/access-control";
 import {
@@ -18,16 +18,18 @@ import {
   obtenerPerfilesAccesoPorSede,
 } from "@/lib/vendor-profiles";
 
-async function getPendingPinChangeContext() {
+async function getPendingPinChangeContext(chatOnly: boolean) {
   const cookieStore = await cookies();
+  const pendingCookies = pendingLoginCookies(chatOnly);
   const pendingProfile = verifyPendingProfileToken(
-    cookieStore.get(PENDING_PROFILE_COOKIE_NAME)?.value
+    cookieStore.get(pendingCookies.profile)?.value
   );
   const pendingPinChange = verifyPendingPinChangeToken(
-    cookieStore.get(PENDING_PIN_CHANGE_COOKIE_NAME)?.value
+    cookieStore.get(pendingCookies.pinChange)?.value
   );
 
-  if (!pendingProfile || !pendingPinChange) {
+  if (!pendingProfile || !pendingPinChange || Boolean(pendingProfile.chatOnly) !== chatOnly
+    || Boolean(pendingPinChange.chatOnly) !== chatOnly) {
     return null;
   }
 
@@ -47,12 +49,13 @@ async function getPendingPinChangeContext() {
       sede: {
         select: {
           nombre: true,
+          activa: true,
         },
       },
     },
   });
 
-  if (!user || !user.activo) {
+  if (!user || !user.activo || user.sede?.activa === false) {
     return null;
   }
 
@@ -95,9 +98,10 @@ async function getPendingPinChangeContext() {
   };
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
-    const context = await getPendingPinChangeContext();
+    const chatOnly = new URL(req.url).searchParams.get("chatOnly") === "1";
+    const context = await getPendingPinChangeContext(chatOnly);
 
     if (!context) {
       return NextResponse.json(
@@ -110,6 +114,7 @@ export async function GET() {
 
     return NextResponse.json({
       ok: true,
+      ...(chatOnly && { chatOnly: true }),
       usuario: {
         id: context.user.id,
         nombre: context.user.nombre,
@@ -139,7 +144,13 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
-    const context = await getPendingPinChangeContext();
+    const body = (await req.json()) as Record<string, unknown>;
+    const chatOnly = body.chatOnly === true;
+    if (chatOnly) {
+      const originError = crmInternalLoginOriginError(req);
+      if (originError) return originError;
+    }
+    const context = await getPendingPinChangeContext(chatOnly);
 
     if (!context) {
       return NextResponse.json(
@@ -148,7 +159,6 @@ export async function POST(req: Request) {
       );
     }
 
-    const body = (await req.json()) as Record<string, unknown>;
     const nuevoPin = String(body.nuevoPin || "").trim();
     const confirmarPin = String(body.confirmarPin || "").trim();
 
@@ -174,7 +184,7 @@ export async function POST(req: Request) {
     }
 
     await prisma.perfilVendedor.update({
-      where: { id: context.perfil.id },
+      where: { id: context.perfil.id, ...(chatOnly && { activo: true, debeCambiarPin: true, pinHash: context.perfil.pinHash }) },
       data: {
         pinHash: hashPassword(nuevoPin),
         debeCambiarPin: false,
@@ -183,28 +193,19 @@ export async function POST(req: Request) {
 
     const response = NextResponse.json({
       ok: true,
+      ...(chatOnly && { chatOnly: true }),
       mensaje: "PIN actualizado correctamente",
     });
 
-    response.cookies.set(
-      SESSION_COOKIE_NAME,
-      createSessionToken(
-        context.user.id,
-        context.perfil.id,
-        await createProfileSession(context.perfil.id)
-      ),
-      getSessionCookieOptions()
-    );
-    response.cookies.set(PENDING_PROFILE_COOKIE_NAME, "", {
-      ...getSessionCookieOptions(),
-      expires: new Date(0),
-      maxAge: 0,
-    });
-    response.cookies.set(PENDING_PIN_CHANGE_COOKIE_NAME, "", {
-      ...getSessionCookieOptions(),
-      expires: new Date(0),
-      maxAge: 0,
-    });
+    if (chatOnly) await startCrmInternalMobileSession(response, context.user.id, context.perfil.id);
+    else {
+      response.cookies.set(
+        SESSION_COOKIE_NAME,
+        createSessionToken(context.user.id, context.perfil.id, await createProfileSession(context.perfil.id)),
+        getSessionCookieOptions()
+      );
+    }
+    clearPendingLoginCookies(response, chatOnly);
 
     return response;
   } catch (error) {

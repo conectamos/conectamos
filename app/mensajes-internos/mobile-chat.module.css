@@ -1,0 +1,47 @@
+.frame, .welcome { color-scheme: light; color: #11161d; background: #f5f6f8; }
+.frame {
+  display: flex;
+  width: 100%;
+  height: var(--internal-chat-visual-height, 100dvh);
+  min-height: 0;
+  flex-direction: column;
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
+  overflow: hidden;
+}
+.header { position: relative; z-index: 4; flex-shrink: 0; padding: max(8px, env(safe-area-inset-top)) 14px 6px; border-bottom: 1px solid #e2e8f0; background: #fff; }
+.headerRow, .controls { display: flex; align-items: center; gap: 8px; }
+.headerRow { gap: 10px; }
+.controls { position: relative; flex-wrap: wrap; padding-top: 3px; }
+.controls:empty { display: none; }
+.mark { display: grid; width: 42px; height: 42px; flex: 0 0 auto; place-items: center; border-radius: 13px; color: #fff; background: #c40713; }
+.mark svg { width: 24px; height: 24px; }
+.headerIdentity { flex: 1; min-width: 0; }
+.headerIdentity h1, .headerIdentity p { overflow: hidden; margin: 0; text-overflow: ellipsis; white-space: nowrap; }
+.headerIdentity h1 { font-size: 17px; font-weight: 800; line-height: 1.25; }
+.headerIdentity p { margin-top: 2px; color: #475569; font-size: 13px; }
+.session { position: relative; flex: 0 0 auto; }
+.signOut, .install, .signIn { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 7px; padding: 6px 12px; border: 1px solid transparent; border-radius: 10px; color: #334155; background: transparent; font: inherit; font-size: 14px; font-weight: 700; text-decoration: none; cursor: pointer; }
+.signOut:hover, .install:hover { color: #a1121b; background: #fef2f2; }
+.signOut:disabled { cursor: default; opacity: .55; }
+.signOut:focus-visible, .install:focus-visible, .signIn:focus-visible { outline: 2px solid #e30613; outline-offset: 2px; }
+.install svg { width: 18px; height: 18px; }
+.install { list-style: none; }
+.install::-webkit-details-marker { display: none; }
+.installHelp[data-compact="true"][open] .steps, .error { position: absolute; z-index: 4; top: calc(100% + 5px); }
+.installHelp[data-compact="true"][open] .steps { inset-inline-end: 0; width: min(290px, 100%); }
+.steps, .error { padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 10px; color: #334155; background: #fff; font-size: 13px; line-height: 1.5; }
+.steps { text-align: left; }
+.steps p { margin: 0; }
+.steps p + p { margin-top: 6px; }
+.error { inset-inline-end: 0; width: 200px; margin: 0; border-color: #fecaca; color: #991b1b; }
+.welcome { display: grid; min-height: 100dvh; place-items: center; padding: max(24px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
+.welcomeCard { display: grid; width: min(100%, 425px); justify-items: center; padding: 28px 22px 20px; border: 1px solid #e2e8f0; border-radius: 16px; background: #fff; box-shadow: 0 12px 32px rgb(15 23 42 / 6%); text-align: center; }
+.welcomeCard .mark { width: 60px; height: 60px; margin-bottom: 15px; border-radius: 16px; }
+.welcomeCard .mark svg { width: 31px; height: 31px; }
+.welcomeCard .brand { margin: 0 0 4px; color: #a1121b; font-size: 12px; font-weight: 800; letter-spacing: .07em; }
+.welcomeCard h1 { margin: 0; font-size: clamp(25px, 7vw, 32px); font-weight: 850; line-height: 1.12; }
+.welcomeCard > p:not(.brand) { margin: 8px 0 20px; color: #475569; font-size: 15px; }
+.welcomeCard .install { margin: 3px auto 0; }
+.signIn { width: 100%; min-height: 48px; color: #fff; background: #c40713; }
+.signIn:hover { background: #aa0711; }

@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { usePathname } from "next/navigation";
 import styles from "./login.module.css";
 import { LOGIN_NAVIDENO } from "./login-config";
 import { useEffect, useState } from "react";
@@ -9,6 +10,7 @@ import {
   normalizarAvatarPerfil,
 } from "@/lib/profile-avatars";
 import { fetchJsonWithTimeout } from "@/lib/fetch-json-with-timeout";
+import { CRM_INTERNAL_MOBILE_LOGIN, CRM_INTERNAL_MOBILE_PATH } from "@/lib/crm-internal-links";
 
 type PerfilAcceso = {
   id: number;
@@ -41,6 +43,7 @@ type LoginApiPayload = {
   error?: string;
   mensaje?: string;
   ok?: boolean;
+  chatOnly?: boolean;
   requiresProfile?: boolean;
   requiresPinChange?: boolean;
   pendingPinChange?: number | null;
@@ -72,9 +75,9 @@ function loginRequestErrorMessage(error: unknown, fallback: string) {
   return fallback;
 }
 
-function abrirDashboardTrasAutenticar() {
+function abrirDashboardTrasAutenticar(chatOnly = false) {
   // A new document discards route data fetched before the session cookie changed.
-  window.location.replace("/dashboard");
+  window.location.replace(chatOnly ? CRM_INTERNAL_MOBILE_PATH : "/dashboard");
 }
 
 function BrandMark({ compact = false }: { compact?: boolean }) {
@@ -279,6 +282,7 @@ function LoginEyeIcon({ crossed = false }: { crossed?: boolean }) {
 }
 
 export default function Home() {
+  const modoChat = usePathname() === CRM_INTERNAL_MOBILE_LOGIN;
   const [usuario, setUsuario] = useState("");
   const [clave, setClave] = useState("");
   const [pin, setPin] = useState("");
@@ -295,14 +299,15 @@ export default function Home() {
   const [modalModo, setModalModo] = useState<ModalModo | null>(null);
 
   useEffect(() => {
+    const modo = modoChat ? "?chatOnly=1" : "";
     void (async () => {
       try {
         const { response: pendingPinChangeRes, data: pendingPinChangeData } =
-          await fetchLoginApi("/api/login/perfil/cambiar-pin", {
+          await fetchLoginApi(`/api/login/perfil/cambiar-pin${modo}`, {
             cache: "no-store",
           });
 
-        if (pendingPinChangeRes.ok) {
+        if (pendingPinChangeRes.ok && Boolean(pendingPinChangeData.chatOnly) === modoChat) {
           setPasoPerfil(true);
           setPerfiles(
             Array.isArray(pendingPinChangeData.perfiles)
@@ -320,13 +325,13 @@ export default function Home() {
         }
 
         const { response: res, data } = await fetchLoginApi(
-          "/api/login/perfil",
+          `/api/login/perfil${modo}`,
           {
             cache: "no-store",
           }
         );
 
-        if (!res.ok) {
+        if (!res.ok || Boolean(data.chatOnly) !== modoChat) {
           return;
         }
 
@@ -341,7 +346,7 @@ export default function Home() {
         }
       } catch {}
     })();
-  }, []);
+  }, [modoChat]);
 
   const perfilesFiltrados = perfiles.filter((perfil) => {
     const texto = `${perfil.nombre} ${perfil.tipoLabel} ${perfil.tipo}`.toLowerCase();
@@ -414,7 +419,7 @@ export default function Home() {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ usuario, clave }),
+        body: JSON.stringify({ usuario, clave, ...(modoChat && { chatOnly: true }) }),
       });
 
       if (!res.ok) {
@@ -437,7 +442,7 @@ export default function Home() {
 
       setMensaje(`Bienvenido ${data.usuario?.nombre || usuario}`);
 
-      abrirDashboardTrasAutenticar();
+      abrirDashboardTrasAutenticar(data.chatOnly === true);
     } catch (error) {
       setMensaje(
         loginRequestErrorMessage(error, "Error al conectar con el servidor")
@@ -472,6 +477,7 @@ export default function Home() {
           body: JSON.stringify({
             perfilId: Number(perfilId),
             pin,
+            ...(modoChat && { chatOnly: true }),
           }),
         }
       );
@@ -498,7 +504,7 @@ export default function Home() {
 
       setMensaje(data.mensaje || "Acceso correcto");
 
-      abrirDashboardTrasAutenticar();
+      abrirDashboardTrasAutenticar(data.chatOnly === true);
     } catch (error) {
       setMensaje(loginRequestErrorMessage(error, "Error validando el perfil"));
     } finally {
@@ -531,6 +537,7 @@ export default function Home() {
           body: JSON.stringify({
             nuevoPin,
             confirmarPin,
+            ...(modoChat && { chatOnly: true }),
           }),
         }
       );
@@ -552,7 +559,7 @@ export default function Home() {
       );
       setMensaje(data.mensaje || "PIN actualizado correctamente");
 
-      abrirDashboardTrasAutenticar();
+      abrirDashboardTrasAutenticar(data.chatOnly === true);
     } catch (error) {
       setMensaje(loginRequestErrorMessage(error, "Error actualizando el PIN"));
     } finally {
@@ -562,10 +569,23 @@ export default function Home() {
 
   const volverAlInicio = async () => {
     try {
-      await fetchLoginApi("/api/logout", {
-        method: "POST",
-      });
-    } catch {}
+      if (modoChat) {
+        const { response, data } = await fetchLoginApi("/api/login/perfil", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chatOnly: true, cancelPending: true }),
+        });
+        if (!response.ok) {
+          setMensaje(data.error || "No se pudo volver al inicio.");
+          return;
+        }
+      } else await fetchLoginApi("/api/logout", { method: "POST" });
+    } catch (error) {
+      if (modoChat) {
+        setMensaje(loginRequestErrorMessage(error, "No se pudo volver al inicio."));
+        return;
+      }
+    }
 
     setPasoPerfil(false);
     setPerfiles([]);
@@ -810,7 +830,8 @@ export default function Home() {
                     {modalModo === "pin" ? "Ingresa tu PIN para continuar" : "Crea un PIN personal de 4 a 6 dígitos"}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    {modalModo === "pin" ? "Sede activa: " + nombreSedeActual : "Este cambio es obligatorio antes de ingresar al dashboard."}
+                    {modalModo === "pin" ? "Sede activa: " + nombreSedeActual
+                      : modoChat ? "Este cambio es obligatorio antes de abrir Mensajes internos." : "Este cambio es obligatorio antes de ingresar al dashboard."}
                   </p>
                 </div>
 
@@ -959,7 +980,7 @@ export default function Home() {
       <section className={styles.access} aria-labelledby="login-title">
         <div className={styles.card}>
           <div className={styles.brandIcon}><LoginBrandIcon /></div>
-          <h1 id="login-title" className={styles.title}>Iniciar sesión</h1>
+          <h1 id="login-title" className={styles.title}>{modoChat ? "Mensajes internos" : "Iniciar sesión"}</h1>
 
           <form
             className={styles.form}

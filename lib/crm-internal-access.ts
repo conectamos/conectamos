@@ -29,7 +29,7 @@ type Session = {
   sessionKey?: string | null;
 };
 
-export type CrmInternalSession = CrmInternalActor & { userId: number; sedeId: number; sessionKey: string };
+export type CrmInternalSession = CrmInternalActor & { userId: number; sedeId: number; sessionKey: string; mobile?: true };
 
 export function canAccessCrmInternal(session: Session | null | undefined): boolean {
   return Boolean(session && validIdentity(session) && crmInternalRole(session.perfilTipo));
@@ -50,6 +50,11 @@ export function crmInternalSession(session: Session | null | undefined): CrmInte
     profileId: session.perfilId, name: session.perfilNombre || "Usuario", role,
     userId: session.id, sedeId: session.sedeId, sessionKey: session.sessionKey,
   };
+}
+
+export async function getCrmInternalMobileSession(): Promise<CrmInternalSession> {
+  const { getCrmInternalMobileIdentity } = await import("./crm-internal-mobile-session");
+  return { ...crmInternalSession(await getCrmInternalMobileIdentity()), mobile: true };
 }
 
 export async function getCrmInternalSession(): Promise<CrmInternalSession> {

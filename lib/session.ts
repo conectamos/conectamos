@@ -3,6 +3,9 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 export const SESSION_COOKIE_NAME = "session";
 export const PENDING_PROFILE_COOKIE_NAME = "pending_profile_session";
 export const PENDING_PIN_CHANGE_COOKIE_NAME = "pending_profile_pin_change";
+export const CRM_INTERNAL_MOBILE_COOKIE_NAME = "crm_internal_mobile";
+export const CRM_INTERNAL_MOBILE_MAX_AGE = 60 * 60 * 24 * 365;
+export const CRM_INTERNAL_MOBILE_PENDING_MAX_AGE = 15 * 60;
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 export const SESSION_IDLE_TIMEOUT_SECONDS = 60 * 60;
 
@@ -16,13 +19,25 @@ type SessionPayload = {
 type PendingProfilePayload = {
   exp: number;
   userId: number;
+  chatOnly?: true;
 };
 
 type PendingPinChangePayload = {
   exp: number;
   profileId: number;
   userId: number;
+  chatOnly?: true;
 };
+
+type CrmInternalMobilePayload = {
+  scope: "crm-internal-mobile";
+  exp: number;
+  profileId: number;
+  userId: number;
+  sessionKey: string;
+};
+
+type SignedPayload = SessionPayload | PendingProfilePayload | PendingPinChangePayload | CrmInternalMobilePayload;
 
 function getSessionSecret() {
   const secret =
@@ -51,7 +66,7 @@ function sign(value: string) {
 }
 
 function createSignedToken(
-  payload: SessionPayload | PendingProfilePayload | PendingPinChangePayload
+  payload: SignedPayload
 ) {
   const serializedPayload = JSON.stringify(payload);
   const encodedPayload = base64UrlEncode(serializedPayload);
@@ -78,20 +93,22 @@ export function createSessionToken(
   return createSignedToken(payload);
 }
 
-export function createPendingProfileToken(userId: number) {
+export function createPendingProfileToken(userId: number, chatOnly = false) {
   const payload: PendingProfilePayload = {
     userId,
-    exp: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS,
+    exp: Math.floor(Date.now() / 1000) + (chatOnly ? CRM_INTERNAL_MOBILE_PENDING_MAX_AGE : SESSION_MAX_AGE_SECONDS),
+    ...(chatOnly ? { chatOnly: true } : {}),
   };
 
   return createSignedToken(payload);
 }
 
-export function createPendingPinChangeToken(userId: number, profileId: number) {
+export function createPendingPinChangeToken(userId: number, profileId: number, chatOnly = false) {
   const payload: PendingPinChangePayload = {
     userId,
     profileId,
-    exp: Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS,
+    exp: Math.floor(Date.now() / 1000) + (chatOnly ? CRM_INTERNAL_MOBILE_PENDING_MAX_AGE : SESSION_MAX_AGE_SECONDS),
+    ...(chatOnly ? { chatOnly: true } : {}),
   };
 
   return createSignedToken(payload);
@@ -121,10 +138,7 @@ function verifySignedToken(token?: string | null) {
   }
 
   try {
-    const payload = JSON.parse(base64UrlDecode(encodedPayload)) as
-      | SessionPayload
-      | PendingProfilePayload
-      | PendingPinChangePayload;
+    const payload = JSON.parse(base64UrlDecode(encodedPayload)) as SignedPayload;
 
     if (!payload?.userId || !payload?.exp) {
       return null;
@@ -143,7 +157,7 @@ function verifySignedToken(token?: string | null) {
 export function verifySessionToken(token?: string | null) {
   const payload = verifySignedToken(token);
 
-  if (!payload) {
+  if (!payload || "scope" in payload || "chatOnly" in payload) {
     return null;
   }
 
@@ -153,7 +167,7 @@ export function verifySessionToken(token?: string | null) {
 export function verifyPendingProfileToken(token?: string | null) {
   const payload = verifySignedToken(token);
 
-  if (!payload) {
+  if (!payload || "scope" in payload || "profileId" in payload || "sessionKey" in payload) {
     return null;
   }
 
@@ -163,11 +177,24 @@ export function verifyPendingProfileToken(token?: string | null) {
 export function verifyPendingPinChangeToken(token?: string | null) {
   const payload = verifySignedToken(token);
 
-  if (!payload) {
+  if (!payload || "scope" in payload || !("profileId" in payload) || "sessionKey" in payload) {
     return null;
   }
 
   return payload as PendingPinChangePayload;
+}
+
+export function createCrmInternalMobileToken(userId: number, profileId: number, sessionKey: string, expiresAt: Date) {
+  return createSignedToken({ scope: "crm-internal-mobile", userId, profileId, sessionKey, exp: Math.floor(expiresAt.getTime() / 1000) });
+}
+
+export function verifyCrmInternalMobileToken(token?: string | null) {
+  const payload = verifySignedToken(token);
+  return payload && "scope" in payload && payload.scope === "crm-internal-mobile" ? payload : null;
+}
+
+export function getCrmInternalMobileCookieOptions() {
+  return { ...getSessionCookieOptions(), maxAge: CRM_INTERNAL_MOBILE_MAX_AGE };
 }
 
 export function getSessionCookieOptions() {

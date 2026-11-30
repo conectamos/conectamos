@@ -5,12 +5,12 @@ import {
   createPendingPinChangeToken,
   createSessionToken,
   getSessionCookieOptions,
-  PENDING_PIN_CHANGE_COOKIE_NAME,
-  PENDING_PROFILE_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   verifyPendingPinChangeToken,
   verifyPendingProfileToken,
 } from "@/lib/session";
+import { clearPendingLoginCookies, crmInternalLoginOriginError, pendingLoginCookies } from "@/lib/crm-internal-login";
+import { startCrmInternalMobileSession } from "@/lib/crm-internal-mobile-session";
 import { createProfileSession } from "@/lib/session-state";
 import { esRolBodega, esSedeBodegaPrincipal } from "@/lib/access-control";
 import {
@@ -18,12 +18,12 @@ import {
   validarPerfilAccesoPorSede,
 } from "@/lib/vendor-profiles";
 
-async function getPendingUser() {
+async function getPendingUser(chatOnly: boolean) {
   const cookieStore = await cookies();
-  const pendingToken = cookieStore.get(PENDING_PROFILE_COOKIE_NAME)?.value;
+  const pendingToken = cookieStore.get(pendingLoginCookies(chatOnly).profile)?.value;
   const pending = verifyPendingProfileToken(pendingToken);
 
-  if (!pending) {
+  if (!pending || Boolean(pending.chatOnly) !== chatOnly) {
     return null;
   }
 
@@ -54,9 +54,10 @@ async function getPendingUser() {
   return user;
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
-    const user = await getPendingUser();
+    const chatOnly = new URL(req.url).searchParams.get("chatOnly") === "1";
+    const user = await getPendingUser(chatOnly);
 
     if (!user) {
       return NextResponse.json(
@@ -66,9 +67,16 @@ export async function GET() {
     }
 
     const perfiles = await obtenerPerfilesAccesoPorSede(user.sedeId, { soloBodega: esRolBodega(user.rol?.nombre) });
+    if (chatOnly && perfiles.length === 0) {
+      const response = NextResponse.json({ error: "Esta cuenta no tiene un perfil activo para Mensajes internos." }, { status: 403 });
+      clearPendingLoginCookies(response, true);
+      return response;
+    }
+    const pendingPin = verifyPendingPinChangeToken((await cookies()).get(pendingLoginCookies(chatOnly).pinChange)?.value);
 
     return NextResponse.json({
       ok: true,
+      ...(chatOnly && { chatOnly: true }),
       usuario: {
         id: user.id,
         nombre: user.nombre,
@@ -77,10 +85,8 @@ export async function GET() {
         sedeNombre: user.sede?.nombre ?? "Sede sin configurar",
       },
       perfiles,
-      pendingPinChange:
-        verifyPendingPinChangeToken(
-          (await cookies()).get(PENDING_PIN_CHANGE_COOKIE_NAME)?.value
-        )?.profileId ?? null,
+      pendingPinChange: pendingPin?.userId === user.id && Boolean(pendingPin.chatOnly) === chatOnly
+        ? pendingPin.profileId : null,
     });
   } catch (error) {
     console.error("ERROR GET LOGIN PERFIL:", error);
@@ -93,7 +99,18 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
-    const user = await getPendingUser();
+    const body = (await req.json()) as Record<string, unknown>;
+    const chatOnly = body.chatOnly === true;
+    if (chatOnly) {
+      const originError = crmInternalLoginOriginError(req);
+      if (originError) return originError;
+      if (body.cancelPending === true) {
+        const response = NextResponse.json({ ok: true });
+        clearPendingLoginCookies(response, true);
+        return response;
+      }
+    }
+    const user = await getPendingUser(chatOnly);
 
     if (!user) {
       return NextResponse.json(
@@ -102,7 +119,6 @@ export async function POST(req: Request) {
       );
     }
 
-    const body = (await req.json()) as Record<string, unknown>;
     const perfilId = Number(body.perfilId || 0);
     const pin = String(body.pin || "").trim();
 
@@ -138,20 +154,24 @@ export async function POST(req: Request) {
       const response = NextResponse.json({
         ok: true,
         requiresPinChange: true,
+        ...(chatOnly && { chatOnly: true }),
         mensaje: "Debes cambiar tu PIN para continuar",
         perfil,
       });
 
+      const pending = pendingLoginCookies(chatOnly);
       response.cookies.set(
-        PENDING_PIN_CHANGE_COOKIE_NAME,
-        createPendingPinChangeToken(user.id, perfil.id),
-        getSessionCookieOptions()
+        pending.pinChange,
+        createPendingPinChangeToken(user.id, perfil.id, chatOnly),
+        pending.options
       );
-      response.cookies.set(SESSION_COOKIE_NAME, "", {
-        ...getSessionCookieOptions(),
-        expires: new Date(0),
-        maxAge: 0,
-      });
+      if (!chatOnly) {
+        response.cookies.set(SESSION_COOKIE_NAME, "", {
+          ...getSessionCookieOptions(),
+          expires: new Date(0),
+          maxAge: 0,
+        });
+      }
 
       return response;
     }
@@ -159,29 +179,20 @@ export async function POST(req: Request) {
     const response = NextResponse.json({
       ok: true,
       requiresPinChange: false,
+      ...(chatOnly && { chatOnly: true }),
       mensaje: `Bienvenido ${perfil.nombre}`,
       perfil,
     });
 
-    response.cookies.set(
-      SESSION_COOKIE_NAME,
-      createSessionToken(
-        user.id,
-        perfil.id,
-        await createProfileSession(perfil.id)
-      ),
-      getSessionCookieOptions()
-    );
-    response.cookies.set(PENDING_PROFILE_COOKIE_NAME, "", {
-      ...getSessionCookieOptions(),
-      expires: new Date(0),
-      maxAge: 0,
-    });
-    response.cookies.set(PENDING_PIN_CHANGE_COOKIE_NAME, "", {
-      ...getSessionCookieOptions(),
-      expires: new Date(0),
-      maxAge: 0,
-    });
+    if (chatOnly) await startCrmInternalMobileSession(response, user.id, perfil.id);
+    else {
+      response.cookies.set(
+        SESSION_COOKIE_NAME,
+        createSessionToken(user.id, perfil.id, await createProfileSession(perfil.id)),
+        getSessionCookieOptions()
+      );
+    }
+    clearPendingLoginCookies(response, chatOnly);
 
     return response;
   } catch (error) {

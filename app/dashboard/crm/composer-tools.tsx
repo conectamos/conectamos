@@ -14,9 +14,9 @@ export const COMPOSER_EMOJIS = [
   ["📱", "Teléfono"], ["💳", "Tarjeta"], ["💰", "Pago"], ["🙌", "Manos arriba"],
 ] as const;
 type Recording = { file: File; url: string };
-type Props = { conversationId: string; groupId?: string; disabled: boolean; audioDisabled?: boolean; audioAvailable?: boolean; emojiAvailable?:boolean; inline?: boolean; onAudio: (file: File) => void; onEmoji: (emoji: string) => void };
+type Props = { conversationId: string; groupId?: string; disabled: boolean; audioDisabled?: boolean; audioAvailable?: boolean; emojiAvailable?:boolean; inline?: boolean; rawAudio?: boolean; className?: string; onAudio: (file: File) => void; onEmoji: (emoji: string) => void };
 
-export default function AttentionComposerTools({ conversationId, groupId, disabled, audioDisabled, audioAvailable = true, emojiAvailable=true, inline = false, onAudio, onEmoji }: Props) {
+export default function AttentionComposerTools({ conversationId, groupId, disabled, audioDisabled, audioAvailable = true, emojiAvailable=true, inline = false, rawAudio = false, className = "", onAudio, onEmoji }: Props) {
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [phase, setPhase] = useState<"idle" | "requesting" | "recording" | "preparing">("idle");
   const [seconds, setSeconds] = useState(0);
@@ -75,7 +75,7 @@ export default function AttentionComposerTools({ conversationId, groupId, disabl
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       setError("Este navegador no puede grabar. Puedes adjuntar un audio MP3, M4A u OGG desde Archivos."); return;
     }
-    // All browser formats are normalized server-side to OGG/Opus before attachment.
+    // The WhatsApp composer normalizes browser formats to OGG/Opus before attachment.
     const mime = ["audio/ogg;codecs=opus", "audio/webm;codecs=opus", "audio/mp4;codecs=mp4a.40.2", "audio/mp4"]
       .find(type => MediaRecorder.isTypeSupported(type));
     if (!mime) { setError("La grabación no está disponible en este navegador. Adjunta un archivo de audio."); return; }
@@ -122,6 +122,11 @@ export default function AttentionComposerTools({ conversationId, groupId, disabl
   }
   async function attachRecording() {
     if (!recording || disabled || audioDisabled || active.current) return;
+    if (rawAudio) {
+      onAudio(recording.file);
+      clearPreview();
+      return;
+    }
     const currentEpoch = epoch.current; active.current = true; setError(""); setPhase("preparing");
     try {
       let file = recording.file;
@@ -144,7 +149,7 @@ export default function AttentionComposerTools({ conversationId, groupId, disabl
       if (currentEpoch === epoch.current) { active.current = false; controller.current = null; setPhase("idle"); }
     }
   }
-  return <div className={`${styles.tools} ${inline ? styles.inline : ""}`} data-composer-tools ref={tools} onKeyDown={event => {
+  return <div className={`${styles.tools} ${inline ? styles.inline : ""} ${className}`} data-composer-tools ref={tools} onKeyDown={event => {
     if (event.key === "Escape" && emojiOpen) { setEmojiOpen(false); tools.current?.querySelector("button")?.focus(); }
   }}>
     <div className={styles.buttons} data-composer-buttons>

@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
+import { CRM_INTERNAL_MOBILE_PATH, CRM_INTERNAL_MOBILE_LOGIN } from "@/lib/crm-internal-links";
 
 const INACTIVITY_LIMIT_MS = 60 * 60 * 1000;
 const HEARTBEAT_INTERVAL_MS = 60 * 1000;
@@ -13,7 +14,8 @@ export default function SessionActivityGuard() {
 
   useEffect(() => {
     // Public CRM notices must remain readable without a session.
-    if (["/privacidad", "/eliminacion-de-datos", "/crm-captura"].includes(pathname.replace(/\/+$/, ""))) return;
+    if (["/privacidad", "/eliminacion-de-datos", "/crm-captura", CRM_INTERNAL_MOBILE_PATH, CRM_INTERNAL_MOBILE_LOGIN]
+      .includes(pathname.replace(/\/+$/, ""))) return;
     let disposed = false;
     let authState: "unknown" | "active" | "inactive" = "unknown";
     let checkingSession = false;

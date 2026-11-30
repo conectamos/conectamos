@@ -58,7 +58,13 @@
 .directory { display: flex; min-width: 0; min-height: 0; flex-direction: column; border-right: 1px solid var(--border); }
 .directoryHeading { padding: 16px 18px; border-bottom: 1px solid var(--border); }
 .directoryHeading h2 { margin: 0 0 12px; font-size: 18px; font-weight: 800; }
-.directoryHeading label, .composer label { display: block; margin-bottom: 5px; color: #334155; font-size: 13px; font-weight: 700; }
+.directorySwitch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 10px; padding: 4px; border-radius: 12px; background: #eef2f6; }
+.directorySwitch button { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 6px; padding: 0 7px; border: 1px solid transparent; border-radius: 9px; color: var(--muted); background: transparent; font-weight: 700; cursor: pointer; }
+.directorySwitch button:where(:hover, [aria-pressed="true"]) { color: var(--ink); background: var(--surface); }
+.directorySwitch button[aria-pressed="true"] { border-color: var(--border); color: #a40813; box-shadow: 0 1px 3px #0f172a12; }
+.directorySwitch button svg { width: 16px; height: 16px; flex: 0 0 16px; }
+.directoryEmpty { display: grid; justify-items: center; gap: 8px; padding: 28px 12px; text-align: center; color: var(--muted); }
+.directoryEmpty p { margin: 0; }
 .searchField {
   display: flex;
   min-height: 44px;
@@ -142,7 +148,7 @@
 .history:focus-visible { outline-offset: -4px; }
 .history .placeholder { height: 100%; min-height: 144px; background: transparent; }
 .older { margin: 0 0 10px; text-align: center; }
-.older p, .sendError { margin: 6px 0; color: #991b1b; font-size: 13px; }
+.older p { margin: 6px 0; color: #991b1b; font-size: 13px; }
 .messages { max-width: 880px; margin: 0 auto; padding: 0; list-style: none; }
 .messageItem { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; }
 .day { align-self: center; margin: 4px 0; padding: 4px 9px; border-radius: 999px; color: #475569; background: #e9eef4; font-size: 12px; }
@@ -151,22 +157,6 @@
 .bubble strong { color: #334155; font-size: 12px; font-weight: 800; }
 .bubble p { margin: 2px 0 3px; white-space: pre-wrap; }
 .bubble footer { display: flex; justify-content: end; gap: 8px; color: var(--muted); font-size: 12px; }
-.composer { min-width: 0; padding: 10px 18px; border-top: 1px solid var(--border); }
-.composerControls { display: flex; align-items: end; gap: 8px; }
-.composer textarea {
-  flex: 1;
-  min-height: 44px;
-  min-width: 0;
-  max-height: 125px;
-  padding: 9px 10px;
-  resize: vertical;
-  border: 1px solid #cbd5e1;
-  border-radius: 10px;
-  color: inherit;
-  background: var(--surface);
-  font-size: 16px;
-}
-.composer textarea:disabled { color: var(--muted); background: var(--background); }
 
 @media (max-width: 660px) {
   .topbar { min-height: 54px; padding: 5px 12px; }
@@ -186,9 +176,6 @@
   .threadHeader h2 { font-size: 16px; }
   .threadHeader > .avatar { width: 34px; height: 34px; flex-basis: 34px; }
   .history { padding-inline: 8px; }
-  .composer { padding: 8px 10px; }
-  .composerControls button { padding-inline: 9px; }
-  .composerControls button svg { display: none; }
 }
 
 .shell[data-compact="true"] {
@@ -215,6 +202,11 @@
   box-shadow: none;
 }
 .shell[data-compact="true"] .directory { border-right: 0; }
+.shell[data-standalone="true"] { flex: 1; min-height: 0; overflow: hidden; }
+.shell[data-standalone="true"] .main { display: flex; flex: 1; min-height: 0; flex-direction: column; padding: 0; }
+.shell[data-standalone="true"] .heading { display: none; }
+.shell[data-standalone="true"] .workspace { flex: 1; width: 100%; min-height: 0; height: auto; border: 0; border-radius: 0; box-shadow: none; }
+.shell[data-standalone="true"] .notice { margin: 8px; }
 .shell[data-compact="true"] .workspace[data-selected="true"] .directory { display: none; }
 .shell[data-compact="true"] .directoryHeading { padding: 12px; }
 .shell[data-compact="true"] .directoryHeading h2 { margin-bottom: 6px; font-size: 16px; }
@@ -225,6 +217,4 @@
 .shell[data-compact="true"] .threadHeader > .avatar { width: 34px; height: 34px; flex-basis: 34px; }
 .shell[data-compact="true"] .threadHeader h2 { font-size: 16px; }
 .shell[data-compact="true"] .threadHeader :is(h2, p) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.shell[data-compact="true"] :is(.history, .composer) { padding-inline: 10px; }
-.shell[data-compact="true"] .composerControls button { padding-inline: 10px; }
-.shell[data-compact="true"] .composerControls button svg { display: none; }
+.shell[data-compact="true"] .history { padding-inline: 10px; }

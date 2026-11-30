@@ -7,25 +7,30 @@ import { compile, hookProbe } from "./helpers/crm-ui-harness.mjs";
 const fullPage = "/dashboard/crm/mensajes";
 const actor = { profileId: 12, name: "Operaciones de prueba", role: "support" };
 const PrivateWorkspace = () => null;
-const UnreadBadge = () => null;
 const DashboardIcon = () => null;
 
-function bubbleProbe() {
+function bubbleProbe({ standalone = false, unread = 2, notice = null } = {}) {
   let pathname = "/dashboard";
-  const probe = hookProbe("app/dashboard/crm/mensajes/chat-bubble.tsx", { actor }, {}, {
+  const acknowledged = [];
+  const probe = hookProbe("app/dashboard/crm/mensajes/chat-bubble.tsx", { actor, standalone }, {}, {
     window: { visualViewport: null },
   }, [], "default", {
     "next/dynamic": () => PrivateWorkspace,
     "next/navigation": { usePathname: () => pathname },
     "@/app/dashboard/_components/dashboard-icon": DashboardIcon,
-    "../internal-unread": UnreadBadge,
+    "./mobile-chat-qr": () => null,
+    "./use-internal-notifications": { useInternalNotifications(profileId) {
+      assert.equal(profileId, actor.profileId);
+      return { unread, notice, enableDesktopAlerts: () => acknowledged.push("desktop"), dismissNotice: () => acknowledged.push("dismiss") };
+    } },
   });
   return {
     ...probe,
     launcher: () => probe.nodes(node => node.type === "button" && node.props["aria-haspopup"] === "dialog")[0],
     panel: () => probe.nodes(node => node.props?.role === "dialog")[0],
     workspace: () => probe.nodes(node => node.type === PrivateWorkspace)[0],
-    badge: () => probe.nodes(node => node.type === UnreadBadge)[0],
+    badge: () => probe.nodes(node => node.type === "span" && node.props.id?.endsWith("-unread"))[0],
+    acknowledged,
     navigate(next) { pathname = next; },
   };
 }
@@ -37,7 +42,7 @@ test("la burbuja monta el chat al abrirlo y conserva su panel al minimizarlo y v
   firstLauncher.props.ref.current = { focus: () => focus.push("launcher") };
   assert.equal(firstLauncher.props["aria-expanded"], false);
   assert.equal(probe.workspace(), undefined);
-  assert.equal(probe.badge().props.profileId, actor.profileId);
+  assert.equal(probe.badge().props["aria-label"], "2 mensajes sin leer");
 
   firstLauncher.props.onClick();
   const openedPanel = probe.panel();
@@ -75,14 +80,22 @@ test("la pantalla completa oculta la burbuja y suspende la actividad del panel f
   const probe = bubbleProbe();
   probe.launcher().props.onClick();
   probe.navigate(fullPage);
-  assert.equal(probe.tree().props.hidden, true);
+  assert.equal(probe.launcher().props.hidden, true);
   assert.equal(probe.panel().props.hidden, true);
   assert.equal(probe.workspace().props.active, false);
-  assert.equal(probe.badge(), undefined);
   probe.navigate("/dashboard/crm");
-  assert.equal(probe.tree().props.hidden, false);
+  assert.equal(probe.launcher().props.hidden, false);
   assert.equal(probe.workspace().props.active, true);
-  assert.equal(probe.badge().props.profileId, actor.profileId);
+  assert.equal(probe.badge().props.hidden, false);
+});
+
+test("el aviso visual permanece disponible en la app de chat sin mostrar una segunda burbuja", () => {
+  const probe = bubbleProbe({ standalone: true, unread: 1, notice: { id: 1, text: "Nuevo mensaje interno" } });
+  assert.equal(probe.launcher().props.hidden, true);
+  assert.equal(probe.nodes(node => node.props.role === "alert")[0].props.children, "Nuevo mensaje interno");
+  assert.equal(probe.nodes(node => node.type === "button" && node.props.children === "Abrir").length, 0);
+  probe.nodes(node => node.props["aria-label"] === "Cerrar aviso")[0].props.onClick();
+  assert.deepEqual(probe.acknowledged, ["dismiss"]);
 });
 
 test("dashboard monta una sola burbuja para cada perfil elegible y expone únicamente su identidad pública", async () => {

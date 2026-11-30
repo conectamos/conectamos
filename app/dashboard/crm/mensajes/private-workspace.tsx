@@ -3,19 +3,17 @@
 import Link from "next/link";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
+import { CRM_INTERNAL_MOBILE_PATH } from "@/lib/crm-internal-links";
 import { CRM_INTERNAL_ROLE_LABELS, type CrmInternalActor, type CrmInternalDetail, type CrmInternalMessage, type CrmInternalPeer } from "@/lib/crm-internal-types";
 import { Button } from "../crm-ui";
+import InternalComposer, { EMPTY_INTERNAL_DRAFT, InternalMessageBody, type InternalDraft } from "./internal-composer";
 import styles from "./private-workspace.module.css";
 
 const ENDPOINT = "/api/crm/internos";
 const REFRESH_MS = 8_000;
-const MAX_MESSAGE_LENGTH = 4_096;
 const dayFormat = new Intl.DateTimeFormat("es-CO", { dateStyle: "long", timeZone: "America/Bogota" });
 const timeFormat = new Intl.DateTimeFormat("es-CO", { hour: "2-digit", minute: "2-digit", timeZone: "America/Bogota" });
 const shortDateFormat = new Intl.DateTimeFormat("es-CO", { day: "numeric", month: "short", timeZone: "America/Bogota" });
-
-type Draft = { text: string; requestId: string | null };
-const EMPTY_DRAFT: Draft = { text: "", requestId: null };
 
 class RequestError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
@@ -27,14 +25,18 @@ async function requestInternal<T>(profileId: number, query: string, options: Req
   const abort = () => operation.abort();
   if (signal?.aborted) abort();
   signal?.addEventListener("abort", abort, { once: true });
-  const timer = window.setTimeout(abort, 15_000);
+  const timer = window.setTimeout(abort, init.body instanceof FormData ? 90_000 : 15_000);
   try {
     const response = await fetch(`${ENDPOINT}${query}`, {
       ...init,
       cache: "no-store",
       credentials: "same-origin",
       signal: operation.signal,
-      headers: { "X-CRM-Internal-Profile": String(profileId), ...(init.body ? { "Content-Type": "application/json" } : {}) },
+      headers: {
+        "X-CRM-Internal-Profile": String(profileId),
+        ...(window.location?.pathname === CRM_INTERNAL_MOBILE_PATH ? { "X-CRM-Internal-Scope": "mobile" } : {}),
+        ...(typeof init.body === "string" ? { "Content-Type": "application/json" } : {}),
+      },
     });
     const body = await response.json().catch(() => null);
     if (!response.ok) throw new RequestError(typeof body?.error === "string" ? body.error : "No se pudo completar la solicitud.", response.status,
@@ -78,6 +80,7 @@ function denied(error: unknown) { return error instanceof RequestError && (error
 function initials(name: string) { return name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase(); }
 function searchKey(value: string) { return value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("es-CO"); }
 function peerContext(peer: CrmInternalPeer) { return [CRM_INTERNAL_ROLE_LABELS[peer.role], ...peer.sites].join(" · "); }
+const attachmentPreviews = { image: "Imagen", audio: "Audio", video: "Video", document: "Archivo", sticker: "Sticker" };
 
 function mergeLatest(current: CrmInternalDetail | null, latest: CrmInternalDetail): CrmInternalDetail {
   if (!current?.messages.length) return latest;
@@ -95,15 +98,17 @@ function mergeLatest(current: CrmInternalDetail | null, latest: CrmInternalDetai
   return { messages: [...current.messages.slice(0, first), ...recent, ...current.messages.slice(last + 1)], nextCursor: current.nextCursor };
 }
 
-export default function CrmPrivateWorkspace({ actor, compact = false, active = true }: {
+export default function CrmPrivateWorkspace({ actor, compact = false, active = true, standalone = false }: {
   actor: CrmInternalActor;
   compact?: boolean;
   active?: boolean;
+  standalone?: boolean;
 }) {
   const [peers, setPeers] = useState<CrmInternalPeer[] | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [view, setView] = useState<"chats" | "people">("chats");
   const [query, setQuery] = useState("");
-  const [drafts, setDrafts] = useState<Record<number, Draft>>({});
+  const [drafts, setDrafts] = useState<Record<number, InternalDraft>>({});
   const [error, setError] = useState("");
   const [accessError, setAccessError] = useState("");
   const [removedNotice, setRemovedNotice] = useState("");
@@ -133,7 +138,7 @@ export default function CrmPrivateWorkspace({ actor, compact = false, active = t
     setRemovedNotice(message);
     refreshDirectory();
   }, [refreshDirectory]);
-  const changeDraft = useCallback((peerId: number, value: Draft) => {
+  const changeDraft = useCallback((peerId: number, value: InternalDraft) => {
     if (!blocked.current) setDrafts(previous => ({ ...previous, [peerId]: value }));
   }, []);
   const loadPeers = useCallback(async (signal: AbortSignal) => {
@@ -155,17 +160,36 @@ export default function CrmPrivateWorkspace({ actor, compact = false, active = t
 
   const filtered = useMemo(() => {
     const key = searchKey(query.trim());
-    return (peers ?? []).filter(peer => searchKey(`${peer.name} ${peerContext(peer)}`).includes(key));
-  }, [peers, query]);
+    return (peers ?? []).filter(peer => Boolean(peer.lastMessage) === (view === "chats")
+      && searchKey(`${peer.name} ${peerContext(peer)}`).includes(key));
+  }, [peers, query, view]);
 
-  return <div className={styles.shell} data-compact={compact || undefined}>
-    {!compact && <header className={styles.topbar}>
+  function showList(next: typeof view) {
+    setView(next);
+    setQuery("");
+  }
+
+  function onSent(message: CrmInternalMessage) {
+    if (view === "people") showList("chats");
+    if (selected) {
+      const text = message.text || (message.attachment ? attachmentPreviews[message.attachment.kind] : "");
+      setPeers(current => {
+        const updated = current?.find(peer => peer.id === selected.id);
+        if (!updated || !current || updated.lastMessage && updated.lastMessage.createdAt > message.createdAt) return current;
+        return [{ ...updated, lastMessage: { text, createdAt: message.createdAt } }, ...current.filter(peer => peer.id !== selected.id)];
+      });
+    }
+    refreshDirectory();
+  }
+
+  return <div className={styles.shell} data-compact={compact || undefined} data-standalone={standalone || undefined}>
+    {!compact && !standalone && <header className={styles.topbar}>
       <Link className={styles.returnLink} href={backHref}><DashboardIcon name="arrow" />{actor.role === "seller" ? "Volver al CRM" : "Volver al inicio"}</Link>
       <p><DashboardIcon name="message" /><strong>CONECTAMOS</strong><span>CRM</span></p>
     </header>}
 
     <Content className={styles.main}>
-      {!compact && <div className={styles.heading}>
+      {!compact && !standalone && <div className={styles.heading}>
         <div><h1>Mensajes internos</h1><p>Conversaciones privadas de CONECTAMOS.</p></div>
         {!accessError && <Button variant="secondary" onClick={() => { refreshDirectory(); setManualRevision(value => value + 1); }}><DashboardIcon name="refresh" />Actualizar</Button>}
       </div>}
@@ -173,18 +197,27 @@ export default function CrmPrivateWorkspace({ actor, compact = false, active = t
       {accessError ? <div className={styles.notice} role="alert"><DashboardIcon name="lock" />{accessError}</div> : <>
         {removedNotice && <p className={styles.notice} role="status">{removedNotice}</p>}
         <div className={styles.workspace} data-selected={Boolean(selected)}>
-          <aside className={styles.directory} aria-label="Directorio de mensajes">
+          <aside className={styles.directory} aria-label="Bandeja de mensajes internos">
             <div className={styles.directoryHeading}>
-              <h2 ref={directoryTitle} tabIndex={compact ? -1 : undefined}>Personas</h2>
-              <label htmlFor={searchId}>Buscar persona</label>
+              <h2 ref={directoryTitle} tabIndex={-1}>{view === "chats" ? "Chats" : "Nuevo chat"}</h2>
+              <div className={styles.directorySwitch} role="group" aria-label="Vista de mensajes internos">
+                <button type="button" aria-pressed={view === "chats"} onClick={() => showList("chats")}><DashboardIcon name="message" /> Chats</button>
+                <button type="button" aria-pressed={view === "people"} onClick={() => showList("people")}><DashboardIcon name="plus" /> Nuevo chat</button>
+              </div>
+              <label className={styles.screenReaderOnly} htmlFor={searchId}>{view === "chats" ? "Buscar chat" : "Buscar persona"}</label>
               <div className={styles.searchField}>
                 <DashboardIcon name="search" />
-                <input ref={searchInput} id={searchId} type="search" placeholder="Nombre, cargo o sede" maxLength={120} value={query} onChange={event => setQuery(event.target.value)} />
+                <input ref={searchInput} id={searchId} type="search" placeholder={view === "chats" ? "Buscar chat" : "Nombre, cargo o sede"} maxLength={120} value={query} onChange={event => setQuery(event.target.value)} />
               </div>
             </div>
             {error && <p className={styles.directoryNotice} role="alert">{error}</p>}
-            {!peers && !error && <p className={styles.directoryNotice} role="status">Cargando directorio…</p>}
-            {peers && !filtered.length && <p className={styles.directoryNotice}>{query.trim() ? "No encontramos coincidencias." : "No hay personas disponibles."}</p>}
+            {!peers && !error && <p className={styles.directoryNotice} role="status">Cargando…</p>}
+            {peers && !filtered.length && (query.trim() || view === "people"
+              ? <p className={styles.directoryNotice}>{query.trim() ? "No encontramos coincidencias." : peers.length ? "Ya tienes chats con todas las personas disponibles." : "No hay personas disponibles."}</p>
+              : <div className={styles.directoryEmpty}>
+                <p>Aún no tienes chats.</p>
+                <Button variant="secondary" onClick={() => { showList("people"); searchInput.current?.focus(); }}>Buscar a un compañero</Button>
+              </div>)}
             {!!filtered.length && <ul className={styles.peerList}>
               {filtered.map(peer => <li key={peer.id}>
                 <button type="button" className={styles.peer} aria-current={selectedId === peer.id ? "true" : undefined} onClick={() => { setSelectedId(peer.id); setRemovedNotice(""); }}>
@@ -203,10 +236,10 @@ export default function CrmPrivateWorkspace({ actor, compact = false, active = t
             </ul>}
           </aside>
 
-          {selected ? <PrivateThread key={selected.id} actor={actor} peer={selected} draft={drafts[selected.id] ?? EMPTY_DRAFT} compact={compact} visible={visible} revision={manualRevision}
-            changeDraft={changeDraft} loseAccess={loseAccess} losePeer={losePeer} refreshDirectory={refreshDirectory}
-            onBack={() => { setSelectedId(null); window.requestAnimationFrame(() => (compact ? directoryTitle.current : searchInput.current)?.focus()); }} /> : !compact && <div className={styles.placeholder}>
-            <span><DashboardIcon name="message" /></span><h2>Abre un chat privado</h2><p>Elige a una persona del directorio para enviarle un mensaje o consultar la conversación.</p>
+          {selected ? <PrivateThread key={selected.id} actor={actor} peer={selected} draft={drafts[selected.id] ?? EMPTY_INTERNAL_DRAFT} visible={visible} revision={manualRevision}
+            changeDraft={changeDraft} loseAccess={loseAccess} losePeer={losePeer} refreshDirectory={refreshDirectory} onSent={onSent}
+            onBack={() => { setSelectedId(null); window.requestAnimationFrame(() => directoryTitle.current?.focus()); }} /> : !compact && <div className={styles.placeholder}>
+            <span><DashboardIcon name="message" /></span><h2>Abre un chat privado</h2><p>Elige un chat o busca a un compañero en Nuevo chat.</p>
           </div>}
         </div>
       </>}
@@ -214,17 +247,17 @@ export default function CrmPrivateWorkspace({ actor, compact = false, active = t
   </div>;
 }
 
-function PrivateThread({ actor, peer, draft, compact, visible, revision, changeDraft, loseAccess, losePeer, refreshDirectory, onBack }: {
+function PrivateThread({ actor, peer, draft, visible, revision, changeDraft, loseAccess, losePeer, refreshDirectory, onSent, onBack }: {
   actor: CrmInternalActor;
   peer: CrmInternalPeer;
-  draft: Draft;
-  compact: boolean;
+  draft: InternalDraft;
   visible: boolean;
   revision: number;
-  changeDraft: (peerId: number, draft: Draft) => void;
+  changeDraft: (peerId: number, draft: InternalDraft) => void;
   loseAccess: (message: string) => void;
   losePeer: (peerId: number, message: string) => void;
   refreshDirectory: () => void;
+  onSent: (message: CrmInternalMessage) => void;
   onBack: () => void;
 }) {
   const [detail, setDetail] = useState<CrmInternalDetail | null>(null);
@@ -242,7 +275,6 @@ function PrivateThread({ actor, peer, draft, compact, visible, revision, changeD
   const scrollAnchor = useRef<{ height: number; top: number; oldestId: string } | null>(null);
   const threadId = useId();
   const threadTitleId = `${threadId}-title`;
-  const messageInputId = `${threadId}-message`;
   const query = `?peerId=${peer.id}`;
 
   useEffect(() => {
@@ -320,23 +352,33 @@ function PrivateThread({ actor, peer, draft, compact, visible, revision, changeD
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.text.trim();
-    if (!text || !detail || sendRequest.current) return;
+    if ((!text && !draft.attachment) || !detail || sendRequest.current) return;
     const operation = new AbortController();
     const requestId = draft.requestId ?? crypto.randomUUID();
+    let body: FormData | string;
+    if (draft.attachment && "file" in draft.attachment) {
+      body = new FormData();
+      body.set("peerId", String(peer.id));
+      body.set("text", text);
+      body.set("requestId", requestId);
+      body.set("file", draft.attachment.file);
+    } else {
+      body = JSON.stringify({ peerId: peer.id, text, requestId, stickerId: draft.attachment?.stickerId });
+    }
     sendRequest.current = operation;
-    changeDraft(peer.id, { text: draft.text, requestId });
+    changeDraft(peer.id, { ...draft, requestId });
     setSending(true);
     setSendError("");
     try {
       const result = await requestInternal<{ message: CrmInternalMessage }>(actor.profileId, "", {
-        method: "POST", body: JSON.stringify({ peerId: peer.id, text, requestId }), signal: operation.signal,
+        method: "POST", body, signal: operation.signal,
       });
       if (operation.signal.aborted) return;
       setAtLatest(true);
       setDetail(current => current && !current.messages.some(message => message.id === result.message.id)
         ? { ...current, messages: [...current.messages, result.message] } : current);
-      changeDraft(peer.id, EMPTY_DRAFT);
-      refreshDirectory();
+      changeDraft(peer.id, EMPTY_INTERNAL_DRAFT);
+      onSent(result.message);
     } catch (failure) {
       if (!operation.signal.aborted && !handleFailure(failure, true)) setSendError(describeError(failure));
     } finally {
@@ -347,7 +389,7 @@ function PrivateThread({ actor, peer, draft, compact, visible, revision, changeD
 
   return <section className={styles.thread} aria-labelledby={threadTitleId}>
     <header className={styles.threadHeader}>
-      <Button className={styles.mobileBack} variant="ghost" aria-label={compact ? "Volver al directorio" : undefined} onClick={onBack}><DashboardIcon name="arrow" />{compact ? "Atrás" : "Personas"}</Button>
+      <Button className={styles.mobileBack} variant="ghost" aria-label="Volver a la lista" onClick={onBack}><DashboardIcon name="arrow" />Atrás</Button>
       <span className={styles.avatar} aria-hidden="true">{initials(peer.name)}</span>
       <div><h2 id={threadTitleId} ref={heading} tabIndex={-1}>{peer.name}</h2><p>{peerContext(peer)}</p></div>
     </header>
@@ -372,7 +414,10 @@ function PrivateThread({ actor, peer, draft, compact, visible, revision, changeD
             {(!previous || dayFormat.format(new Date(previous.createdAt)) !== day) && <span className={styles.day}>{day}</span>}
             <article className={styles.bubble} data-own={own}>
               <strong>{own ? actor.name : peer.name}</strong>
-              <p>{message.text}</p>
+              <InternalMessageBody message={message} onMediaLoad={() => {
+                const area = scrollArea.current;
+                if (area && visible && atLatest) area.scrollTop = area.scrollHeight;
+              }} />
               <footer><time dateTime={message.createdAt}>{timeFormat.format(new Date(message.createdAt))}</time>{own && <span>{message.readAt ? "Leído" : "Enviado"}</span>}</footer>
             </article>
           </li>;
@@ -380,16 +425,7 @@ function PrivateThread({ actor, peer, draft, compact, visible, revision, changeD
       </ol>}
     </div>
 
-    <form className={styles.composer} onSubmit={event => void send(event)}>
-      <label htmlFor={messageInputId}>Mensaje para {peer.name}</label>
-      {sendError && <p className={styles.sendError} role="alert">{sendError}</p>}
-      <div className={styles.composerControls}>
-        <textarea id={messageInputId} rows={2} maxLength={MAX_MESSAGE_LENGTH} placeholder="Escribe un mensaje…" disabled={sending || !detail} value={draft.text} onChange={event => {
-          changeDraft(peer.id, { text: event.target.value, requestId: null });
-          setSendError("");
-        }} />
-        <Button type="submit" disabled={sending || !detail || !draft.text.trim()}><DashboardIcon name="send" />{sending ? "Enviando…" : "Enviar"}</Button>
-      </div>
-    </form>
+    <InternalComposer peerId={peer.id} peerName={peer.name} draft={draft} disabled={sending || !detail || !visible} sending={sending} sendError={sendError}
+      onSubmit={send} onChange={value => { changeDraft(peer.id, value); setSendError(""); }} />
   </section>;
 }

@@ -1,0 +1,24 @@
+.control {
+  color: #344054;
+  font: 700 13px / 1.35 Arial, Helvetica, sans-serif;
+}
+
+.control button {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  color: inherit;
+  background: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.control button:hover, .control button[aria-pressed="true"] { border-color: #d10919; color: #b00513; background: #fef2f2; }
+.control button:disabled { opacity: .65; cursor: wait; }
+.control button:focus-visible { outline: 3px solid #e30613; outline-offset: 3px; }
+.control svg { width: 17px; height: 17px; }
+.control p { margin: 5px 0 0; }

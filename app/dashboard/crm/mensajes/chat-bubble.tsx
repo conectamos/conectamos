@@ -6,7 +6,8 @@ import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import type { CrmInternalActor } from "@/lib/crm-internal-types";
-import CrmInternalUnread from "../internal-unread";
+import MobileChatQr from "./mobile-chat-qr";
+import { useInternalNotifications } from "./use-internal-notifications";
 import styles from "./chat-bubble.module.css";
 
 const PrivateWorkspace = dynamic(() => import("./private-workspace"), {
@@ -15,14 +16,15 @@ const PrivateWorkspace = dynamic(() => import("./private-workspace"), {
 
 const fullPage = "/dashboard/crm/mensajes";
 
-export default function CrmInternalChatBubble({ actor }: { actor: CrmInternalActor }) {
+export default function CrmInternalChatBubble({ actor, standalone = false }: { actor: CrmInternalActor; standalone?: boolean }) {
   const pathname = usePathname();
   const [state, setState] = useState<"closed" | "open" | "minimized">("closed");
+  const { unread, notice, enableDesktopAlerts, dismissNotice } = useInternalNotifications(actor.profileId, standalone);
   const panelId = useId();
   const dock = useRef<HTMLDivElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
   const minimizeButton = useRef<HTMLButtonElement>(null);
-  const fullPageOpen = pathname === fullPage;
+  const fullPageOpen = standalone || pathname === fullPage;
   const open = state === "open" && !fullPageOpen;
 
   useEffect(() => {
@@ -57,7 +59,15 @@ export default function CrmInternalChatBubble({ actor }: { actor: CrmInternalAct
     launcher.current?.focus();
   }
 
-  return <div ref={dock} className={styles.dock} hidden={fullPageOpen} data-crm={pathname === "/dashboard/crm"}>
+  return <div ref={dock} className={styles.dock} data-crm={pathname === "/dashboard/crm"}>
+    {notice && <div key={notice.id} className={styles.notice} data-open={open || fullPageOpen}>
+      <DashboardIcon name="bell" />
+      <span role="alert">{notice.text}</span>
+      {!open && !fullPageOpen && <button type="button" onClick={() => { dismissNotice(); setState("open"); }}>Abrir</button>}
+      <button type="button" onClick={dismissNotice} title="Cerrar aviso" aria-label="Cerrar aviso">
+        <DashboardIcon name="close" />
+      </button>
+    </div>}
     {state !== "closed" && <section
       id={panelId}
       className={styles.panel}
@@ -73,6 +83,15 @@ export default function CrmInternalChatBubble({ actor }: { actor: CrmInternalAct
     >
       <header className={styles.header}>
         <h2 id={`${panelId}-title`}><DashboardIcon name="message" /> Mensajes internos</h2>
+        <button
+          type="button"
+          title="Probar sonido y activar avisos de escritorio"
+          aria-label="Probar sonido y activar avisos de escritorio"
+          onClick={() => void enableDesktopAlerts()}
+        >
+          <DashboardIcon name="bell" />
+        </button>
+        <MobileChatQr />
         <Link className={styles.expand} href={fullPage} title="Abrir en pantalla completa" aria-label="Abrir Mensajes internos en pantalla completa">
           <DashboardIcon name="arrow" />
         </Link>
@@ -88,14 +107,19 @@ export default function CrmInternalChatBubble({ actor }: { actor: CrmInternalAct
       className={styles.launcher}
       aria-label={open ? "Minimizar mensajes internos" : "Abrir mensajes internos"}
       aria-controls={state === "closed" ? undefined : panelId}
-      aria-describedby={`${panelId}-unread`}
+      aria-describedby={unread > 0 ? `${panelId}-unread` : undefined}
       aria-expanded={open}
       aria-haspopup="dialog"
+      hidden={fullPageOpen}
+      data-alert={!!notice}
       title={open ? "Minimizar mensajes internos" : "Mensajes internos"}
       onClick={() => open ? minimize() : setState("open")}
     >
       <DashboardIcon name={open ? "chevron" : "message"} />
-      {!fullPageOpen && <CrmInternalUnread profileId={actor.profileId} className={styles.unread} id={`${panelId}-unread`} />}
+      <span id={`${panelId}-unread`} className={styles.unread} hidden={unread === 0}
+        aria-label={`${unread} ${unread === 1 ? "mensaje sin leer" : "mensajes sin leer"}`}>
+        {unread > 99 ? "99+" : unread}
+      </span>
     </button>
   </div>;
 }
