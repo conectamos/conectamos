@@ -8,7 +8,14 @@ function financialReset(pathname) {
   const source = ts.transpileModule(readFileSync("app/_components/financial-access-reset.tsx", "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const imports = { react: { useEffect: callback => effects.push(callback) }, "next/navigation": { usePathname: () => pathname } };
+  const imports = {
+    react: { useEffect: callback => effects.push(callback) },
+    "next/navigation": { usePathname: () => pathname },
+    "@/lib/crm-internal-links": {
+      CRM_INTERNAL_MOBILE_PATH: "/mensajes-internos",
+      CRM_INTERNAL_MOBILE_LOGIN: "/mensajes-internos/ingresar",
+    },
+  };
   new Function("require", "module", "exports", "fetch", source)(name => {
     assert.ok(name in imports, `Unexpected dependency: ${name}`);
     return imports[name];
@@ -19,6 +26,7 @@ function financialReset(pathname) {
 
 test("leer un aviso público no borra la cookie financiera ni cambia las excepciones financieras vigentes", () => {
   for (const path of ["/privacidad", "/privacidad/", "/eliminacion-de-datos", "/eliminacion-de-datos/",
+    "/mensajes-internos", "/mensajes-internos/ingresar",
     "/dashboard/financiero", "/dashboard/financiero/cartera", "/dashboard/analitico", "/dashboard/analitico/ventas"]) {
     assert.deepEqual(financialReset(path), [], path);
   }

@@ -188,9 +188,14 @@ export function createCrmInternalMobileToken(userId: number, profileId: number, 
   return createSignedToken({ scope: "crm-internal-mobile", userId, profileId, sessionKey, exp: Math.floor(expiresAt.getTime() / 1000) });
 }
 
-export function verifyCrmInternalMobileToken(token?: string | null) {
+export function verifyCrmInternalMobileToken(token?: string | null): CrmInternalMobilePayload | null {
   const payload = verifySignedToken(token);
-  return payload && "scope" in payload && payload.scope === "crm-internal-mobile" ? payload : null;
+  if (!payload || !("scope" in payload) || payload.scope !== "crm-internal-mobile"
+    || !("profileId" in payload) || typeof payload.profileId !== "number" || !Number.isSafeInteger(payload.profileId) || payload.profileId < 1
+    || !("sessionKey" in payload) || typeof payload.sessionKey !== "string"
+    || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(payload.sessionKey)) return null;
+  const { exp, userId, profileId, sessionKey } = payload;
+  return { scope: "crm-internal-mobile", exp, userId, profileId, sessionKey };
 }
 
 export function getCrmInternalMobileCookieOptions() {

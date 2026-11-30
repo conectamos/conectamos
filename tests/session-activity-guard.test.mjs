@@ -94,7 +94,14 @@ function probe({ visible = true, pathname = "/dashboard", get = [], heartbeat = 
   const source = readFileSync("app/_components/session-activity-guard.tsx", "utf8");
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
   const loadedModule = { exports: {} };
-  const imports = { react: hooks, "next/navigation": { usePathname: () => route } };
+  const imports = {
+    react: hooks,
+    "next/navigation": { usePathname: () => route },
+    "@/lib/crm-internal-links": {
+      CRM_INTERNAL_MOBILE_PATH: "/mensajes-internos",
+      CRM_INTERNAL_MOBILE_LOGIN: "/mensajes-internos/ingresar",
+    },
+  };
   new Function("require", "module", "exports", "Date", "window", "document", "fetch", "AbortController", "setTimeout", "clearTimeout", "setInterval", "clearInterval", compiled)(name => {
     assert.ok(name in imports, `Dependencia inesperada: ${name}`);
     return imports[name];
@@ -147,7 +154,8 @@ test("al confirmar la sesión renueva la actividad visible sin esperar un minuto
 });
 
 test("los dos avisos públicos se leen sin consultar sesión, renovar actividad ni redirigir por 401", async () => {
-  for (const pathname of ["/privacidad", "/privacidad/", "/eliminacion-de-datos", "/eliminacion-de-datos/"]) {
+  for (const pathname of ["/privacidad", "/privacidad/", "/eliminacion-de-datos", "/eliminacion-de-datos/",
+    "/mensajes-internos", "/mensajes-internos/ingresar"]) {
     const p = probe({ pathname, get: [() => Response.json({ error: "No autenticado" }, { status: 401 })] });
     await flush(); await p.emit("click"); await p.advance(2 * HOUR);
     assert.equal(p.calls.length, 0, pathname);
