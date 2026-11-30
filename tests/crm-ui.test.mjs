@@ -7,11 +7,14 @@ import { teamPanelProbe, workspaceAvailabilityProbe } from "./helpers/crm-compos
 
 test("asesor sólo recibe navegación CRM en el perfil VENDEDOR",()=>{
   assert.match(renderSalesRole("VENDEDOR"),/href="\/dashboard\/crm"/);
+  assert.match(renderSalesRole("VENDEDOR"),/href="\/dashboard\/crm\/mensajes"/);
   assert.doesNotMatch(renderSalesRole("APOYO_OPERATIVO"),/href="\/dashboard\/crm"/);
+  assert.doesNotMatch(renderSalesRole("APOYO_OPERATIVO"),/href="\/dashboard\/crm\/mensajes"/);
 });
 test("asesor muestra bandeja personal, disponibilidad y ficha sin reasignación",()=>{
   const html=renderWorkspace("advisor-chat");
   assert.match(html,/Mi bandeja/);assert.match(html,/No disponible/);assert.match(html,/aria-label="Mensajes"/);
+  assert.match(html,/href="\/dashboard\/crm\/mensajes"/);
   assert.doesNotMatch(html,/Asesor asignado/);assert.doesNotMatch(html,/href="\/dashboard\/atencion"/);
   for(const label of Object.values(stages))assert.ok(html.includes(label));
   assert.match(html,/Notas internas/);assert.match(html,/Tareas de seguimiento/);assert.match(html,/Entregado/);
@@ -19,6 +22,7 @@ test("asesor muestra bandeja personal, disponibilidad y ficha sin reasignación"
 test("administración ve bandejas de asesores, reasignación y resultados reales de fixtures",()=>{
   const chat=renderWorkspace("admin-chat"),team=renderWorkspace("admin-team");
   assert.match(chat,/Asesor asignado/);assert.match(chat,/Bandeja de asesor/);assert.match(chat,/Atendidas/);
+  assert.doesNotMatch(chat,/href="\/dashboard\/crm\/mensajes"/);
   for(const label of ["Atendidos","Ventas","Conversión","Respuesta","Ver bandeja","Retirar","Agregar asesor","Respuestas rápidas"])assert.ok(team.includes(label));
 });
 test("auditor accede a bandejas, asignación y candidatos para gestionar equipo, con respuestas rápidas reservadas a administración",()=>{

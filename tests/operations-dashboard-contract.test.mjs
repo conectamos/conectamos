@@ -43,6 +43,10 @@ const crmAccess = loadTypeScript("lib/crm-core.ts", {
   "@/lib/access-control": access,
   "./crm-types": loadTypeScript("lib/crm-types.ts"),
 });
+const crmInternalAccess = loadTypeScript("lib/crm-internal-access.ts", {
+  "server-only": {}, "@/lib/auth": { getSessionUser: async () => null },
+  "@/lib/access-control": access, "./crm-core": crmAccess,
+});
 const extensionsAccess = loadTypeScript("lib/payjoy-extensions-access.ts", { "@/lib/access-control": access });
 const sedesHelpers = loadTypeScript("lib/sedes.ts");
 const sedes = [
@@ -90,6 +94,7 @@ function probePage(session, failures = []) {
     "@/lib/bodega-dashboard": { getBodegaDashboard: record("bodega", { metrics: { equiposEnBodega: 4 }, deudores: [], equiposConDeuda: [] }) },
     "@/lib/auth": { getSessionUser: record("session", session) },
     "@/lib/crm-core": crmAccess,
+    "@/lib/crm-internal-access": crmInternalAccess,
     "@/lib/marketing-access": { marketingAccessFor: async (user) => access.esAdministradorCentral(user) || user?.marketingGrant === true ? { name: user.nombre } : null },
     "@/lib/inventory-intake-policy": { consultarPermisoIngresoInventario: async (user) => user.puedeIngresarInventario === true },
     "@/lib/prisma": { __esModule: true, default: { sede: { findMany: record("sedes", sedes) } } },
@@ -165,6 +170,22 @@ test("CRM aparece para administración central y auditores sin herencia de otros
     const navigation = operationsNavigation(result.props);
     for (const key of ["sidebar", "catalog"]) {
       assert.equal(navigation[key].filter(item => item.href === "/dashboard/crm").length, identity.allowed ? 1 : 0);
+    }
+  }
+});
+
+test("el supervisor de tienda abre Mensajes internos desde su menú y el catálogo CRM", async () => {
+  for (const [perfilTipo, rolNombre, allowed] of [
+    ["SUPERVISOR_TIENDA", "CAJA", true],
+    ["SUPERVISOR_TIENDA", "SUPERVISOR", true],
+    ["ADMINISTRADOR", "ADMIN", false],
+    ["AUDITOR", "AUDITOR", false],
+  ]) {
+    const { props } = await runPage({ ...baseSession, perfilTipo, rolNombre });
+    assert.equal(props.canAccessCrmInternal, allowed);
+    const navigation = operationsNavigation(props);
+    for (const key of ["sidebar", "catalog"]) {
+      assert.equal(navigation[key].filter(item => item.href === "/dashboard/crm/mensajes").length, allowed ? 1 : 0);
     }
   }
 });

@@ -36,12 +36,13 @@ function SupportWorkflow({ activity }: { activity: SalesRoleActivitySummary }) {
   ];
   return <section className={styles.workflowPanel} aria-labelledby="sales-role-workflow"><div className={styles.sectionHeading}><span className={styles.sectionIcon}><DashboardIcon name="document" /></span><div><h2 id="sales-role-workflow">Flujo operativo</h2><p>Registro y disponibilidad</p></div></div><div className={styles.workflowRows}>{steps.map(step => <div key={step.href} className={styles.workflowRow}><span className={styles.actionIcon}><DashboardIcon name={step.icon} /></span><div><h3>{step.label}</h3><p>{step.description}</p><span>{step.value}</span></div><Link href={step.href} className={styles.button} aria-label={`Abrir ${step.label}`}>Abrir<DashboardIcon name="arrow" /></Link></div>)}</div></section>;
 }
-export default function SalesRoleDashboard({ activity, canAccessCrm = false, coverageLabel, earnings, perfilNombre, profileId = null, role, roleLabel, sellerPeriod, usuario, puedeVerExtensionesPayJoy = false, canAccessCierre = false }: {
+export default function SalesRoleDashboard({ activity, canAccessCrm = false, canAccessCrmInternal = false, coverageLabel, earnings, perfilNombre, profileId = null, role, roleLabel, sellerPeriod, usuario, puedeVerExtensionesPayJoy = false, canAccessCierre = false }: {
   activity: SalesRoleActivitySummary; coverageLabel: string; earnings: VendorEarningsSummary;
   perfilNombre?: string | null; role: SalesRole; roleLabel: string; usuario: string;
   puedeVerExtensionesPayJoy?: boolean;
   canAccessCierre?: boolean;
   canAccessCrm?: boolean;
+  canAccessCrmInternal?: boolean;
   profileId?: number | null;
   sellerPeriod: { key: string; currentKey: string };
 }) {
@@ -49,6 +50,7 @@ export default function SalesRoleDashboard({ activity, canAccessCrm = false, cov
   const navigationItems: NavigationItem[] = [
     { href: "/dashboard", icon: "home", label: "Inicio" },
     ...(!esApoyo && canAccessCrm ? [{ href: "/dashboard/crm", icon: "send", label: "CRM" } satisfies NavigationItem] : []),
+    ...(!esApoyo && canAccessCrmInternal ? [{ href: "/dashboard/crm/mensajes", icon: "message", label: "Mensajes internos" } satisfies NavigationItem] : []),
     ...(esApoyo && canAccessCierre ? [{ href: "/cierre", icon: "reports", label: "CIERRE" } satisfies NavigationItem] : []),
     { href: "/vendedor/registros", icon: "sales", label: esApoyo ? "Registrar ventas" : "Registrar venta" },
     ...(esApoyo ? [{ href: "/dashboard/radar", icon: "radar", label: "Radar" } satisfies NavigationItem] : []),

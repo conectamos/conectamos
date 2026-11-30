@@ -21,7 +21,7 @@ function compile(path, imports, globals = {}) {
   return testModule.exports;
 }
 const Link = { __esModule:true, default:({ children,...props }) => React.createElement("a", props, children) };
-const Image = { __esModule:true, default:props => { const safe={...props}; delete safe.priority;delete safe.unoptimized;return React.createElement("img",safe); } };
+const Image = { __esModule:true, default:props => { const safe={...props}; delete safe.priority;delete safe.preload;delete safe.unoptimized;return React.createElement("img",safe); } };
 const Icon = { __esModule:true, default:() => React.createElement("svg", {"aria-hidden":"true",width:20,height:20,viewBox:"0 0 24 24"},React.createElement("path",{d:"M4 12h16M12 4v16",stroke:"currentColor",fill:"none"})) };
 const modules = () => ({ "react/jsx-runtime":jsx, "next/link":Link, "next/image":Image, "../_components/dashboard-icon":Icon });
 const constantModule = compile("lib/crm-types.ts", {});
@@ -84,17 +84,21 @@ export function renderWorkspace(name) {
   imports["./financial-tags"] = compile(`${uiRoot}financial-tags.tsx`,imports);
   imports["./photo-capture"] = { __esModule:true,default:()=>null };
   imports["./desktop-camera"] = compile(`${uiRoot}desktop-camera.tsx`,imports);
+  imports["./internal-unread"] = compile(`${uiRoot}internal-unread.tsx`,{...modules(),react:React});
   imports["./groups-workspace"] = compile(`${uiRoot}groups-workspace.tsx`,imports);
   imports["@/lib/crm-template-types"] = compile("lib/crm-template-types.ts",{});
   imports["./template-composer"] = compile(`${uiRoot}template-composer.tsx`,imports);
   const Component = compile(`${uiRoot}workspace.tsx`,imports).default;
-  return renderToStaticMarkup(React.createElement(Component,{actor}));
+  return renderToStaticMarkup(React.createElement(Component,{actor,canAccessInternal:actor.role==="advisor"}));
 }
 export function renderSalesRole(role) {
   const imports={...modules(),react:React,"./dashboard-icon":Icon,"@/app/ventas/_components/sales-dashboard-parts":{SalesProfile:()=>null}};
+  imports["../crm/internal-unread"] = compile(`${uiRoot}internal-unread.tsx`, imports);
+  imports["./seller-home-conversations"] = { __esModule:true,default:()=>null };
+  imports["./seller-home"] = compile("app/dashboard/_components/seller-home.tsx", imports);
   const Component=compile("app/dashboard/_components/sales-role-dashboard.tsx",imports).default;
   const earnings={ventasMes:1,puestoActual:1,totalGanado:1,totalVentasConComision:1,valorBonoPorVenta:1,periodoLabel:"Prueba",bolsaHabilitada:true};
-  return renderToStaticMarkup(React.createElement(Component,{role,roleLabel:"Perfil de prueba",usuario:"Prueba",coverageLabel:"Sede de prueba",earnings,activity:{registrosPeriodo:1,pendientes:0,convertidos:1}}));
+  return renderToStaticMarkup(React.createElement(Component,{role,roleLabel:"Perfil de prueba",usuario:"Prueba",coverageLabel:"Sede de prueba",canAccessCrm:role==="VENDEDOR",canAccessCrmInternal:role==="VENDEDOR",profileId:2,sellerPeriod:{key:"2026-11",currentKey:"2026-11"},earnings,activity:{registrosPeriodo:1,pendientes:0,convertidos:1}}));
 }
 export function qaCss() {
   return ["crm.module.css","composer-tools.module.css","composer-actions.module.css","desktop-camera.module.css","image-viewer.module.css"].map(name=>readFileSync(join(ROOT,uiRoot,name),"utf8").replace(/\.([_a-zA-Z][\w-]*)/g,(_full,key)=>`.${cssPrefix(name)}_${key}`).replace(/:global\(([^)]+)\)/g,"$1")).join("\n");
@@ -116,7 +120,7 @@ export function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = [], 
   const imports={...modules(),react:hooks,"@/lib/crm-types":constantModule,"../dashboard/_components/dashboard-icon":Icon,"@/lib/crm-photo-capture-types":compile("lib/crm-photo-capture-types.ts",{})};
   imports["@/lib/crm-quick-replies"] = compile("lib/crm-quick-replies.ts", imports);
   imports["./crm-ui"]=compile(`${uiRoot}crm-ui.tsx`,imports);
-  for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags","groups-workspace","photo-capture","desktop-camera"]) imports[`./${name}`]={__esModule:true,default:()=>null};
+  for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags","groups-workspace","photo-capture","desktop-camera","internal-unread"]) imports[`./${name}`]={__esModule:true,default:()=>null};
   imports["./composer-tools"]={...compile(`${uiRoot}composer-tools.tsx`,imports),__esModule:true,default:()=>null};
   imports["./composer-actions"]=compile(`${uiRoot}composer-actions.tsx`,imports);
   const Component=compile(path,imports,globals)[exportName];
@@ -184,7 +188,7 @@ export function workspaceSectionProbe({role="advisor",view="inbox",status=view==
   let serverStatus=status;
   const serverDetail=()=>({...detail(actor.central),conversation:{...conversation,status:serverStatus},permissions:{manage:!retired,assign:actor.central,canSend:!retired&&serverStatus!=="closed",canDelete:actor.central}});
   const serverInbox=section=>{const data=inbox(actor);if(retired)data.team=[];data.conversations=(section==="closed")===(serverStatus==="closed")?[serverDetail().conversation]:[];data.total=data.conversations.length;return data;};
-  const p=hookProbe(`${uiRoot}workspace.tsx`,{actor},{0:serverInbox(view==="closed"?"closed":"active"),1:serverDetail(),2:id,8:view,10:false,11:false,16:{[otherId]:draft},...seeds},{...environment,fetch:async(url,init={})=>{
+  const p=hookProbe(`${uiRoot}workspace.tsx`,{actor},{0:serverInbox(view==="closed"?"closed":"active"),1:serverDetail(),2:id,8:view,10:false,11:false,16:{[otherId]:draft},21:now,...seeds},{...environment,fetch:async(url,init={})=>{
     const request={url,...init,method:init.method||"GET"};calls.push(request);
     const parsed=new URL(url,"https://qa.invalid"),base=request.method==="PATCH"?{ok:true}:parsed.pathname==="/api/crm"?serverInbox(parsed.searchParams.get("section")):serverDetail();
     const body=await respond(request,base);return body instanceof Response?body:Response.json(body);

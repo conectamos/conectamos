@@ -51,6 +51,7 @@ const seller = load("app/dashboard/_components/seller-home.tsx", {
   "@/app/ventas/_components/sales-dashboard-parts": profile,
   "./dashboard-icon": icon,
   "./seller-home-conversations": conversations,
+  "../crm/internal-unread": load("app/dashboard/crm/internal-unread.tsx"),
 });
 const Dashboard = load("app/dashboard/_components/sales-role-dashboard.tsx", {
   "next/link": esDefault(Link), "next/image": esDefault(Image),
@@ -113,10 +114,11 @@ function metrics(html) {
 }
 
 test("vendedor conserva sus destinos comerciales sin acceso a CIERRE ni módulos administrativos o Radar", () => {
-  const html = render({ canAccessCrm: true });
-  assert.deepEqual(links(html, "Navegación principal"), ["/dashboard", "/dashboard/crm", "/vendedor/registros", "/vendedor/lista-negra", "/vendedor/lista-precios"]);
+  const html = render({ canAccessCrm: true, canAccessCrmInternal: true });
+  assert.deepEqual(links(html, "Navegación principal"), ["/dashboard", "/dashboard/crm", "/dashboard/crm/mensajes", "/vendedor/registros", "/vendedor/lista-negra", "/vendedor/lista-precios"]);
   assert.match(html, /href="\/dashboard\/crm"[^>]*>Abrir CRM<\/a>/);
   assert.doesNotMatch(render({ canAccessCrm: false }), /href="\/dashboard\/crm"/);
+  assert.doesNotMatch(render({ canAccessCrm: true }), /href="\/dashboard\/crm\/mensajes"/);
   assert.match(html, /action="\/dashboard"[^>]*method="get"/);
   assert.match(html, /type="month"[^>]*name="period"[^>]*value="2026-10"/);
   assert.match(html, /href="\/dashboard"[^>]*aria-current="page"/);

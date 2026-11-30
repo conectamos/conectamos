@@ -3,6 +3,7 @@ import BodegaDashboard from "./_components/bodega-dashboard";
 import { getBodegaDashboard, type BodegaDashboardData } from "@/lib/bodega-dashboard";
 import { getSessionUser } from "@/lib/auth";
 import { canAccessCrm } from "@/lib/crm-core";
+import { canAccessCrmInternal } from "@/lib/crm-internal-access";
 import { marketingAccessFor } from "@/lib/marketing-access";
 import { consultarPermisoIngresoInventario } from "@/lib/inventory-intake-policy";
 import { puedeConsultarExtensionesPayJoy } from "@/lib/payjoy-extensions-access";
@@ -963,6 +964,7 @@ export default async function DashboardPage({
             esRolAuditor(session.rolNombre) &&
             (!normalizarPerfilTipo(session.perfilTipo) || esPerfilAuditor(session.perfilTipo))
           )}
+          canAccessCrmInternal={esPerfilSupervisor(session.perfilTipo) && canAccessCrmInternal(session)}
           esStand={esStand}
           esStandSoloInventario={esStandSoloInventario}
           esSupervisor={esSupervisor}
@@ -1015,6 +1017,7 @@ export default async function DashboardPage({
         <SalesRoleDashboard
           canAccessCierre={puedeAccederCierre(session)}
           canAccessCrm={esVendedor && canAccessCrm(session)}
+          canAccessCrmInternal={esVendedor && canAccessCrmInternal(session)}
           activity={actividadPerfilVentas}
           coverageLabel={session.sedeNombre ?? "Sin sede"}
           earnings={resumenGananciasVendedor}

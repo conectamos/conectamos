@@ -579,6 +579,8 @@ model PerfilVendedor {
   crmConversations        CrmConversation[] @relation("CrmAssignee")
   crmMessages             CrmMessage[] @relation("CrmMessageAuthor")
   crmResponseSamples      CrmResponseSample[]
+  crmInternalSent         CrmInternalMessage[] @relation("CrmInternalSender")
+  crmInternalReceived     CrmInternalMessage[] @relation("CrmInternalRecipient")
   createdAt               DateTime                @default(now())
   updatedAt               DateTime                @updatedAt
 }
@@ -1298,6 +1300,23 @@ model CrmMessage {
   @@unique([scope,wamid])
   @@index([conversationId,sentAt,id],map:"CrmMessage_conversation_sent_idx")
 }
+model CrmInternalMessage {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sequence    BigInt   @unique @default(autoincrement())
+  senderId    Int
+  recipientId Int
+  requestId   String   @db.Uuid
+  text        String
+  createdAt   DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(3)
+  readAt      DateTime? @db.Timestamptz(3)
+  sender      PerfilVendedor @relation("CrmInternalSender", fields: [senderId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  recipient   PerfilVendedor @relation("CrmInternalRecipient", fields: [recipientId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([senderId, requestId])
+  @@index([senderId, recipientId, sequence])
+  @@index([recipientId, readAt, senderId, sequence])
+}
+
 model CrmNote {
   id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   conversationId String @db.Uuid

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import type { VendorEarningsSummary } from "@/lib/vendor-earnings";
+import CrmInternalUnread from "../crm/internal-unread";
 import DashboardIcon, { type DashboardIconName } from "./dashboard-icon";
 import SellerHomeConversations from "./seller-home-conversations";
 import styles from "./seller-home.module.css";
@@ -67,6 +68,7 @@ export default function SellerHome({
               <Link key={href} href={href} aria-current={href === "/dashboard" ? "page" : undefined}>
                 <DashboardIcon name={icon} />
                 {label}
+                {href === "/dashboard/crm/mensajes" && profileId !== null && <CrmInternalUnread key={profileId} profileId={profileId} className={styles.unreadMessages} />}
               </Link>
             ))}
           </nav>

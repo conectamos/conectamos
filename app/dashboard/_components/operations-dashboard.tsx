@@ -842,6 +842,7 @@ export default function OperationsDashboard({
   canManageInvoices = false,
   canAccessCierre = false,
   canAccessCrm = false,
+  canAccessCrmInternal = false,
   canAccessMarketing = false,
   rolUsuario,
   sedeId,
@@ -872,6 +873,7 @@ export default function OperationsDashboard({
   canManageInvoices?: boolean;
   canAccessCierre?: boolean;
   canAccessCrm?: boolean;
+  canAccessCrmInternal?: boolean;
   canAccessMarketing?: boolean;
   rolUsuario: string;
   sedeId: number | null;
@@ -894,14 +896,15 @@ export default function OperationsDashboard({
   const invoicePaymentLinks: NavigationItem[] = canManageInvoices
     ? [{ href: "/pago-facturas", icon: "document", label: "Pago de facturas" }]
     : [];
-  const crmLinks: NavigationItem[] = canAccessCrm
-    ? [{ href: "/dashboard/crm", icon: "send", label: "CRM" }]
-    : [];
+  const crmLinks: NavigationItem[] = [
+    ...(canAccessCrm ? [{ href: "/dashboard/crm", icon: "send", label: "CRM" } as const] : []),
+    ...(canAccessCrmInternal ? [{ href: "/dashboard/crm/mensajes", icon: "message", label: "Mensajes internos" } as const] : []),
+  ];
   const marketingLinks: NavigationItem[] = canAccessMarketing
     ? [{ href: "/dashboard/marketing-ia", icon: "reports", label: "MARKETING IA" }]
     : [];
   const defaultToolGroups: OperationsToolGroup[] = [
-    ...(canAccessCrm ? [{ title: "CRM", description: "Conversaciones, equipo y seguimiento comercial.", icon: "send" as const, links: crmLinks }] : []),
+    ...(crmLinks.length ? [{ title: "CRM", description: canAccessCrm ? "Conversaciones, equipo y seguimiento comercial." : "Contacta a los asesores de tus sedes.", icon: "send" as const, links: crmLinks }] : []),
     ...(canAccessMarketing ? [{ title: "MARKETING IA", description: "Campañas, métricas y simulación.", icon: "reports" as const, links: marketingLinks }] : []),
     {
       title: "Inventario y préstamos",

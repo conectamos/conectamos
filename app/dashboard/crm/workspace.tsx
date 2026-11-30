@@ -22,6 +22,7 @@ import FinancialTags from "./financial-tags";
 import GroupsWorkspace, { type GroupDraft } from "./groups-workspace";
 import PhotoCapture, { type PhotoSessions } from "./photo-capture";
 import DesktopCamera from "./desktop-camera";
+import CrmInternalUnread from "./internal-unread";
 import { renderCrmQuickReply } from "@/lib/crm-quick-replies";
 import styles from "./crm.module.css";
 
@@ -62,7 +63,7 @@ async function api<T>(url: string, init: RequestInit = {}): Promise<T> {
 }
 function mediaUrl(value: string | null | undefined) { return typeof value === "string" && /^\/api\/crm\/[0-9a-f-]{36}\/messages\/[0-9a-f-]{36}\/media$/i.test(value) ? value : null; }
 
-export default function CrmWorkspace({ actor }: { actor: CrmPublicAccessActor }) {
+export default function CrmWorkspace({ actor, canAccessInternal = false }: { actor: CrmPublicAccessActor; canAccessInternal?: boolean }) {
   const [inbox, setInbox] = useState<Inbox | null>(null), [detail, setDetail] = useState<CrmDetail | null>(null);
   const currentActor = inbox?.actor ?? actor;
   const [selected, setSelected] = useState<string | null>(null), [search, setSearch] = useState("");
@@ -400,7 +401,19 @@ export default function CrmWorkspace({ actor }: { actor: CrmPublicAccessActor })
   return <div className={styles.shell} data-chat-theme={isChatView ? "dark" : undefined}>
     <header className={styles.topbar}>
       <Link href="/dashboard" className={styles.brand} aria-label="CONECTAMOS, ir al inicio" title="CONECTAMOS, ir al inicio"><Image src="/branding/conectamos-logo.png" alt="" width={38} height={38} priority /><span className={styles.railTooltip}><strong>CONECTAMOS</strong><small>Gestión comercial</small></span></Link>
-      <nav aria-label="Navegación del CRM"><Link href="/dashboard" aria-label="Inicio" title="Inicio"><DashboardIcon name="home" /><span className={styles.railTooltip}>Inicio</span></Link><button type="button" aria-label="Bandeja" title="Bandeja" aria-pressed={view === "inbox"} onClick={() => navigate("inbox")}><DashboardIcon name="send" /><span className={styles.railTooltip}>Bandeja</span></button><button type="button" aria-label="Cerrados" title="Cerrados" aria-pressed={view === "closed"} onClick={() => navigate("closed")}><DashboardIcon name="document" /><span className={styles.railTooltip}>Cerrados</span></button><button type="button" aria-label="Tablero" title="Tablero" aria-pressed={view === "board"} onClick={() => navigate("board")}><DashboardIcon name="reports" /><span className={styles.railTooltip}>Tablero</span></button>{(currentActor.central || Boolean(me?.active && me.enabled)) && <button type="button" aria-label="Grupos" title="Grupos" aria-pressed={view === "groups"} onClick={() => navigate("groups")}><DashboardIcon name="users" /><span className={styles.railTooltip}>Grupos</span></button>}{currentActor.central && <button type="button" aria-label="Equipo" title="Equipo" aria-pressed={view === "team"} onClick={() => navigate("team")}><DashboardIcon name="users" /><span className={styles.railTooltip}>Equipo</span></button>}</nav>
+      <nav aria-label="Navegación del CRM">
+        <Link href="/dashboard" aria-label="Inicio" title="Inicio"><DashboardIcon name="home" /><span className={styles.railTooltip}>Inicio</span></Link>
+        <button type="button" aria-label="Bandeja" title="Bandeja" aria-pressed={view === "inbox"} onClick={() => navigate("inbox")}><DashboardIcon name="send" /><span className={styles.railTooltip}>Bandeja</span></button>
+        {canAccessInternal && currentActor.profileId !== null && <Link href="/dashboard/crm/mensajes" aria-label="Mensajes internos" aria-describedby="crm-internal-count" title="Mensajes internos">
+          <DashboardIcon name="message" />
+          <span className={styles.railTooltip}>Mensajes internos</span>
+          <CrmInternalUnread key={currentActor.profileId} profileId={currentActor.profileId} className={styles.railUnread} id="crm-internal-count" />
+        </Link>}
+        <button type="button" aria-label="Cerrados" title="Cerrados" aria-pressed={view === "closed"} onClick={() => navigate("closed")}><DashboardIcon name="document" /><span className={styles.railTooltip}>Cerrados</span></button>
+        <button type="button" aria-label="Tablero" title="Tablero" aria-pressed={view === "board"} onClick={() => navigate("board")}><DashboardIcon name="reports" /><span className={styles.railTooltip}>Tablero</span></button>
+        {(currentActor.central || Boolean(me?.active && me.enabled)) && <button type="button" aria-label="Grupos" title="Grupos" aria-pressed={view === "groups"} onClick={() => navigate("groups")}><DashboardIcon name="users" /><span className={styles.railTooltip}>Grupos</span></button>}
+        {currentActor.central && <button type="button" aria-label="Equipo" title="Equipo" aria-pressed={view === "team"} onClick={() => navigate("team")}><DashboardIcon name="users" /><span className={styles.railTooltip}>Equipo</span></button>}
+      </nav>
       <div className={styles.identity} tabIndex={0} aria-label={`${currentActor.name}, ${currentActor.role === "auditor" ? "Auditor" : currentActor.role === "admin" ? "Administrador" : "Asesor"}`}><span className={styles.profileAvatar} aria-hidden="true">{initials(currentActor.name)}</span><div className={`${styles.identityCopy} ${styles.railTooltip}`}><strong>{currentActor.name}</strong><span>{currentActor.role === "auditor" ? "Auditor" : currentActor.role === "admin" ? "Administrador" : "Asesor"}</span></div></div>
     </header>
     <main className={styles.main}>
