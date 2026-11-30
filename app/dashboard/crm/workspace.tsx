@@ -22,7 +22,6 @@ import FinancialTags from "./financial-tags";
 import GroupsWorkspace, { type GroupDraft } from "./groups-workspace";
 import PhotoCapture, { type PhotoSessions } from "./photo-capture";
 import DesktopCamera from "./desktop-camera";
-import CrmInternalUnread from "./internal-unread";
 import { renderCrmQuickReply } from "@/lib/crm-quick-replies";
 import styles from "./crm.module.css";
 
@@ -404,10 +403,9 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
       <nav aria-label="Navegación del CRM">
         <Link href="/dashboard" aria-label="Inicio" title="Inicio"><DashboardIcon name="home" /><span className={styles.railTooltip}>Inicio</span></Link>
         <button type="button" aria-label="Bandeja" title="Bandeja" aria-pressed={view === "inbox"} onClick={() => navigate("inbox")}><DashboardIcon name="send" /><span className={styles.railTooltip}>Bandeja</span></button>
-        {canAccessInternal && currentActor.profileId !== null && <Link href="/dashboard/crm/mensajes" aria-label="Mensajes internos" aria-describedby="crm-internal-count" title="Mensajes internos">
+        {canAccessInternal && <Link href="/dashboard/crm/mensajes" aria-label="Mensajes internos" title="Mensajes internos">
           <DashboardIcon name="message" />
           <span className={styles.railTooltip}>Mensajes internos</span>
-          <CrmInternalUnread key={currentActor.profileId} profileId={currentActor.profileId} className={styles.railUnread} id="crm-internal-count" />
         </Link>}
         <button type="button" aria-label="Cerrados" title="Cerrados" aria-pressed={view === "closed"} onClick={() => navigate("closed")}><DashboardIcon name="document" /><span className={styles.railTooltip}>Cerrados</span></button>
         <button type="button" aria-label="Tablero" title="Tablero" aria-pressed={view === "board"} onClick={() => navigate("board")}><DashboardIcon name="reports" /><span className={styles.railTooltip}>Tablero</span></button>

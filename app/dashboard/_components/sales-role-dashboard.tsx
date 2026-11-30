@@ -50,7 +50,7 @@ export default function SalesRoleDashboard({ activity, canAccessCrm = false, can
   const navigationItems: NavigationItem[] = [
     { href: "/dashboard", icon: "home", label: "Inicio" },
     ...(!esApoyo && canAccessCrm ? [{ href: "/dashboard/crm", icon: "send", label: "CRM" } satisfies NavigationItem] : []),
-    ...(!esApoyo && canAccessCrmInternal ? [{ href: "/dashboard/crm/mensajes", icon: "message", label: "Mensajes internos" } satisfies NavigationItem] : []),
+    ...(canAccessCrmInternal ? [{ href: "/dashboard/crm/mensajes", icon: "message", label: "Mensajes internos" } satisfies NavigationItem] : []),
     ...(esApoyo && canAccessCierre ? [{ href: "/cierre", icon: "reports", label: "CIERRE" } satisfies NavigationItem] : []),
     { href: "/vendedor/registros", icon: "sales", label: esApoyo ? "Registrar ventas" : "Registrar venta" },
     ...(esApoyo ? [{ href: "/dashboard/radar", icon: "radar", label: "Radar" } satisfies NavigationItem] : []),

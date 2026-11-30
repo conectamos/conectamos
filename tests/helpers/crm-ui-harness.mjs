@@ -10,7 +10,7 @@ const { renderToStaticMarkup } = require("react-dom/server");
 export const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const uiRoot = "app/dashboard/crm/";
 function cssPrefix(name) { return name.split(/[\\/]/).at(-1).replace(".module.css", "").replace(/[^a-z0-9_]/gi,"_"); }
-function compile(path, imports, globals = {}) {
+export function compile(path, imports, globals = {}) {
   const output = ts.transpileModule(readFileSync(join(ROOT, path), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
   const testModule = { exports: {} };
   new Function("require", "module", "exports", ...Object.keys(globals), output)(name => {
@@ -42,7 +42,7 @@ export function boardFixture(actor=actors.advisor,{stage="nuevo_cliente",page=1,
   const totals=Object.fromEntries(Object.keys(stages).map(key=>[key,key===stage?total:0]));
   return {schemaReady:true,actor,totals,totalAll:total,pageSize:20,columns:Object.entries(stages).map(([key,title])=>({stage:key,title,total:totals[key],page:key===stage?page:1,pageSize:20,conversations:key===stage?[{...conversation,stage:key,name,version}]:[]}))};
 }
-export function renderWorkspace(name) {
+export function renderWorkspace(name, {canAccessInternal=true}={}) {
   const actor = name.startsWith("admin") ? actors.admin : name.startsWith("auditor") ? actors.auditor : actors.advisor;
   const hasDetail = ["advisor-chat","advisor-contact","advisor-expired","advisor-uncertain","advisor-bogota","advisor-authors","advisor-author-missing","advisor-retired","admin-chat","admin-delete","admin-offline-chat","admin-retired-chat","auditor-chat"].includes(name);
   const data = inbox(actor), chat = detail(actor.central);
@@ -84,21 +84,19 @@ export function renderWorkspace(name) {
   imports["./financial-tags"] = compile(`${uiRoot}financial-tags.tsx`,imports);
   imports["./photo-capture"] = { __esModule:true,default:()=>null };
   imports["./desktop-camera"] = compile(`${uiRoot}desktop-camera.tsx`,imports);
-  imports["./internal-unread"] = compile(`${uiRoot}internal-unread.tsx`,{...modules(),react:React});
   imports["./groups-workspace"] = compile(`${uiRoot}groups-workspace.tsx`,imports);
   imports["@/lib/crm-template-types"] = compile("lib/crm-template-types.ts",{});
   imports["./template-composer"] = compile(`${uiRoot}template-composer.tsx`,imports);
   const Component = compile(`${uiRoot}workspace.tsx`,imports).default;
-  return renderToStaticMarkup(React.createElement(Component,{actor,canAccessInternal:actor.role==="advisor"}));
+  return renderToStaticMarkup(React.createElement(Component,{actor,canAccessInternal}));
 }
-export function renderSalesRole(role) {
+export function renderSalesRole(role,{canAccessCrmInternal=true}={}) {
   const imports={...modules(),react:React,"./dashboard-icon":Icon,"@/app/ventas/_components/sales-dashboard-parts":{SalesProfile:()=>null}};
-  imports["../crm/internal-unread"] = compile(`${uiRoot}internal-unread.tsx`, imports);
   imports["./seller-home-conversations"] = { __esModule:true,default:()=>null };
   imports["./seller-home"] = compile("app/dashboard/_components/seller-home.tsx", imports);
   const Component=compile("app/dashboard/_components/sales-role-dashboard.tsx",imports).default;
   const earnings={ventasMes:1,puestoActual:1,totalGanado:1,totalVentasConComision:1,valorBonoPorVenta:1,periodoLabel:"Prueba",bolsaHabilitada:true};
-  return renderToStaticMarkup(React.createElement(Component,{role,roleLabel:"Perfil de prueba",usuario:"Prueba",coverageLabel:"Sede de prueba",canAccessCrm:role==="VENDEDOR",canAccessCrmInternal:role==="VENDEDOR",profileId:2,sellerPeriod:{key:"2026-11",currentKey:"2026-11"},earnings,activity:{registrosPeriodo:1,pendientes:0,convertidos:1}}));
+  return renderToStaticMarkup(React.createElement(Component,{role,roleLabel:"Perfil de prueba",usuario:"Prueba",coverageLabel:"Sede de prueba",canAccessCrm:role==="VENDEDOR",canAccessCrmInternal,profileId:2,sellerPeriod:{key:"2026-11",currentKey:"2026-11"},earnings,activity:{registrosPeriodo:1,pendientes:0,convertidos:1}}));
 }
 export function qaCss() {
   return ["crm.module.css","composer-tools.module.css","composer-actions.module.css","desktop-camera.module.css","image-viewer.module.css"].map(name=>readFileSync(join(ROOT,uiRoot,name),"utf8").replace(/\.([_a-zA-Z][\w-]*)/g,(_full,key)=>`.${cssPrefix(name)}_${key}`).replace(/:global\(([^)]+)\)/g,"$1")).join("\n");
@@ -111,7 +109,7 @@ function visit(node, predicate) {
   return [...(predicate(node) ? [node] : []), ...visit(node.props?.children, predicate), ...visit(attachments, predicate), ...visit(node.props?.replies, predicate)];
 }
 const text = node => Array.isArray(node) ? node.map(text).join("") : node && typeof node === "object" ? text(node.props?.children) : typeof node === "string" || typeof node === "number" ? String(node) : "";
-export function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = [], exportName = 'default') {
+export function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = [], exportName = 'default', extraImports = {}) {
   const states = new Map(Object.entries(seeds).map(([key,value])=>[Number(key),value])), refs = [...refSeeds];
   const effects=[],callbacks=[];
   let stateIndex = 0, refIndex = 0, effectIndex=0, callbackIndex=0;
@@ -123,7 +121,7 @@ export function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = [], 
   for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags","groups-workspace","photo-capture","desktop-camera","internal-unread"]) imports[`./${name}`]={__esModule:true,default:()=>null};
   imports["./composer-tools"]={...compile(`${uiRoot}composer-tools.tsx`,imports),__esModule:true,default:()=>null};
   imports["./composer-actions"]=compile(`${uiRoot}composer-actions.tsx`,imports);
-  const Component=compile(path,imports,globals)[exportName];
+  const Component=compile(path,{...imports,...extraImports},globals)[exportName];
   const tree=()=>{stateIndex=0;refIndex=0;effectIndex=0;callbackIndex=0;return Component(props);};
   return {states,refs,effects,tree,nodes:predicate=>visit(tree(),predicate),html:()=>renderToStaticMarkup(tree()),updateProps(next){Object.assign(props,next);return tree();},async flush(){for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));},
     async click(label){const node=visit(tree(),node=>typeof node.props?.onClick==="function"&&text(node.props.children)===label)[0];if(!node||node.props.disabled)throw new Error(`Unavailable button: ${label}`);node.props.onClick();await this.flush();},

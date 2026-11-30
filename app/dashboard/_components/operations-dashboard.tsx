@@ -904,7 +904,7 @@ export default function OperationsDashboard({
     ? [{ href: "/dashboard/marketing-ia", icon: "reports", label: "MARKETING IA" }]
     : [];
   const defaultToolGroups: OperationsToolGroup[] = [
-    ...(crmLinks.length ? [{ title: "CRM", description: canAccessCrm ? "Conversaciones, equipo y seguimiento comercial." : "Contacta a los asesores de tus sedes.", icon: "send" as const, links: crmLinks }] : []),
+    ...(crmLinks.length ? [{ title: "CRM", description: canAccessCrm ? "Conversaciones, equipo y seguimiento comercial." : "Escríbele a tu equipo dentro de CONECTAMOS.", icon: "send" as const, links: crmLinks }] : []),
     ...(canAccessMarketing ? [{ title: "MARKETING IA", description: "Campañas, métricas y simulación.", icon: "reports" as const, links: marketingLinks }] : []),
     {
       title: "Inventario y préstamos",

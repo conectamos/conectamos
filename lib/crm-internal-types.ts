@@ -1,4 +1,14 @@
-export type CrmInternalRole = "supervisor" | "seller";
+export const CRM_INTERNAL_ROLE_LABELS = {
+  admin: "Administrador",
+  auditor: "Auditor",
+  warehouse: "Bodega",
+  billing: "Facturador",
+  supervisor: "Supervisor de tienda",
+  seller: "Vendedor",
+  support: "Apoyo operativo",
+} as const;
+
+export type CrmInternalRole = keyof typeof CRM_INTERNAL_ROLE_LABELS;
 
 export type CrmInternalActor = {
   profileId: number;

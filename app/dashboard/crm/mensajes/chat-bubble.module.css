@@ -1,0 +1,109 @@
+.dock {
+  --dock-bottom: max(20px, env(safe-area-inset-bottom));
+  --dock-edge: max(16px, env(safe-area-inset-right));
+  --launcher-size: 54px;
+  position: fixed;
+  right: var(--dock-edge);
+  bottom: calc(var(--dock-bottom) + var(--viewport-overlap, 0px));
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  color-scheme: light;
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+.dock[data-crm="true"] { --dock-bottom: calc(90px + env(safe-area-inset-bottom)); }
+.dock[data-keyboard] { --dock-bottom: 6px; }
+.dock[hidden], .panel[hidden] { display: none; }
+
+.launcher {
+  position: relative;
+  display: grid;
+  width: var(--launcher-size);
+  height: var(--launcher-size);
+  place-items: center;
+  border: 1px solid #bb0713;
+  border-radius: 50%;
+  color: #fff;
+  background: #c40713;
+  box-shadow: 0 7px 22px #19040738;
+  cursor: pointer;
+}
+
+.launcher:hover { background: #a90612; }
+.launcher svg { width: 25px; height: 25px; }
+.launcher:focus-visible, .header :is(a, button):focus-visible { outline: 3px solid #e30613; outline-offset: 3px; }
+
+.unread {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: grid;
+  min-width: 23px;
+  height: 23px;
+  place-items: center;
+  padding: 0 4px;
+  border: 2px solid #fff;
+  border-radius: 20px;
+  color: #fff;
+  background: #11161d;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.panel {
+  display: flex;
+  width: min(402px, calc(100vw - 2 * var(--dock-edge)));
+  height: min(550px, calc(100dvh - var(--dock-bottom) - var(--viewport-overlap, 0px) - var(--launcher-size) - 24px));
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #dce1e7;
+  border-radius: 17px;
+  color: #11161d;
+  background: #fff;
+  box-shadow: 0 14px 54px #151c2b3b;
+}
+
+.header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 8px 5px 14px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.header h2 {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.header h2 svg { flex: 0 0 18px; width: 18px; height: 18px; color: #b40814; }
+.header :is(a, button) {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  place-items: center;
+  border: 0;
+  border-radius: 10px;
+  color: #344054;
+  background: transparent;
+  cursor: pointer;
+}
+
+.header :is(a, button):hover { color: #a90612; background: #fef2f2; }
+.expand svg { transform: rotate(-45deg); }
+.loading { padding: 15px; color: #526177; font-size: 14px; }
+
+@media (max-width: 560px) {
+  .dock { --dock-edge: max(10px, env(safe-area-inset-right)); --launcher-size: 50px; }
+}

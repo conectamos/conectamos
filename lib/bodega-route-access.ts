@@ -9,6 +9,7 @@ const warehousePages = new Set([
   "/inventario/nuevo",
   "/inventario/historial",
   "/dashboard/bodega/deuda",
+  "/dashboard/crm/mensajes",
   "/prestamos",
   "/prestamos/nuevo",
 ]);
@@ -23,6 +24,7 @@ const warehouseApiMethods: Record<string, readonly string[]> = {
   "/api/financiero/acceso": ["DELETE"], // Shared logout of the financial cookie only.
   "/api/sedes": ["GET"],
   "/api/dashboard/bodega": ["GET"],
+  "/api/crm/internos": ["GET", "POST", "PATCH"],
   "/api/bodega/deudas": ["GET", "POST"],
   "/api/bodega/deudas/pagos": ["POST"],
   "/api/dashboard/radar/export": ["GET"],

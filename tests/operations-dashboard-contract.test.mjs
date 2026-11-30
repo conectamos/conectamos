@@ -174,14 +174,16 @@ test("CRM aparece para administración central y auditores sin herencia de otros
   }
 });
 
-test("el supervisor de tienda abre Mensajes internos desde su menú y el catálogo CRM", async () => {
-  for (const [perfilTipo, rolNombre, allowed] of [
+test("los perfiles elegibles de operaciones abren Mensajes internos desde el menú y el catálogo", async () => {
+  for (const [perfilTipo, rolNombre, allowed, sessionChanges] of [
     ["SUPERVISOR_TIENDA", "CAJA", true],
     ["SUPERVISOR_TIENDA", "SUPERVISOR", true],
-    ["ADMINISTRADOR", "ADMIN", false],
-    ["AUDITOR", "AUDITOR", false],
+    ["ADMINISTRADOR", "ADMIN", true],
+    ["AUDITOR", "AUDITOR", true],
+    ["ADMINISTRADOR", "ADMIN", false, { perfilId: null }],
+    ["AUDITOR", "AUDITOR", false, { activo: false }],
   ]) {
-    const { props } = await runPage({ ...baseSession, perfilTipo, rolNombre });
+    const { props } = await runPage({ ...baseSession, perfilTipo, rolNombre, ...sessionChanges });
     assert.equal(props.canAccessCrmInternal, allowed);
     const navigation = operationsNavigation(props);
     for (const key of ["sidebar", "catalog"]) {

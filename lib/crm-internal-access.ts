@@ -1,8 +1,23 @@
 import "server-only";
-import { esPerfilSupervisor, esPerfilVendedor, normalizarRolNombre } from "@/lib/access-control";
+import { normalizarPerfilTipo } from "@/lib/access-control";
 import { getSessionUser } from "@/lib/auth";
 import { CrmError } from "./crm-core";
-import type { CrmInternalActor } from "./crm-internal-types";
+import type { CrmInternalActor, CrmInternalRole } from "./crm-internal-types";
+
+const profileRoles = {
+  ADMINISTRADOR: "admin",
+  AUDITOR: "auditor",
+  BODEGA: "warehouse",
+  FACTURADOR: "billing",
+  SUPERVISOR_TIENDA: "supervisor",
+  VENDEDOR: "seller",
+  APOYO_OPERATIVO: "support",
+} as const satisfies Record<string, CrmInternalRole>;
+
+export function crmInternalRole(profileType: unknown): CrmInternalRole | undefined {
+  const type = normalizarPerfilTipo(profileType);
+  return Object.hasOwn(profileRoles, type) ? profileRoles[type as keyof typeof profileRoles] : undefined;
+}
 
 type Session = {
   id?: number;
@@ -10,7 +25,6 @@ type Session = {
   perfilId?: number | null;
   perfilNombre?: string | null;
   perfilTipo?: unknown;
-  rolNombre?: unknown;
   sedeId?: number;
   sessionKey?: string | null;
 };
@@ -18,21 +32,23 @@ type Session = {
 export type CrmInternalSession = CrmInternalActor & { userId: number; sedeId: number; sessionKey: string };
 
 export function canAccessCrmInternal(session: Session | null | undefined): boolean {
-  return Boolean(session && session.activo !== false && Number.isSafeInteger(session.perfilId) && Number(session.perfilId) > 0
-    && !["BODEGA", "FACTURADOR"].includes(normalizarRolNombre(session.rolNombre))
-    && (esPerfilSupervisor(session.perfilTipo) || esPerfilVendedor(session.perfilTipo)));
+  return Boolean(session && validIdentity(session) && crmInternalRole(session.perfilTipo));
+}
+
+function validIdentity(session: Session): session is Session & { id: number; perfilId: number; sedeId: number; sessionKey: string } {
+  return session.activo !== false && Boolean(session.sessionKey)
+    && [session.id, session.perfilId, session.sedeId].every(id => Number.isSafeInteger(id) && Number(id) > 0);
 }
 
 export function crmInternalSession(session: Session | null | undefined): CrmInternalSession {
   if (!session) throw new CrmError("No autenticado.", 401, "UNAUTHENTICATED");
-  if (!canAccessCrmInternal(session) || !session.sessionKey || !Number.isSafeInteger(session.id) || Number(session.id) < 1
-    || !Number.isSafeInteger(session.sedeId) || Number(session.sedeId) < 1) {
+  const role = crmInternalRole(session.perfilTipo);
+  if (!role || !validIdentity(session)) {
     throw new CrmError("Este perfil no tiene acceso a mensajes internos.", 403, "FORBIDDEN");
   }
   return {
-    profileId: Number(session.perfilId), name: session.perfilNombre || "Usuario",
-    role: esPerfilSupervisor(session.perfilTipo) ? "supervisor" : "seller",
-    userId: Number(session.id), sedeId: Number(session.sedeId), sessionKey: session.sessionKey,
+    profileId: session.perfilId, name: session.perfilNombre || "Usuario", role,
+    userId: session.id, sedeId: session.sedeId, sessionKey: session.sessionKey,
   };
 }
 
@@ -40,7 +56,11 @@ export async function getCrmInternalSession(): Promise<CrmInternalSession> {
   return crmInternalSession(await getSessionUser());
 }
 
-export async function getCrmInternalActor(): Promise<CrmInternalActor> {
-  const { profileId, name, role } = await getCrmInternalSession();
+export function publicCrmInternalActor(session: Session | null | undefined): CrmInternalActor {
+  const { profileId, name, role } = crmInternalSession(session);
   return { profileId, name, role };
+}
+
+export async function getCrmInternalActor(): Promise<CrmInternalActor> {
+  return publicCrmInternalActor(await getSessionUser());
 }

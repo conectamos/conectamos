@@ -190,3 +190,41 @@
   .composerControls button { padding-inline: 9px; }
   .composerControls button svg { display: none; }
 }
+
+.shell[data-compact="true"] {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.shell[data-compact="true"] .main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  flex-direction: column;
+  padding: 0;
+}
+.shell[data-compact="true"] .workspace {
+  flex: 1;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  height: auto;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.shell[data-compact="true"] .directory { border-right: 0; }
+.shell[data-compact="true"] .workspace[data-selected="true"] .directory { display: none; }
+.shell[data-compact="true"] .directoryHeading { padding: 12px; }
+.shell[data-compact="true"] .directoryHeading h2 { margin-bottom: 6px; font-size: 16px; }
+.shell[data-compact="true"] .peer { padding-inline: 12px; }
+.shell[data-compact="true"] .notice { margin: 8px; overflow-wrap: anywhere; }
+.shell[data-compact="true"] .threadHeader { gap: 8px; padding: 6px 10px; }
+.shell[data-compact="true"] .threadHeader .mobileBack { display: inline-flex; flex-shrink: 0; padding-inline: 6px; }
+.shell[data-compact="true"] .threadHeader > .avatar { width: 34px; height: 34px; flex-basis: 34px; }
+.shell[data-compact="true"] .threadHeader h2 { font-size: 16px; }
+.shell[data-compact="true"] .threadHeader :is(h2, p) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell[data-compact="true"] :is(.history, .composer) { padding-inline: 10px; }
+.shell[data-compact="true"] .composerControls button { padding-inline: 10px; }
+.shell[data-compact="true"] .composerControls button svg { display: none; }

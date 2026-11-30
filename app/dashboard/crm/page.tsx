@@ -1,7 +1,6 @@
 import { redirect } from "next/navigation";
-import { esPerfilSupervisor } from "@/lib/access-control";
 import { getSessionUser } from "@/lib/auth";
-import { CrmError, crmActor, publicCrmActor } from "@/lib/crm-core";
+import { CrmError, canAccessCrm, crmActor, publicCrmActor } from "@/lib/crm-core";
 import { canAccessCrmInternal } from "@/lib/crm-internal-access";
 import CrmWorkspace from "./workspace";
 
@@ -9,7 +8,8 @@ export const metadata = { title: "CRM | CONECTAMOS", description: "Conversacione
 
 export default async function CrmPage() {
   const session = await getSessionUser();
-  if (esPerfilSupervisor(session?.perfilTipo) && canAccessCrmInternal(session)) redirect("/dashboard/crm/mensajes");
+  const canAccessInternal = canAccessCrmInternal(session);
+  if (canAccessInternal && !canAccessCrm(session)) redirect("/dashboard/crm/mensajes");
   let actor: ReturnType<typeof crmActor>;
   try {
     actor = crmActor(session);
@@ -18,5 +18,5 @@ export default async function CrmPage() {
     if (error instanceof CrmError && error.status === 403) redirect("/dashboard");
     throw error;
   }
-  return <CrmWorkspace key={actor.key} actor={publicCrmActor(actor)} canAccessInternal={canAccessCrmInternal(session)} />;
+  return <CrmWorkspace key={actor.key} actor={publicCrmActor(actor)} canAccessInternal={canAccessInternal} />;
 }

@@ -108,6 +108,26 @@ test("navegación ajena a bodega regresa a su dashboard y no ejecuta página fin
   }
 });
 
+test("BODEGA puede abrir Mensajes internos con sus métodos autorizados", async () => {
+  const h = harness({ rolNombre: "BODEGA", perfilTipo: "BODEGA" });
+  for (const [path, method] of [
+    ["/dashboard/crm/mensajes", "GET"], ["/dashboard/crm/mensajes", "HEAD"],
+    ["/api/crm/internos?summary=1", "GET"], ["/api/crm/internos", "HEAD"],
+    ["/api/crm/internos", "POST"], ["/api/crm/internos", "PATCH"],
+  ]) assert.equal((await h.proxy(h.request(path, method))).next, true, `${method} ${path}`);
+
+  for (const [path, method] of [
+    ["/api/crm", "GET"], ["/api/crm/equipo", "PATCH"], ["/api/crm/internos/otra", "GET"],
+    ["/api/crm/internos", "PUT"], ["/api/crm/internos", "DELETE"],
+  ]) assert.equal((await h.proxy(h.request(path, method))).status, 403, `${method} ${path}`);
+
+  for (const path of ["/dashboard/crm", "/dashboard/crm/mensajes/otra"]) {
+    const response = await h.proxy(h.request(path));
+    assert.equal(response.status, 307, path);
+    assert.equal(response.location, "https://conectamos.app/dashboard");
+  }
+});
+
 test("rutas logísticas conservan sus validaciones de handler y no hacen una segunda lectura de sesión en proxy", async () => {
   const h = harness({ rolNombre: "BODEGA" });
   assert.equal((await h.proxy(h.request("/api/inventario-principal"))).next, true);

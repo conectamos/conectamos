@@ -51,7 +51,6 @@ const seller = load("app/dashboard/_components/seller-home.tsx", {
   "@/app/ventas/_components/sales-dashboard-parts": profile,
   "./dashboard-icon": icon,
   "./seller-home-conversations": conversations,
-  "../crm/internal-unread": load("app/dashboard/crm/internal-unread.tsx"),
 });
 const Dashboard = load("app/dashboard/_components/sales-role-dashboard.tsx", {
   "next/link": esDefault(Link), "next/image": esDefault(Image),
@@ -132,6 +131,12 @@ test("apoyo conserva Radar y su flujo, sin heredar accesos de administrador", ()
   assert.ok(text(html).includes("Flujo operativo"));
   assert.equal((html.match(/id="sales-role-earnings"/g) || []).length, 1);
   assert.doesNotMatch(html, /href="\/(?:inventario-principal|dashboard\/(?:financiero|sedes))"/);
+});
+
+test("apoyo autorizado recibe el acceso a mensajes internos sin acceso al CRM de clientes", () => {
+  const nav = links(render({ role: "APOYO_OPERATIVO", canAccessCrm: true, canAccessCrmInternal: true }), "Navegación principal");
+  assert.equal(nav.filter(href => href === "/dashboard/crm/mensajes").length, 1);
+  assert.ok(!nav.includes("/dashboard/crm"));
 });
 
 test("CIERRE se oculta por defecto y un vendedor tampoco lo recibe por un permiso mal propagado", () => {

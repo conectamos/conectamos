@@ -964,7 +964,7 @@ export default async function DashboardPage({
             esRolAuditor(session.rolNombre) &&
             (!normalizarPerfilTipo(session.perfilTipo) || esPerfilAuditor(session.perfilTipo))
           )}
-          canAccessCrmInternal={esPerfilSupervisor(session.perfilTipo) && canAccessCrmInternal(session)}
+          canAccessCrmInternal={canAccessCrmInternal(session)}
           esStand={esStand}
           esStandSoloInventario={esStandSoloInventario}
           esSupervisor={esSupervisor}
@@ -1017,7 +1017,7 @@ export default async function DashboardPage({
         <SalesRoleDashboard
           canAccessCierre={puedeAccederCierre(session)}
           canAccessCrm={esVendedor && canAccessCrm(session)}
-          canAccessCrmInternal={esVendedor && canAccessCrmInternal(session)}
+          canAccessCrmInternal={canAccessCrmInternal(session)}
           activity={actividadPerfilVentas}
           coverageLabel={session.sedeNombre ?? "Sin sede"}
           earnings={resumenGananciasVendedor}
