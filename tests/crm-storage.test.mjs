@@ -101,9 +101,11 @@ test('verified delivery reconciles uncertain sends; failed callbacks never count
   const q=await f.store.queueReply(advisor,c.id,{version:c.version,requestId:randomUUID(),text:'Respuesta'}),claim=await f.store.claimReply(advisor,c.id,q.requestId);await f.store.beforeSend(advisor,q.id,claim.reply.leaseToken);
   const receipt={id:'wamid.outbound_test',recipient:c.contactId,timestamp:f.now().toISOString(),status:'failed',errorCodes:[131026],requestId:q.id};await f.ingest([],{statuses:[receipt]});
   let inbox=await f.list();assert.equal(inbox.metrics.attended,0);assert.equal(inbox.team[0].averageResponseSeconds,null);assert.ok((await f.store.detail(advisor,c.id)).conversation.waitingSince);
+  assert.equal(inbox.team[0].activeAssigned,1);assert.equal(inbox.team[0].unansweredAssigned,1);
   await f.ingest([],{statuses:[{...receipt,status:'sent',timestamp:'2026-11-28T15:00:10Z',errorCodes:[]}]});assert.equal((await f.store.getReply(advisor,c.id,q.requestId)).status,'failed');assert.equal((await f.list()).metrics.attended,0);
   f.advance(30000);await f.ingest([],{statuses:[{...receipt,status:'delivered',timestamp:f.now().toISOString(),errorCodes:[]}]});
   inbox=await f.list();assert.equal(inbox.metrics.attended,1);assert.equal(inbox.team[0].averageResponseSeconds,30);assert.equal((await f.store.detail(advisor,c.id)).conversation.waitingSince,null);
+  assert.equal(inbox.team[0].activeAssigned,1);assert.equal(inbox.team[0].unansweredAssigned,0);
   await f.ingest([],{statuses:[{...receipt,status:'read',timestamp:f.now().toISOString(),errorCodes:[]}]});assert.equal((await f.store.getReply(advisor,c.id,q.requestId)).status,'read');
   await assert.rejects(f.ingest([],{statuses:[{...receipt,recipient:'573999999999'}]}),{code:'RECIPIENT_MISMATCH'});
   await assert.rejects(f.store.ingest({scope:{...scope,wabaId:'44000000000001'},messages:[],statuses:[],ignored:0}),{code:'SCOPE_MISMATCH'});

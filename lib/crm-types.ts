@@ -29,6 +29,8 @@ export type CrmQuickReply = { id: string; title: string; text: string; approvedB
 export type CrmAdvisor = {
   profileId: number; key: string; name: string; active: boolean; enabled: boolean; available: boolean; online: boolean;
   sedeIds: number[]; assigned: number; attended: number; sales: number; conversion: number; averageResponseSeconds: number | null;
+  /** Assigned conversations outside the closed section and those still awaiting a reply. */
+  activeAssigned: number; unansweredAssigned: number;
   conversionWindowDays: number;
 };
 export type CrmAdvisorCandidate = { profileId: number; name: string; sedeIds: number[] };

@@ -204,9 +204,13 @@ async function team(tx:CrmDb,actor:CrmActor,now:Date):Promise<CrmAdvisor[]> {
     COALESCE(a.enabled,false) AS enabled,COALESCE(a.available,false) AS available,a."lastSeenAt",a."sessionKey",p."activeSessionKey" AS "profileSession",
     (u.activo=true AND s.activa=true AND s."eliminadoEn" IS NULL AND u."sedeId"=a."sedeId" AND p."activeSessionLastSeenAt">$3::timestamptz AND EXISTS(SELECT 1 FROM "PerfilVendedorSede" x WHERE x."perfilVendedorId"=p.id AND x."sedeId"=a."sedeId")) AS "validSession",
     ARRAY(SELECT ps."sedeId" FROM "PerfilVendedorSede" ps JOIN "Sede" psede ON psede.id=ps."sedeId" WHERE ps."perfilVendedorId"=p.id AND psede.activa=true AND psede."eliminadoEn" IS NULL ORDER BY ps."sedeId") AS "sedeIds",
-    (SELECT count(*)::integer FROM "CrmConversation" c WHERE c."assigneeProfileId"=p.id) AS assigned,
+    counts.assigned,counts."activeAssigned",counts."unansweredAssigned",
     (SELECT avg(rs.seconds)::double precision FROM "CrmResponseSample" rs WHERE rs."profileId"=p.id) AS "averageResponseSeconds"
     FROM "PerfilVendedor" p LEFT JOIN "CrmAdvisor" a ON a."profileId"=p.id LEFT JOIN "Usuario" u ON u.id=a."userId" LEFT JOIN "Sede" s ON s.id=a."sedeId"
+    CROSS JOIN LATERAL(SELECT count(*)::integer AS assigned,
+      count(*) FILTER(WHERE c.status<>'closed')::integer AS "activeAssigned",
+      count(*) FILTER(WHERE c.status<>'closed' AND c."waitingSince" IS NOT NULL)::integer AS "unansweredAssigned"
+      FROM "CrmConversation" c WHERE c."assigneeProfileId"=p.id AND c."deletedAt" IS NULL) counts
     WHERE p.tipo::text='VENDEDOR' AND a.enabled=true AND ($1::boolean OR p.id=$2::integer) ORDER BY p.nombre,p.id`,actor.central,actor.profileId,new Date(now.getTime()-3600000));
   const stats=await performance(tx,rows.map(row=>row.profileId),now);
   return rows.map(({lastSeenAt,sessionKey,profileSession,validSession,...row})=>({...row,attended:stats.get(row.profileId)?.attended??0,sales:stats.get(row.profileId)?.sales??0,

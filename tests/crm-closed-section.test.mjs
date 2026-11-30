@@ -41,10 +41,15 @@ test('active and closed sections filter before scoped totals and 40-row paginati
     "closedAt"=CASE WHEN "contactId"=ANY($7::text[]) THEN $8::timestamptz ELSE NULL END`,[mine,advisor.profileId,theirs,other.profileId,advisor.name,other.name,closed,f.now()]);
   for(const [actor,counts] of [[advisor,{active:43,closed:47}],[admin,{active:49,closed:50}]]){
     const legacy=await f.list(actor);assert.equal(legacy.total,counts.active+counts.closed);
+    const advisorCounts=({profileId,assigned,activeAssigned,unansweredAssigned})=>({profileId,assigned,activeAssigned,unansweredAssigned});
+    const expectedCounts=[{profileId:advisor.profileId,assigned:90,activeAssigned:43,unansweredAssigned:43}];
+    if(actor.central)expectedCounts.push({profileId:other.profileId,assigned:7,activeAssigned:4,unansweredAssigned:4});
+    assert.deepEqual(legacy.team.map(advisorCounts),expectedCounts);
     for(const section of ['active','closed']){
       const pages=[];
       for(const page of [1,2,3]){
         const inbox=await f.list(actor,{section,page});assert.equal(inbox.total,counts[section]);assert.equal(inbox.pageSize,40);assert.deepEqual(inbox.metrics,legacy.metrics);
+        assert.deepEqual(inbox.team.map(advisorCounts),expectedCounts);
         assert.ok(inbox.conversations.every(row=>section==='closed'?row.status==='closed':row.status!=='closed'));
         if(!actor.central)assert.ok(inbox.conversations.every(row=>row.assigneeProfileId===actor.profileId));
         pages.push(inbox.conversations);
@@ -70,6 +75,7 @@ test('sections intersect existing search, status, tags and manager filters witho
   for(const actor of [admin,auditor,directAuditor]){
     const closed=await f.list(actor,{section:'closed',search:'Caso cerrado'});assert.equal(closed.total,2);
     const selected=await f.list(actor,{section:'closed',assigneeProfileId:other.profileId});assert.equal(selected.total,1);assert.equal(selected.conversations[0].id,foreignClosed.id);
+    assert.deepEqual(selected.team.map(({activeAssigned,unansweredAssigned})=>[activeAssigned,unansweredAssigned]),[[1,1],[0,0]]);
     const free=await f.list(actor,{section:'closed',filter:'unassigned'});assert.equal(free.total,1);assert.equal(free.conversations[0].id,unassignedClosed.id);
     const active=await f.list(actor,{section:'active',filter:'unassigned'});assert.equal(active.total,1);assert.equal(active.conversations[0].id,pending.id);
   }

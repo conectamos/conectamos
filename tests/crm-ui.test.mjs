@@ -417,6 +417,41 @@ test("No leídos tiene acceso rápido y contador personal accesible junto a la h
   assert.doesNotMatch(rows[1],/crm_unreadBadge/);assert.match(rows[1],/Sin responder/);assert.match(renderWorkspace("admin-unread"),/1 mensaje sin leer/);
   const p=workspaceSectionProbe({seeds:{7:3}});try{await p.click("No leídos");assert.equal(p.states.get(4),"unread");assert.equal(p.states.get(7),1);await p.runList();const query=new URL(p.calls.at(-1).url,"https://qa.invalid").searchParams;assert.equal(query.get("filter"),"unread");assert.equal(query.get("section"),"active");assert.equal(p.states.get(16)[p.otherId].text,"Borrador de otro cliente");}finally{p.dispose();}
 });
+
+test("la bandeja central muestra chats activos y sin responder por asesor", () => {
+  for (const role of ["admin", "auditor"]) {
+    const html = renderWorkspace(`${role}-chat`);
+    assert.match(html, /Asesor · prueba aislada · 3 activos · 2 sin responder/);
+    assert.match(html, />Sin asignar<\/button>/);
+  }
+  const advisor = renderWorkspace("advisor-chat");
+  assert.doesNotMatch(advisor, /Bandeja de asesor|>Sin asignar<\/button>/);
+});
+
+test("Sin asignar reemplaza el asesor seleccionado y conserva la búsqueda y etapa", async () => {
+  const p = workspaceSectionProbe({role:"auditor", seeds:{3:"Ibagué",5:"nuevo_cliente",6:"2",7:3}});
+  try {
+    await p.click("Sin asignar");
+    await p.runList();
+    const unassigned = new URL(p.calls.at(-1).url, "https://qa.invalid").searchParams;
+    assert.equal(unassigned.get("filter"), "unassigned");
+    assert.equal(unassigned.get("section"), "active");
+    assert.equal(unassigned.get("search"), "Ibagué");
+    assert.equal(unassigned.get("stage"), "nuevo_cliente");
+    assert.equal(unassigned.get("page"), "1");
+    assert.equal(unassigned.has("assigneeProfileId"), false);
+    assert.equal(p.states.get(16)[p.otherId].text, "Borrador de otro cliente");
+
+    const label = p.nodes(node => node.type === "label" && node.props.children?.[0]?.props?.children === "Bandeja de asesor")[0];
+    label.props.children[1].props.onChange({target:{value:"2"}});
+    await p.flush();
+    await p.runList();
+    const assigned = new URL(p.calls.at(-1).url, "https://qa.invalid").searchParams;
+    assert.equal(assigned.get("assigneeProfileId"), "2");
+    assert.equal(assigned.get("filter"), "all");
+  } finally { p.dispose(); }
+});
+
 test("Venta realizada enlaza el total real del otro apartado sin mezclar chats y conserva filtros y borradores en ambos sentidos",async()=>{
   const p=workspaceSectionProbe({role:"admin",seeds:{3:"cliente",4:"unread",5:"venta_realizada",6:"2",7:3},respond:(request,base)=>{if(!request.url.startsWith("/api/crm?"))return base;const closed=new URL(request.url,"https://qa.invalid").searchParams.get("section")==="closed";return {...base,total:0,conversations:[],otherSection:{section:closed?"active":"closed",total:closed?3:55}};}});
   try{
