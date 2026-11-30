@@ -1,10 +1,15 @@
 .frame, .welcome { color-scheme: light; color: #11161d; background: #f5f6f8; }
-:global(html):has(.frame), :global(body):has(.frame) { overflow: hidden; overscroll-behavior: none; }
+:global(html):has(.frame), :global(body):has(.frame) {
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: #f5f6f8;
+}
 .frame {
   position: fixed;
   inset-inline: 0;
   top: var(--internal-chat-visual-top, 0px);
   display: flex;
+  container-type: inline-size;
   width: 100%;
   height: var(--internal-chat-visual-height, 100dvh);
   min-height: 0;
@@ -51,3 +56,10 @@
 .welcomeCard .install { margin: 3px auto 0; }
 .signIn { width: 100%; min-height: 48px; color: #fff; background: #c40713; }
 .signIn:hover { background: #aa0711; }
+
+@container (max-width: 700px) {
+  .frame:has(> [data-standalone="true"] [data-selected="true"]) > .header { display: none; }
+  .frame:has(> [data-standalone="true"] [data-selected="true"]) > [data-standalone="true"] {
+    border-block-start: max(0px, calc(env(safe-area-inset-top) - var(--internal-chat-visual-top, 0px))) solid #fff;
+  }
+}

@@ -76,6 +76,18 @@ test("el acceso móvil anónimo muestra ingreso e instalación, y una sesión v�
   assert.deepEqual(nodes(authenticated, node => node.type === Push)[0].props, { profileId: actor.profileId });
 });
 
+test("la app móvil usa una sola vista de chat cuando el espacio disponible es angosto", () => {
+  const frame = readFileSync(join(ROOT, app, "mobile-chat.module.css"), "utf8");
+  const workspace = readFileSync(join(ROOT, "app/dashboard/crm/mensajes/private-workspace.module.css"), "utf8");
+  const compact = "@container (max-width: 700px)";
+  assert.match(frame, /container-type:\s*inline-size/);
+  assert.match(frame, /padding-inline:\s*env\(safe-area-inset-left\) env\(safe-area-inset-right\)/);
+  assert.match(frame.slice(frame.indexOf(compact)), /:has\(> \[data-standalone="true"\] \[data-selected="true"\]\) > \.header \{ display: none/);
+  assert.match(frame.slice(frame.indexOf(compact)), /env\(safe-area-inset-top\) - var\(--internal-chat-visual-top, 0px\)/);
+  assert.match(workspace.slice(workspace.indexOf(compact)), /grid-template-columns:\s*minmax\(0, 1fr\)/);
+  assert.match(workspace.slice(workspace.indexOf(compact)), /\.threadHeader \.mobileBack \{ display: inline-flex/);
+});
+
 test("renueva y cierra únicamente la sesión móvil, esperando una renovación pendiente", async () => {
   const calls = [], navigation = [];
   let confirmRenewal;

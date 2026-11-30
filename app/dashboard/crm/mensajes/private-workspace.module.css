@@ -221,3 +221,14 @@
 .shell[data-compact="true"] .threadHeader h2 { font-size: 16px; }
 .shell[data-compact="true"] .threadHeader :is(h2, p) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shell[data-compact="true"] .history { padding-inline: 10px; }
+
+@container (max-width: 700px) {
+  .shell[data-standalone="true"] .workspace { grid-template-columns: minmax(0, 1fr); }
+  .shell[data-standalone="true"] .directory { border-right: 0; }
+  .shell[data-standalone="true"] :is(.workspace[data-selected="true"] .directory, .workspace > .placeholder) { display: none; }
+  .shell[data-standalone="true"] .threadHeader { gap: 8px; padding: 6px 10px; }
+  .shell[data-standalone="true"] .threadHeader .mobileBack { display: inline-flex; flex-shrink: 0; padding-inline: 4px; }
+  .shell[data-standalone="true"] .threadHeader > .avatar { width: 34px; height: 34px; flex-basis: 34px; }
+  .shell[data-standalone="true"] .threadHeader h2 { font-size: 16px; }
+  .shell[data-standalone="true"] .history { padding-inline: 8px; }
+}
