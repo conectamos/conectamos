@@ -3,12 +3,13 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { randomUUID } from "node:crypto";
+import { MessageChannel } from "node:worker_threads";
 import { compile, hookProbe } from "./helpers/crm-ui-harness.mjs";
 import { fixture } from "./crm-test-helpers.mjs";
 
 function notificationProbe({ storage = new Map() } = {}) {
   const timers = new Map(), windowEvents = new Map(), documentEvents = new Map();
-  const tones = [], system = [], responses = [];
+  const tones = [], peaks = [], system = [], responses = [];
   let timerId = 0;
   const document = {
     visibilityState: "visible",
@@ -27,7 +28,7 @@ function notificationProbe({ storage = new Map() } = {}) {
       return oscillator;
     }
     createGain() {
-      return { ...audioNode, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} } };
+      return { ...audioNode, gain: { setValueAtTime() {}, exponentialRampToValueAtTime(value) { if (value > 0.01) peaks.push(value); } } };
     }
   }
   class Notification {
@@ -55,7 +56,7 @@ function notificationProbe({ storage = new Map() } = {}) {
   }, [], "useInternalNotifications");
   const summarize = (unreadCount, receivedCount) => ({ ok: true, status: 200, json: async () => ({ unreadCount, receivedCount }) });
   return {
-    tones, system, view: () => probe.tree(),
+    tones, peaks, system, view: () => probe.tree(),
     async start(unread, received) {
       responses.push(summarize(unread, received));
       probe.tree();
@@ -86,6 +87,8 @@ test("new messages sound once even when already read, while old history and iden
   assert.equal(probe.view().unread, 0);
   assert.equal(probe.view().notice.text, "Nuevo mensaje interno");
   assert.equal(probe.tones.length, 2);
+  assert.equal(probe.peaks.length, 2);
+  assert.ok(probe.peaks.every(level => level > 0.7 && level < 1));
   await probe.poll(0, 9);
   assert.equal(probe.tones.length, 2);
   await probe.poll(2, 11);
@@ -139,7 +142,7 @@ test("the app worker displays generic system notices and opens only the chat app
   const events = new Map(), notices = [], opened = [];
   let windows = [];
   const worker = readFileSync(new URL("../public/mensajes-internos/push-sw.js", import.meta.url), "utf8");
-  runInNewContext(worker, { URL, self: {
+  runInNewContext(worker, { URL, MessageChannel, setTimeout, clearTimeout, self: {
     addEventListener: (event, callback) => events.set(event, callback),
     registration: { showNotification: async (...args) => notices.push(args) },
   }, clients: { matchAll: async () => windows, openWindow: path => opened.push(path) } });
@@ -148,16 +151,27 @@ test("the app worker displays generic system notices and opens only the chat app
   events.get("push")({ data: { json: () => ({ messageId: "11111111-1111-4111-8111-111111111111", text: "Nunca mostrar este texto", url: "https://example.invalid" }) }, waitUntil });
   await pending;
   assert.equal(notices[0][1].body, "Tienes un mensaje interno nuevo.");
-  assert.equal(notices[0][1].silent, false);
+  assert.equal(notices[0][1].silent, undefined);
   assert.match(notices[0][1].tag, /11111111/);
   assert.doesNotMatch(JSON.stringify(notices), /Nunca mostrar|example.invalid/);
   events.get("notificationclick")({ notification: { close() {} }, waitUntil });
   await pending;
   assert.deepEqual(opened, ["/mensajes-internos"]);
-  windows = [{ visibilityState: "visible", url: "https://conectamos.app/mensajes-internos" }];
+  windows = [{
+    visibilityState: "visible", url: "https://conectamos.app/mensajes-internos",
+    postMessage({ type }, [reply]) {
+      assert.equal(type, "internal-chat-audio-status");
+      reply.postMessage(true);
+      reply.close();
+    },
+  }];
   events.get("push")({ data: { json: () => ({ messageId: "22222222-2222-4222-8222-222222222222" }) }, waitUntil });
   await pending;
   assert.equal(notices[1][1].silent, true);
+  windows[0].postMessage = (_message, [reply]) => { reply.postMessage(false); reply.close(); };
+  events.get("push")({ data: { json: () => ({ messageId: "33333333-3333-4333-8333-333333333333" }) }, waitUntil });
+  await pending;
+  assert.equal(notices[2][1].silent, undefined);
 });
 
 test("push is tied to the authorized mobile session and does not include chat contents", async t => {

@@ -91,7 +91,7 @@ export default function InternalComposer({ peerId, peerName, draft, disabled, se
     if (text.length > MAX_MESSAGE_LENGTH) return;
     patch({ text });
     setPicker(null);
-    element?.focus();
+    element?.focus({ preventScroll: true });
     window.requestAnimationFrame(() => element?.setSelectionRange(start + emoji.length, start + emoji.length));
   }
 
@@ -99,7 +99,7 @@ export default function InternalComposer({ peerId, peerName, draft, disabled, se
     if (event.key === "Escape" && picker && !disabled) {
       event.preventDefault();
       setPicker(null);
-      (picker === "emoji" ? emojiButton : stickerButton).current?.focus();
+      (picker === "emoji" ? emojiButton : stickerButton).current?.focus({ preventScroll: true });
     }
   }}>
     {sendError && <p className={styles.error} role="alert">{sendError}</p>}
@@ -123,7 +123,7 @@ export default function InternalComposer({ peerId, peerName, draft, disabled, se
       {picker && !disabled && <div id={pickerId} className={styles.picker} role="group" aria-label={picker === "emoji" ? "Emojis disponibles" : "Stickers disponibles"}>
         {picker === "emoji" ? <div className={styles.emojiGrid}>{COMPOSER_EMOJIS.map(([emoji, label]) => <Button type="button" variant="ghost" key={emoji} aria-label={label} onClick={() => insertEmoji(emoji)}>{emoji}</Button>)}</div>
           : <div className={styles.stickerGrid}>{CRM_INTERNAL_STICKERS.map(item => <Button type="button" variant="ghost" key={item.id} aria-label={item.label} onClick={() => {
-            patch({ attachment: { stickerId: item.id } }); setAttachmentError(""); setPicker(null); input.current?.focus();
+            patch({ attachment: { stickerId: item.id } }); setAttachmentError(""); setPicker(null); input.current?.focus({ preventScroll: true });
           }}><StickerTile sticker={item} labelled={false} /></Button>)}</div>}
       </div>}
     </div>

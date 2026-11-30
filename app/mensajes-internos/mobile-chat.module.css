@@ -1,5 +1,9 @@
 .frame, .welcome { color-scheme: light; color: #11161d; background: #f5f6f8; }
+:global(html):has(.frame), :global(body):has(.frame) { overflow: hidden; overscroll-behavior: none; }
 .frame {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--internal-chat-visual-top, 0px);
   display: flex;
   width: 100%;
   height: var(--internal-chat-visual-height, 100dvh);
@@ -9,7 +13,9 @@
   padding-bottom: env(safe-area-inset-bottom);
   overflow: hidden;
 }
-.header { position: relative; z-index: 4; flex-shrink: 0; padding: max(8px, env(safe-area-inset-top)) 14px 6px; border-bottom: 1px solid #e2e8f0; background: #fff; }
+.frame[data-keyboard-open] { padding-bottom: 0; }
+.frame[data-keyboard-open] .controls { display: none; }
+.header { position: relative; z-index: 4; flex-shrink: 0; padding: max(8px, calc(env(safe-area-inset-top) - var(--internal-chat-visual-top, 0px))) 14px 6px; border-bottom: 1px solid #e2e8f0; background: #fff; }
 .headerRow, .controls { display: flex; align-items: center; gap: 8px; }
 .headerRow { gap: 10px; }
 .controls { position: relative; flex-wrap: wrap; padding-top: 3px; }

@@ -1,11 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
+import { observeChatDisplayMode, requiresAppleHomeScreen, STANDALONE_DISPLAY } from "@/lib/crm-internal-install";
 import styles from "./internal-chat-push-control.module.css";
 
 const endpoint = "/api/crm/internos/avisos";
 type PushSetup = { registration: ServiceWorkerRegistration; publicKey: string; enabled: boolean };
+
+const isOpenInAppleTab = () => requiresAppleHomeScreen(navigator, window.matchMedia(STANDALONE_DISPLAY).matches);
+const browserUnavailable = () => false;
 
 function applicationKey(encoded: string) {
   const raw = window.atob(encoded.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(encoded.length / 4) * 4, "="));
@@ -36,12 +40,13 @@ async function installWorker() {
 }
 
 export function InternalChatPushControl({ profileId }: { profileId: number }) {
+  const openedInAppleTab = useSyncExternalStore(observeChatDisplayMode, isOpenInAppleTab, browserUnavailable);
   const [setup, setSetup] = useState<PushSetup | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
-    if (!("serviceWorker" in navigator)) return;
+    if (openedInAppleTab || !("serviceWorker" in navigator)) return;
     const operation = new AbortController();
     async function prepare() {
       try {
@@ -62,7 +67,7 @@ export function InternalChatPushControl({ profileId }: { profileId: number }) {
     }
     void prepare();
     return () => operation.abort();
-  }, [profileId]);
+  }, [openedInAppleTab, profileId]);
 
   async function changeSubscription() {
     if (!setup || busy) return;
@@ -93,6 +98,8 @@ export function InternalChatPushControl({ profileId }: { profileId: number }) {
       setBusy(false);
     }
   }
+
+  if (openedInAppleTab) return <div className={styles.control}><p>Abre CONECTAMOS desde el icono de inicio para activar los avisos del iPhone.</p></div>;
 
   return <div className={styles.control}>
     {setup && <button type="button" aria-pressed={setup.enabled} disabled={busy} onClick={() => void changeSubscription()}>

@@ -2,32 +2,26 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
+import { isStandaloneChat, observeChatDisplayMode, STANDALONE_DISPLAY } from "@/lib/crm-internal-install";
 import { CRM_INTERNAL_MOBILE_LOGIN, CRM_INTERNAL_MOBILE_PATH } from "@/lib/crm-internal-links";
 import styles from "./mobile-chat.module.css";
 
 const MOBILE_SESSION = "/api/crm/internos/mobile";
 const RENEW_EVERY_MS = 5 * 60_000;
-const STANDALONE = "(display-mode: standalone)";
 
 type InstallPrompt = Event & {
   prompt(): Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 };
 
-function observeDisplayMode(notify: () => void) {
-  const query = window.matchMedia(STANDALONE);
-  query.addEventListener("change", notify);
-  return () => query.removeEventListener("change", notify);
-}
-
 function installedDisplayMode() {
-  return window.matchMedia(STANDALONE).matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return isStandaloneChat(navigator, window.matchMedia(STANDALONE_DISPLAY).matches);
 }
 
 const serverDisplayMode = () => false;
 
 export function MobileInstallControl({ compact = false, registerWorker = false }: { compact?: boolean; registerWorker?: boolean }) {
-  const standalone = useSyncExternalStore(observeDisplayMode, installedDisplayMode, serverDisplayMode);
+  const standalone = useSyncExternalStore(observeChatDisplayMode, installedDisplayMode, serverDisplayMode);
   const [prompt, setPrompt] = useState<InstallPrompt | null>(null);
   const [installed, setInstalled] = useState(false);
 
@@ -65,7 +59,8 @@ export function MobileInstallControl({ compact = false, registerWorker = false }
     <summary className={styles.install}><DashboardIcon name="download" />{compact ? "Instalar" : "Instalar en el celular"}</summary>
     <div className={styles.steps}>
       <p><strong>Android.</strong> En Chrome, abre el menú ⋮ y elige <strong>Instalar aplicación</strong> o <strong>Añadir a pantalla de inicio</strong>.</p>
-      <p><strong>iPhone.</strong> En Safari, toca <strong>Compartir</strong> y <strong>Agregar a inicio</strong>. Activa <strong>Abrir como app web</strong> si aparece.</p>
+      <p><strong>iPhone.</strong> En Chrome o Safari, abre esta página y toca <strong>Compartir</strong> y <strong>Agregar a inicio</strong>. Activa <strong>Abrir como app web</strong> si aparece.</p>
+      <p>Abre <strong>CONECTAMOS</strong> desde el icono de inicio. La app se abre sin la barra de direcciones.</p>
     </div>
   </details>;
 }
@@ -83,6 +78,7 @@ async function updateSession(method: "POST" | "DELETE") {
 export default function MobileChatControls() {
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState("");
+  const controls = useRef<HTMLDivElement>(null);
   const ending = useRef(false);
   const renewal = useRef<Promise<void>>(null);
 
@@ -106,16 +102,52 @@ export default function MobileChatControls() {
 
   useEffect(() => {
     const viewport = window.visualViewport;
-    if (!viewport) return;
-    const property = "--internal-chat-visual-height";
-    const style = document.documentElement.style;
-    function resize() {
-      if (viewport && viewport.scale === 1) style.setProperty(property, `${Math.round(viewport.height)}px`);
-      else style.removeProperty(property);
+    const frame = controls.current?.closest<HTMLElement>(`.${styles.frame}`);
+    if (!viewport || !frame) return;
+
+    const heightProperty = "--internal-chat-visual-height";
+    const topProperty = "--internal-chat-visual-top";
+    let pendingFrame: number | null = null;
+    let lastHeight = 0;
+    let lastTop: number | null = null;
+
+    function sync() {
+      pendingFrame = null;
+      if (!viewport || !frame || Math.abs(viewport.scale - 1) > 0.01 || viewport.height <= 0) return;
+      const height = Math.round(viewport.height);
+      const clipped = Math.max(0, Math.max(window.innerHeight, document.documentElement.clientHeight) - height);
+      const top = Math.round(Math.min(Math.max(0, viewport.offsetTop), clipped));
+      const focus = document.activeElement;
+      const editing = focus && frame.contains(focus) && focus.matches("input, textarea, [contenteditable=true]");
+      // iOS can pan the visible viewport independently while the keyboard animates.
+      if (height !== lastHeight) frame.style.setProperty(heightProperty, `${height}px`);
+      if (top !== lastTop) frame.style.setProperty(topProperty, `${top}px`);
+      frame.toggleAttribute("data-keyboard-open", clipped > 100 && Boolean(editing || frame.hasAttribute("data-keyboard-open")));
+      lastHeight = height;
+      lastTop = top;
     }
-    resize();
-    viewport.addEventListener("resize", resize);
-    return () => { viewport.removeEventListener("resize", resize); style.removeProperty(property); };
+
+    function schedule() {
+      if (pendingFrame === null) pendingFrame = window.requestAnimationFrame(sync);
+    }
+
+    sync();
+    viewport.addEventListener("resize", schedule);
+    viewport.addEventListener("scroll", schedule);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("pageshow", schedule);
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      if (pendingFrame !== null) window.cancelAnimationFrame(pendingFrame);
+      viewport.removeEventListener("resize", schedule);
+      viewport.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("pageshow", schedule);
+      document.removeEventListener("visibilitychange", schedule);
+      frame.style.removeProperty(heightProperty);
+      frame.style.removeProperty(topProperty);
+      frame.removeAttribute("data-keyboard-open");
+    };
   }, []);
 
   async function signOut() {
@@ -135,7 +167,7 @@ export default function MobileChatControls() {
     }
   }
 
-  return <div className={styles.session}>
+  return <div ref={controls} className={styles.session}>
     <button type="button" className={styles.signOut} aria-label="Cerrar sesión de Mensajes internos" disabled={leaving} onClick={() => void signOut()}>{leaving ? "Saliendo…" : "Salir"}</button>
     {error && <p className={styles.error} role="alert">{error}</p>}
   </div>;

@@ -109,3 +109,7 @@
   .sendButton svg { display: none; }
   .mediaImage { max-height: 240px; }
 }
+
+@media (pointer: coarse) {
+  .controls textarea { resize: none; }
+}

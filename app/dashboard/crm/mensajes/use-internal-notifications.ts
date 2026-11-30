@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 const foregroundPoll = 6_000;
 const backgroundPoll = 20_000;
+const chimePeak = 0.74;
 
 function countValue(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -30,17 +31,17 @@ function sound(context: AudioContext | null, count = 1) {
   if (context?.state !== "running") return;
   const start = context.currentTime + 0.015;
   for (let alert = 0; alert < Math.min(count, 3); alert++) {
-    for (const [pitch, offset] of [[880, 0], [1318, 0.14]]) {
+    for (const [pitch, offset] of [[880, 0], [1318, 0.22]]) {
       const oscillator = context.createOscillator();
       const gain = context.createGain();
-      const when = start + alert * 0.42 + offset;
+      const when = start + alert * 0.52 + offset;
       oscillator.frequency.value = pitch;
       gain.gain.setValueAtTime(0.001, when);
-      gain.gain.exponentialRampToValueAtTime(0.31, when + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, when + 0.13);
+      gain.gain.exponentialRampToValueAtTime(chimePeak, when + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.001, when + 0.195);
       oscillator.connect(gain).connect(context.destination);
       oscillator.start(when);
-      oscillator.stop(when + 0.15);
+      oscillator.stop(when + 0.21);
       oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
     }
   }
@@ -175,10 +176,20 @@ export function useInternalNotifications(profileId: number, standalone = false) 
       }
     }
 
+    function confirmForegroundAudio(event: MessageEvent) {
+      if (event.data?.type !== "internal-chat-audio-status") return;
+      const reply = event.ports[0];
+      if (!reply) return;
+      reply.postMessage(document.visibilityState === "visible" && audioContext.current?.state === "running");
+      reply.close();
+    }
+
     const activate = () => unlockAudio();
     window.addEventListener("click", activate);
     window.addEventListener("keydown", activate);
     document.addEventListener("visibilitychange", visibilityChanged);
+    const worker = standalone ? window.navigator.serviceWorker : undefined;
+    worker?.addEventListener("message", confirmForegroundAudio);
     void refresh();
     return () => {
       lifetime.abort();
@@ -187,6 +198,7 @@ export function useInternalNotifications(profileId: number, standalone = false) 
       window.removeEventListener("click", activate);
       window.removeEventListener("keydown", activate);
       document.removeEventListener("visibilitychange", visibilityChanged);
+      worker?.removeEventListener("message", confirmForegroundAudio);
       const context = audioContext.current;
       audioContext.current = null;
       if (context) void context.close().catch(() => {});

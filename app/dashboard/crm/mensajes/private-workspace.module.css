@@ -176,6 +176,7 @@
   .threadHeader h2 { font-size: 16px; }
   .threadHeader > .avatar { width: 34px; height: 34px; flex-basis: 34px; }
   .history { padding-inline: 8px; }
+  .searchField input { font-size: 16px; }
 }
 
 .shell[data-compact="true"] {
@@ -207,6 +208,8 @@
 .shell[data-standalone="true"] .heading { display: none; }
 .shell[data-standalone="true"] .workspace { flex: 1; width: 100%; min-height: 0; height: auto; border: 0; border-radius: 0; box-shadow: none; }
 .shell[data-standalone="true"] .notice { margin: 8px; }
+.shell[data-standalone="true"] .searchField input { font-size: 16px; }
+.shell[data-standalone="true"] .threadHeader { flex-shrink: 0; }
 .shell[data-compact="true"] .workspace[data-selected="true"] .directory { display: none; }
 .shell[data-compact="true"] .directoryHeading { padding: 12px; }
 .shell[data-compact="true"] .directoryHeading h2 { margin-bottom: 6px; font-size: 16px; }

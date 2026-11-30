@@ -216,7 +216,7 @@ export default function CrmPrivateWorkspace({ actor, compact = false, active = t
               ? <p className={styles.directoryNotice}>{query.trim() ? "No encontramos coincidencias." : peers.length ? "Ya tienes chats con todas las personas disponibles." : "No hay personas disponibles."}</p>
               : <div className={styles.directoryEmpty}>
                 <p>Aún no tienes chats.</p>
-                <Button variant="secondary" onClick={() => { showList("people"); searchInput.current?.focus(); }}>Buscar a un compañero</Button>
+                <Button variant="secondary" onClick={() => { showList("people"); searchInput.current?.focus({ preventScroll: true }); }}>Buscar a un compañero</Button>
               </div>)}
             {!!filtered.length && <ul className={styles.peerList}>
               {filtered.map(peer => <li key={peer.id}>
@@ -238,7 +238,7 @@ export default function CrmPrivateWorkspace({ actor, compact = false, active = t
 
           {selected ? <PrivateThread key={selected.id} actor={actor} peer={selected} draft={drafts[selected.id] ?? EMPTY_INTERNAL_DRAFT} visible={visible} revision={manualRevision}
             changeDraft={changeDraft} loseAccess={loseAccess} losePeer={losePeer} refreshDirectory={refreshDirectory} onSent={onSent}
-            onBack={() => { setSelectedId(null); window.requestAnimationFrame(() => directoryTitle.current?.focus()); }} /> : !compact && <div className={styles.placeholder}>
+            onBack={() => { setSelectedId(null); window.requestAnimationFrame(() => directoryTitle.current?.focus({ preventScroll: true })); }} /> : !compact && <div className={styles.placeholder}>
             <span><DashboardIcon name="message" /></span><h2>Abre un chat privado</h2><p>Elige un chat o busca a un compañero en Nuevo chat.</p>
           </div>}
         </div>
@@ -278,7 +278,7 @@ function PrivateThread({ actor, peer, draft, visible, revision, changeDraft, los
   const query = `?peerId=${peer.id}`;
 
   useEffect(() => {
-    heading.current?.focus();
+    heading.current?.focus({ preventScroll: true });
     return () => { sendRequest.current?.abort(); historyRequest.current?.abort(); };
   }, []);
 
@@ -313,6 +313,16 @@ function PrivateThread({ actor, peer, draft, visible, revision, changeDraft, los
     if (anchor && anchor.oldestId === oldestId) area.scrollTop = anchor.top + area.scrollHeight - anchor.height;
     else if (atLatest) area.scrollTop = area.scrollHeight;
   }, [atLatest, latestId, oldestId, visible]);
+
+  useEffect(() => {
+    const area = scrollArea.current;
+    if (!area || !visible || !atLatest || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (area.clientHeight > 0) area.scrollTop = area.scrollHeight;
+    });
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [atLatest, visible]);
 
   const unreadBoundary = detail?.messages.findLast(message => message.senderId !== actor.profileId && !message.readAt)?.id;
   useEffect(() => {
