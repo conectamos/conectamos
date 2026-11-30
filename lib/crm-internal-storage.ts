@@ -2,13 +2,16 @@ import "server-only";
 import prisma from "@/lib/prisma";
 import { esRolBodega, esSedeBodegaPrincipal } from "@/lib/access-control";
 import { SESSION_IDLE_TIMEOUT_SECONDS } from "@/lib/session";
-import { CrmError } from "./crm-core";
+import { CrmError, crmText } from "./crm-core";
 import { crmInternalRole, type CrmInternalSession } from "./crm-internal-access";
 import { crmInternalMediaRange, type CrmInternalUpload } from "./crm-internal-media";
-import type { CrmInternalAttachment, CrmInternalDetail, CrmInternalMessage, CrmInternalPeer } from "./crm-internal-types";
+import { CRM_INTERNAL_SEARCH_MAX_LENGTH, type CrmInternalAttachment, type CrmInternalDetail,
+  type CrmInternalHistory, type CrmInternalMessage, type CrmInternalPeer } from "./crm-internal-types";
 import type { CrmDatabase, CrmDb } from "./crm-storage";
 
 const pageSize = 50;
+const searchPageSize = 25;
+const contextSideSize = 20;
 const transactionOptions = { isolationLevel: "ReadCommitted" as const, timeout: 15000, maxWait: 10000 };
 const messageFields = 'id, "senderId", text, "createdAt", "readAt", attachment';
 const partnersOnly = `(("senderId"=$1 AND "recipientId"=$2) OR ("senderId"=$2 AND "recipientId"=$1))`;
@@ -27,6 +30,7 @@ type StoredMessage = Omit<CrmInternalMessage, "createdAt" | "readAt" | "attachme
   readAt: Date | string | null;
   attachment: StoredFile | Sticker | null;
 };
+type ThreadAnchor = StoredMessage & { sequence: bigint };
 type DirectoryRow = Pick<CrmInternalPeer, "id" | "name" | "sites" | "unreadCount"> & {
   profileType: string;
   lastText: string | null;
@@ -98,6 +102,43 @@ async function lockConversation(tx: CrmDb, first: number, second: number) {
 
 function missingMessage() {
   return new CrmError("El mensaje ya no está disponible en esta conversación.", 404, "INTERNAL_MESSAGE_NOT_FOUND");
+}
+
+async function threadAnchor(tx: CrmDb, profileId: number, peerId: number, id: string) {
+  const [anchor] = await tx.$queryRawUnsafe<ThreadAnchor[]>(`SELECT ${messageFields},sequence FROM "CrmInternalMessage"
+    WHERE ${partnersOnly} AND id=$3::uuid`, profileId, peerId, id);
+  if (!anchor) throw missingMessage();
+  return anchor;
+}
+
+// Canonical accent folding works with the built-in Unicode functions, without an extension or a backfill.
+const combiningMarks = String.raw`[\0300-\036F\1AB0-\1AFF\1DC0-\1DFF\20D0-\20FF\FE20-\FE2F]`;
+const searchMarks = /[\u0300-\u036F\u1AB0-\u1AFF\u1DC0-\u1DFF\u20D0-\u20FF\uFE20-\uFE2F]/gu;
+
+function searchExpression(field: string) {
+  return `lower(regexp_replace(normalize(${field}, NFD), U&'${combiningMarks}', '', 'g'))`;
+}
+
+function internalSearchTerm(value: string) {
+  const term = crmText(value, CRM_INTERNAL_SEARCH_MAX_LENGTH).normalize("NFD").replace(searchMarks, "").trim();
+  if (!term || /[\p{Cs}]/u.test(term)) throw new CrmError("Escribe un término de búsqueda válido.");
+  return term;
+}
+
+function threadPage(tx: CrmDb, profileId: number, peerId: number, boundary: bigint | null,
+  direction: "before" | "after", limit: number, search?: string) {
+  const order = direction === "before" ? "DESC" : "ASC";
+  const comparison = direction === "before" ? "<" : ">";
+  const filter = search ? `AND (strpos(${searchExpression("text")},lower($5::text))>0
+    OR strpos(${searchExpression("attachment->>'name'")},lower($5::text))>0)` : "";
+  const bounds = `AND ($3::bigint IS NULL OR sequence${comparison}$3::bigint) ${filter}`;
+  return tx.$queryRawUnsafe<StoredMessage[]>(`SELECT ${messageFields} FROM (
+    (SELECT ${messageFields},sequence FROM "CrmInternalMessage" WHERE "senderId"=$1 AND "recipientId"=$2
+      ${bounds} ORDER BY sequence ${order} LIMIT $4)
+    UNION ALL
+    (SELECT ${messageFields},sequence FROM "CrmInternalMessage" WHERE "senderId"=$2 AND "recipientId"=$1
+      ${bounds} ORDER BY sequence ${order} LIMIT $4)
+  ) recent ORDER BY sequence ${order} LIMIT $4`, profileId, peerId, boundary, limit, ...(search ? [search] : []));
 }
 
 export function createCrmInternalStore(db: CrmDatabase, now = () => new Date()) {
@@ -172,20 +213,49 @@ export function createCrmInternalStore(db: CrmDatabase, now = () => new Date()) 
     detail(actor: CrmInternalSession, peerId: number, before?: string): Promise<CrmInternalDetail> {
       return run(actor, async tx => {
         await requirePeer(tx, actor, peerId);
-        const cursor = before ? (await tx.$queryRawUnsafe<{ sequence: bigint }[]>(`SELECT sequence FROM "CrmInternalMessage"
-          WHERE ${partnersOnly} AND id=$3::uuid`, actor.profileId, peerId, before))[0] : null;
-        if (before && !cursor) throw missingMessage();
-
-        const rows = await tx.$queryRawUnsafe<StoredMessage[]>(`SELECT ${messageFields} FROM (
-          (SELECT ${messageFields},sequence FROM "CrmInternalMessage" WHERE "senderId"=$1 AND "recipientId"=$2
-            AND ($3::bigint IS NULL OR sequence<$3::bigint) ORDER BY sequence DESC LIMIT $4)
-          UNION ALL
-          (SELECT ${messageFields},sequence FROM "CrmInternalMessage" WHERE "senderId"=$2 AND "recipientId"=$1
-            AND ($3::bigint IS NULL OR sequence<$3::bigint) ORDER BY sequence DESC LIMIT $4)
-        ) recent ORDER BY sequence DESC LIMIT $4`, actor.profileId, peerId, cursor?.sequence ?? null, pageSize + 1);
+        const anchor = before ? await threadAnchor(tx, actor.profileId, peerId, before) : null;
+        const rows = await threadPage(tx, actor.profileId, peerId, anchor?.sequence ?? null, "before", pageSize + 1);
         return {
           messages: rows.slice(0, pageSize).reverse().map(row => serialize(row, actor)),
           nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null,
+        };
+      });
+    },
+    search(actor: CrmInternalSession, peerId: number, search: string, before?: string): Promise<CrmInternalDetail> {
+      return run(actor, async tx => {
+        await requirePeer(tx, actor, peerId);
+        const term = internalSearchTerm(search);
+        const anchor = before ? await threadAnchor(tx, actor.profileId, peerId, before) : null;
+        const rows = await threadPage(tx, actor.profileId, peerId, anchor?.sequence ?? null, "before", searchPageSize + 1, term);
+        return {
+          messages: rows.slice(0, searchPageSize).map(row => serialize(row, actor)),
+          nextCursor: rows.length > searchPageSize ? rows[searchPageSize - 1].id : null,
+        };
+      });
+    },
+    around(actor: CrmInternalSession, peerId: number, id: string): Promise<CrmInternalHistory> {
+      return run(actor, async tx => {
+        await requirePeer(tx, actor, peerId);
+        const anchor = await threadAnchor(tx, actor.profileId, peerId, id);
+        const older = await threadPage(tx, actor.profileId, peerId, anchor.sequence, "before", contextSideSize + 1);
+        const newer = await threadPage(tx, actor.profileId, peerId, anchor.sequence, "after", contextSideSize + 1);
+        const window = [...older.slice(0, contextSideSize).reverse(), anchor, ...newer.slice(0, contextSideSize)];
+        return {
+          messages: window.map(row => serialize(row, actor)),
+          nextCursor: older.length > contextSideSize ? window[0].id : null,
+          newerCursor: newer.length > contextSideSize ? window[window.length - 1].id : null,
+        };
+      });
+    },
+    newer(actor: CrmInternalSession, peerId: number, after: string): Promise<CrmInternalHistory> {
+      return run(actor, async tx => {
+        await requirePeer(tx, actor, peerId);
+        const anchor = await threadAnchor(tx, actor.profileId, peerId, after);
+        const rows = await threadPage(tx, actor.profileId, peerId, anchor.sequence, "after", pageSize + 1);
+        return {
+          messages: rows.slice(0, pageSize).map(row => serialize(row, actor)),
+          nextCursor: rows[0]?.id ?? null,
+          newerCursor: rows.length > pageSize ? rows[pageSize - 1].id : null,
         };
       });
     },

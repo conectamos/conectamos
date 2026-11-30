@@ -141,11 +141,19 @@
 .thread { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
 .threadHeader { display: flex; min-width: 0; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
 .threadHeader > div { min-width: 0; }
+.threadIdentity { flex: 1; }
 .threadHeader h2 { margin: 0; font-size: 18px; font-weight: 800; overflow-wrap: anywhere; }
 .threadHeader p { margin: 2px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .threadHeader .mobileBack { display: none; }
+.threadSearch { display: grid; width: 44px; height: 44px; flex: 0 0 44px; place-items: center; padding: 0; border: 1px solid var(--border); border-radius: 10px; color: var(--ink); background: var(--surface); cursor: pointer; }
+.threadSearch svg { width: 19px; height: 19px; }
+.threadSearch:hover, .threadSearch[aria-expanded="true"] { color: #a1121b; background: #fef2f2; }
+.archiveToolbar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 4px 8px; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; }
+.archiveToolbar button { flex-shrink: 0; padding-inline: 7px; font-size: 12px; }
+.historyRegion { position: relative; isolation: isolate; display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
 .history { flex: 1; min-height: 0; overflow: auto; overscroll-behavior-y: contain; overflow-anchor: none; padding: 14px 18px; background: #f5f6f8; }
 .history:focus-visible { outline-offset: -4px; }
+.history[hidden] { display: none; }
 .history .placeholder { height: 100%; min-height: 144px; background: transparent; }
 .older { margin: 0 0 10px; text-align: center; }
 .older p { margin: 6px 0; color: #991b1b; font-size: 13px; }
@@ -154,6 +162,7 @@
 .day { align-self: center; margin: 4px 0; padding: 4px 9px; border-radius: 999px; color: #475569; background: #e9eef4; font-size: 12px; }
 .bubble { align-self: flex-start; width: fit-content; max-width: min(88%, 65ch); padding: 9px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow-wrap: anywhere; }
 .bubble[data-own="true"] { align-self: flex-end; border-color: #f8c9cd; background: #fff1f2; }
+.messageItem[data-search-hit="true"] .bubble { border-color: #a1121b; box-shadow: 0 0 0 1px #a1121b; }
 .bubble strong { color: #334155; font-size: 12px; font-weight: 800; }
 .bubble p { margin: 2px 0 3px; white-space: pre-wrap; }
 .bubble footer { display: flex; justify-content: end; gap: 8px; color: var(--muted); font-size: 12px; }

@@ -66,7 +66,8 @@ export async function GET(request: Request) {
     const media = params.has("media");
     const actor = await sessionFor(request, media ? params.get("profileId") : null, media ? params.get("scope") : null);
     for (const key of params.keys()) {
-      if (!["peerId", "before", "summary", "media", "profileId", "scope"].includes(key) || params.getAll(key).length !== 1) throw invalidInput();
+      if (!["peerId", "before", "after", "around", "summary", "media", "profileId", "scope"].includes(key)
+        || params.getAll(key).length !== 1) throw invalidInput();
     }
     if (media) {
       const expectedProfile = params.get("profileId");
@@ -80,11 +81,17 @@ export async function GET(request: Request) {
     }
     const target = params.get("peerId");
     if (target === null) {
-      if (params.has("before")) throw invalidInput();
+      if (params.size) throw invalidInput();
       return crmJson({ peers: await crmInternalStore.peers(actor) });
     }
+    if (params.size > 2) throw invalidInput();
+    const peer = peerParam(target);
+    const around = params.get("around");
+    if (around !== null) return crmJson(await crmInternalStore.around(actor, peer, crmUuid(around)));
+    const after = params.get("after");
+    if (after !== null) return crmJson(await crmInternalStore.newer(actor, peer, crmUuid(after)));
     const cursor = params.get("before");
-    return crmJson(await crmInternalStore.detail(actor, peerParam(target), cursor === null ? undefined : crmUuid(cursor)));
+    return crmJson(await crmInternalStore.detail(actor, peer, cursor === null ? undefined : crmUuid(cursor)));
   } catch (error) {
     return crmHttpError(error);
   }
@@ -102,6 +109,11 @@ export async function POST(request: Request) {
       return crmJson({ message });
     }
     const body = await readCrmJson(request);
+    if (Object.hasOwn(body, "search")) {
+      if (typeof body.search !== "string" || Object.keys(body).some(key => !["peerId", "search", "before"].includes(key))) throw invalidInput();
+      return crmJson(await crmInternalStore.search(actor, peerId(body.peerId), body.search,
+        body.before === undefined ? undefined : crmUuid(body.before)));
+    }
     if (Object.keys(body).some(key => !["peerId", "text", "requestId", "stickerId"].includes(key))) throw invalidInput();
     const sticker = body.stickerId !== undefined ? CRM_INTERNAL_STICKERS.find(item => item.id === body.stickerId) : undefined;
     if (body.stickerId !== undefined && !sticker) throw new CrmError("El sticker no está disponible.");

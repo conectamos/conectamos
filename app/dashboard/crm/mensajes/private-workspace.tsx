@@ -4,9 +4,11 @@ import Link from "next/link";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import { CRM_INTERNAL_MOBILE_PATH } from "@/lib/crm-internal-links";
-import { CRM_INTERNAL_ROLE_LABELS, type CrmInternalActor, type CrmInternalDetail, type CrmInternalMessage, type CrmInternalPeer } from "@/lib/crm-internal-types";
+import { CRM_INTERNAL_ROLE_LABELS, type CrmInternalActor, type CrmInternalDetail, type CrmInternalHistory, type CrmInternalMessage, type CrmInternalPeer } from "@/lib/crm-internal-types";
 import { Button } from "../crm-ui";
 import InternalComposer, { EMPTY_INTERNAL_DRAFT, InternalMessageBody, type InternalDraft } from "./internal-composer";
+import InternalMessageSearch from "./internal-message-search";
+import ThreadWatermark from "./thread-watermark";
 import styles from "./private-workspace.module.css";
 
 const ENDPOINT = "/api/crm/internos";
@@ -247,7 +249,7 @@ export default function CrmPrivateWorkspace({ actor, compact = false, active = t
   </div>;
 }
 
-function PrivateThread({ actor, peer, draft, visible, revision, changeDraft, loseAccess, losePeer, refreshDirectory, onSent, onBack }: {
+export function PrivateThread({ actor, peer, draft, visible, revision, changeDraft, loseAccess, losePeer, refreshDirectory, onSent, onBack }: {
   actor: CrmInternalActor;
   peer: CrmInternalPeer;
   draft: InternalDraft;
@@ -263,19 +265,29 @@ function PrivateThread({ actor, peer, draft, visible, revision, changeDraft, los
   const [detail, setDetail] = useState<CrmInternalDetail | null>(null);
   const [error, setError] = useState("");
   const [sendError, setSendError] = useState("");
-  const [olderError, setOlderError] = useState("");
+  const [historyError, setHistoryError] = useState("");
   const [sending, setSending] = useState(false);
-  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState<"older" | "newer" | null>(null);
   const [atLatest, setAtLatest] = useState(true);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [archive, setArchive] = useState<CrmInternalHistory | null>(null);
+  const [searchHit, setSearchHit] = useState<string | null>(null);
   const scrollArea = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
   const sendRequest = useRef<AbortController>(null);
   const historyRequest = useRef<AbortController>(null);
   const acknowledgedRead = useRef<string | null>(null);
   const scrollAnchor = useRef<{ height: number; top: number; oldestId: string } | null>(null);
+  const searchScroll = useRef<number | null>(null);
+  const resumeScroll = useRef<number | null>(null);
+  const jumpTarget = useRef<string | null>(null);
   const threadId = useId();
   const threadTitleId = `${threadId}-title`;
+  const searchId = `${threadId}-search`;
   const query = `?peerId=${peer.id}`;
+  const shown = archive ?? detail;
+  const followingLive = visible && !archive && !searchOpen;
 
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
@@ -303,30 +315,46 @@ function PrivateThread({ actor, peer, draft, visible, revision, changeDraft, los
   }, [actor.profileId, handleFailure, query]);
   useRefreshWhileVisible(visible, revision, loadThread);
 
-  const oldestId = detail?.messages[0]?.id;
-  const latestId = detail?.messages.at(-1)?.id;
+  const oldestId = shown?.messages[0]?.id;
+  const latestId = shown?.messages.at(-1)?.id;
   useLayoutEffect(() => {
     const area = scrollArea.current;
-    if (!area || !visible) return;
+    if (!area || !visible || searchOpen) return;
+    const targetId = jumpTarget.current;
+    if (targetId) {
+      const target = Array.from(area.querySelectorAll<HTMLElement>("[data-message-id]")).find(node => node.dataset.messageId === targetId);
+      if (target) {
+        jumpTarget.current = null;
+        const message = target.getBoundingClientRect();
+        area.scrollTop += message.top - area.getBoundingClientRect().top - Math.max(0, (area.clientHeight - message.height) / 2);
+        target.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (resumeScroll.current !== null) {
+      area.scrollTop = resumeScroll.current;
+      resumeScroll.current = null;
+      return;
+    }
     const anchor = scrollAnchor.current;
     scrollAnchor.current = null;
     if (anchor && anchor.oldestId === oldestId) area.scrollTop = anchor.top + area.scrollHeight - anchor.height;
-    else if (atLatest) area.scrollTop = area.scrollHeight;
-  }, [atLatest, latestId, oldestId, visible]);
+    else if (!archive && atLatest) area.scrollTop = area.scrollHeight;
+  }, [archive, atLatest, latestId, oldestId, searchOpen, visible]);
 
   useEffect(() => {
     const area = scrollArea.current;
-    if (!area || !visible || !atLatest || typeof ResizeObserver === "undefined") return;
+    if (!area || !followingLive || !atLatest || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (area.clientHeight > 0) area.scrollTop = area.scrollHeight;
     });
     observer.observe(area);
     return () => observer.disconnect();
-  }, [atLatest, visible]);
+  }, [atLatest, followingLive]);
 
   const unreadBoundary = detail?.messages.findLast(message => message.senderId !== actor.profileId && !message.readAt)?.id;
   useEffect(() => {
-    if (!unreadBoundary || acknowledgedRead.current === unreadBoundary || !visible || !isVisible() || !atLatest || !scrollArea.current?.getClientRects().length) return;
+    if (!unreadBoundary || acknowledgedRead.current === unreadBoundary || !followingLive || !isVisible() || !atLatest || !scrollArea.current?.getClientRects().length) return;
     const operation = new AbortController();
     void requestInternal<{ ok: true }>(actor.profileId, "", {
       method: "PATCH", body: JSON.stringify({ peerId: peer.id, throughId: unreadBoundary }), signal: operation.signal,
@@ -336,27 +364,98 @@ function PrivateThread({ actor, peer, draft, visible, revision, changeDraft, los
       refreshDirectory();
     }).catch(failure => { if (!operation.signal.aborted) handleFailure(failure, false); });
     return () => operation.abort();
-  }, [actor.profileId, atLatest, detail, handleFailure, peer.id, refreshDirectory, unreadBoundary, visible]);
+  }, [actor.profileId, atLatest, detail, followingLive, handleFailure, peer.id, refreshDirectory, unreadBoundary]);
 
-  async function loadOlder() {
-    const cursor = detail?.nextCursor;
+  function cancelHistoryPage() {
+    historyRequest.current?.abort();
+    historyRequest.current = null;
+    scrollAnchor.current = null;
+    setLoadingHistory(null);
+    setHistoryError("");
+  }
+
+  async function loadHistory(direction: "older" | "newer") {
+    const cursor = direction === "older" ? shown?.nextCursor : archive?.newerCursor;
     if (!cursor || historyRequest.current) return;
     const operation = new AbortController();
     historyRequest.current = operation;
-    setLoadingOlder(true);
-    setOlderError("");
+    setLoadingHistory(direction);
+    setHistoryError("");
     try {
-      const result = await requestInternal<CrmInternalDetail>(actor.profileId, `${query}&before=${encodeURIComponent(cursor)}`, { signal: operation.signal });
+      const boundary = direction === "older" ? "before" : "after";
+      const result = await requestInternal<CrmInternalHistory>(actor.profileId, `${query}&${boundary}=${encodeURIComponent(cursor)}`, { signal: operation.signal });
       if (operation.signal.aborted) return;
+      if (direction === "newer") {
+        setArchive(current => current?.newerCursor === cursor
+          ? { ...current, messages: [...current.messages, ...result.messages], newerCursor: result.newerCursor }
+          : current);
+        return;
+      }
       const area = scrollArea.current;
       if (area && result.messages[0]) scrollAnchor.current = { height: area.scrollHeight, top: area.scrollTop, oldestId: result.messages[0].id };
-      setDetail(current => current?.nextCursor === cursor ? { messages: [...result.messages, ...current.messages], nextCursor: result.nextCursor } : current);
+      const prepend = <T extends CrmInternalDetail,>(current: T | null) => current?.nextCursor === cursor
+        ? { ...current, messages: [...result.messages, ...current.messages], nextCursor: result.nextCursor }
+        : current;
+      if (archive) setArchive(prepend);
+      else setDetail(prepend);
     } catch (failure) {
-      if (!operation.signal.aborted && !handleFailure(failure, false)) setOlderError(describeError(failure));
+      if (!operation.signal.aborted && !handleFailure(failure, false)) setHistoryError(describeError(failure));
     } finally {
-      historyRequest.current = null;
-      if (!operation.signal.aborted) setLoadingOlder(false);
+      if (historyRequest.current === operation) {
+        historyRequest.current = null;
+        setLoadingHistory(null);
+      }
     }
+  }
+
+  function closeSearch() {
+    resumeScroll.current = archive || !atLatest ? searchScroll.current : null;
+    setSearchOpen(false);
+    searchButton.current?.focus({ preventScroll: true });
+  }
+
+  function toggleSearch() {
+    if (searchOpen) { closeSearch(); return; }
+    cancelHistoryPage();
+    searchScroll.current = scrollArea.current?.scrollTop ?? null;
+    setSearchOpen(true);
+  }
+
+  async function searchMessages(term: string, before: string | null, signal: AbortSignal) {
+    try {
+      return await requestInternal<CrmInternalDetail>(actor.profileId, "", {
+        method: "POST", body: JSON.stringify({ peerId: peer.id, search: term, ...(before ? { before } : {}) }), signal,
+      });
+    } catch (failure) {
+      if (!signal.aborted) handleFailure(failure, false);
+      throw failure;
+    }
+  }
+
+  async function openSearchHit(id: string, signal: AbortSignal) {
+    try {
+      const result = await requestInternal<CrmInternalHistory>(actor.profileId, `${query}&around=${encodeURIComponent(id)}`, { signal });
+      if (signal.aborted) return;
+      if (!result.messages.some(message => message.id === id)) throw new Error("Este mensaje ya no está disponible.");
+      jumpTarget.current = id;
+      resumeScroll.current = null;
+      setSearchHit(id);
+      setArchive(result);
+      setSearchOpen(false);
+    } catch (failure) {
+      if (!signal.aborted) handleFailure(failure, false);
+      throw failure;
+    }
+  }
+
+  function returnToLatest() {
+    cancelHistoryPage();
+    jumpTarget.current = null;
+    resumeScroll.current = null;
+    setArchive(null);
+    setSearchHit(null);
+    setSearchOpen(false);
+    setAtLatest(true);
   }
 
   async function send(event: FormEvent<HTMLFormElement>) {
@@ -384,7 +483,8 @@ function PrivateThread({ actor, peer, draft, visible, revision, changeDraft, los
         method: "POST", body, signal: operation.signal,
       });
       if (operation.signal.aborted) return;
-      setAtLatest(true);
+      if (archive || searchOpen) returnToLatest();
+      else setAtLatest(true);
       setDetail(current => current && !current.messages.some(message => message.id === result.message.id)
         ? { ...current, messages: [...current.messages, result.message] } : current);
       changeDraft(peer.id, EMPTY_INTERNAL_DRAFT);
@@ -397,42 +497,67 @@ function PrivateThread({ actor, peer, draft, visible, revision, changeDraft, los
     }
   }
 
-  return <section className={styles.thread} aria-labelledby={threadTitleId}>
+  return <section className={styles.thread} aria-labelledby={threadTitleId} onKeyDown={event => {
+    if (searchOpen && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSearch();
+    }
+  }}>
     <header className={styles.threadHeader}>
       <Button className={styles.mobileBack} variant="ghost" aria-label="Volver a la lista" onClick={onBack}><DashboardIcon name="arrow" />Atrás</Button>
       <span className={styles.avatar} aria-hidden="true">{initials(peer.name)}</span>
-      <div><h2 id={threadTitleId} ref={heading} tabIndex={-1}>{peer.name}</h2><p>{peerContext(peer)}</p></div>
+      <div className={styles.threadIdentity}><h2 id={threadTitleId} ref={heading} tabIndex={-1}>{peer.name}</h2><p>{peerContext(peer)}</p></div>
+      <button ref={searchButton} type="button" className={styles.threadSearch} aria-expanded={searchOpen}
+        aria-controls={searchOpen ? searchId : undefined} aria-label={searchOpen ? "Cerrar búsqueda" : "Buscar mensajes"}
+        title={searchOpen ? "Cerrar búsqueda" : "Buscar mensajes"} onClick={toggleSearch}>
+        <DashboardIcon name={searchOpen ? "close" : "search"} />
+      </button>
     </header>
     {error && <p className={styles.threadNotice} role="alert">{error}</p>}
+    {archive && !searchOpen && <div className={styles.archiveToolbar}>
+      <span>Resultado de búsqueda</span>
+      <Button type="button" variant="ghost" onClick={() => { returnToLatest(); heading.current?.focus({ preventScroll: true }); }}>Volver a recientes</Button>
+    </div>}
 
-    <div className={styles.history} ref={scrollArea} aria-label="Historial de mensajes" tabIndex={0} onScroll={event => {
-      const area = event.currentTarget;
-      setAtLatest(area.scrollHeight - area.scrollTop - area.clientHeight < 72);
-    }}>
-      {detail?.nextCursor && <div className={styles.older}>
-        <Button variant="secondary" disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? "Cargando…" : "Cargar mensajes anteriores"}</Button>
-        {olderError && <p role="alert">{olderError}</p>}
-      </div>}
-      {!detail && !error && <p className={styles.historyStatus} role="status">Cargando conversación…</p>}
-      {detail && !detail.messages.length && <div className={styles.placeholder}><span><DashboardIcon name="lock" /></span><h3>Aún no hay mensajes</h3><p>Envía el primer mensaje a {peer.name}.</p></div>}
-      {!!detail?.messages.length && <ol className={styles.messages}>
-        {detail.messages.map((message, index, all) => {
-          const own = message.senderId === actor.profileId;
-          const day = dayFormat.format(new Date(message.createdAt));
-          const previous = all[index - 1];
-          return <li key={message.id} className={styles.messageItem}>
-            {(!previous || dayFormat.format(new Date(previous.createdAt)) !== day) && <span className={styles.day}>{day}</span>}
-            <article className={styles.bubble} data-own={own}>
-              <strong>{own ? actor.name : peer.name}</strong>
-              <InternalMessageBody message={message} onMediaLoad={() => {
-                const area = scrollArea.current;
-                if (area && visible && atLatest) area.scrollTop = area.scrollHeight;
-              }} />
-              <footer><time dateTime={message.createdAt}>{timeFormat.format(new Date(message.createdAt))}</time>{own && <span>{message.readAt ? "Leído" : "Enviado"}</span>}</footer>
-            </article>
-          </li>;
-        })}
-      </ol>}
+    <div className={styles.historyRegion}>
+      <div className={styles.history} ref={scrollArea} aria-label="Historial de mensajes" tabIndex={0} hidden={searchOpen} onScroll={event => {
+        if (!followingLive) return;
+        const area = event.currentTarget;
+        setAtLatest(area.scrollHeight - area.scrollTop - area.clientHeight < 72);
+      }}>
+        {shown?.nextCursor && <div className={styles.older}>
+          <Button variant="secondary" disabled={!!loadingHistory} onClick={() => void loadHistory("older")}>{loadingHistory === "older" ? "Cargando…" : "Cargar mensajes anteriores"}</Button>
+        </div>}
+        {historyError && <p className={styles.threadNotice} role="alert">{historyError}</p>}
+        {!shown && !error && <p className={styles.historyStatus} role="status">Cargando conversación…</p>}
+        {shown && !shown.messages.length && <div className={styles.placeholder}><span><DashboardIcon name="lock" /></span><h3>Aún no hay mensajes</h3><p>Envía el primer mensaje a {peer.name}.</p></div>}
+        {!!shown?.messages.length && <ol className={styles.messages}>
+          {shown.messages.map((message, index, all) => {
+            const own = message.senderId === actor.profileId;
+            const day = dayFormat.format(new Date(message.createdAt));
+            const previous = all[index - 1];
+            return <li key={message.id} className={styles.messageItem} data-message-id={message.id}
+              data-search-hit={message.id === searchHit || undefined} tabIndex={message.id === searchHit ? -1 : undefined}>
+              {(!previous || dayFormat.format(new Date(previous.createdAt)) !== day) && <span className={styles.day}>{day}</span>}
+              <article className={styles.bubble} data-own={own}>
+                <strong>{own ? actor.name : peer.name}</strong>
+                <InternalMessageBody message={message} onMediaLoad={() => {
+                  const area = scrollArea.current;
+                  if (area && followingLive && atLatest) area.scrollTop = area.scrollHeight;
+                }} />
+                <footer><time dateTime={message.createdAt}>{timeFormat.format(new Date(message.createdAt))}</time>{own && <span>{message.readAt ? "Leído" : "Enviado"}</span>}</footer>
+              </article>
+            </li>;
+          })}
+        </ol>}
+        {archive?.newerCursor && <div className={styles.older}>
+          <Button variant="secondary" disabled={!!loadingHistory} onClick={() => void loadHistory("newer")}>{loadingHistory === "newer" ? "Cargando…" : "Cargar mensajes posteriores"}</Button>
+        </div>}
+      </div>
+      {searchOpen && <InternalMessageSearch id={searchId} viewer={{ id: actor.profileId, name: actor.name }} peer={peer.name}
+        visible={visible} onSearch={searchMessages} onOpen={openSearchHit} />}
+      <ThreadWatermark profileName={actor.name} active={visible} />
     </div>
 
     <InternalComposer peerId={peer.id} peerName={peer.name} draft={draft} disabled={sending || !detail || !visible} sending={sending} sendError={sendError}

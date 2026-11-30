@@ -117,3 +117,9 @@ export type CrmInternalDetail = {
   messages: CrmInternalMessage[];
   nextCursor: string | null;
 };
+
+export const CRM_INTERNAL_SEARCH_MAX_LENGTH = 120;
+
+export type CrmInternalHistory = CrmInternalDetail & {
+  newerCursor: string | null;
+};

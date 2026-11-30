@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createJiti } from "jiti";
 import { adapter, fixture, root } from "./crm-test-helpers.mjs";
+import { compile } from "./helpers/crm-ui-harness.mjs";
 import { verifyCrmInternalSchema } from "../scripts/verify-crm-internal-schema.mjs";
 
 const jiti = createJiti(import.meta.url, { alias: { "@": root, "server-only": path.join(root, "node_modules/next/dist/compiled/server-only/empty.js") } });
@@ -133,6 +134,9 @@ test("the chat-only phone stays signed in beyond desktop inactivity and revokes 
   advance(10 * 60 * 60 * 1000);
   await assert.rejects(internal.detail(seller, 15), { status: 401 });
   assert.deepEqual((await internal.detail(mobile, 15)).messages, [sent]);
+  assert.deepEqual((await internal.search(mobile, 15, "escritorio")).messages, [sent]);
+  assert.deepEqual((await internal.around(mobile, 15, sent.id)).messages, [sent]);
+  await assert.rejects(internal.search(seller, 15, "escritorio"), { status: 401 });
   await assert.rejects(internal.detail({ ...mobile, sessionKey: randomUUID() }, 15), { status: 401 });
   await refreshSessions();
   await db.exec(`UPDATE "PerfilVendedor" SET "pinHash"='changed' WHERE id=10`);
@@ -160,6 +164,113 @@ test("history uses a cursor to load earlier messages without overlap", async t =
   assert.equal(older.nextCursor, null);
   assert.deepEqual([...older.messages, ...latest.messages].map(m => m.text), Array.from({ length: 52 }, (_, index) => `Mensaje ${index + 1}`));
   assert.equal(Object.hasOwn(latest.messages[0], "sequence"), false);
+});
+
+test("search matches old accented text and file names with literal case-insensitive paging", async t => {
+  const { db, internal } = await setup(t);
+  const { rows: [old] } = await db.query(`INSERT INTO "CrmInternalMessage" ("senderId","recipientId",text,"requestId")
+    VALUES (15,10,$1,gen_random_uuid()) RETURNING id`, ["ATENCIO\u0301N particular 100%_real"]);
+  await db.exec(`INSERT INTO "CrmInternalMessage" ("senderId","recipientId",text,"requestId")
+    SELECT CASE WHEN number % 2 = 0 THEN 15 ELSE 10 END, CASE WHEN number % 2 = 0 THEN 10 ELSE 15 END,
+      'Atención '||number,gen_random_uuid() FROM generate_series(1,54) AS number;`);
+  const unrelated = await internal.send(seller, 11, "Atención particular 100%_real", randomUUID());
+  const bytes = new Uint8Array([255, 216, 255, 224, 8, 2]);
+  const { requestId, upload } = await readCrmInternalUpload(mediaForm(new File([bytes], "Gestión histórica.jpg", { type: "image/jpeg" })));
+  const file = await internal.send(seller, 15, "Adjunto para revisión", requestId, upload);
+  const summary = await internal.summary(seller);
+
+  assert.ok(!(await internal.detail(seller, 15)).messages.some(message => message.id === old.id));
+  const first = await internal.search(seller, 15, "ATENCION");
+  const second = await internal.search(seller, 15, "atención", first.nextCursor);
+  const third = await internal.search(seller, 15, "atencion", second.nextCursor);
+  assert.equal(first.messages.length, 25);
+  assert.equal(second.messages.length, 25);
+  assert.equal(third.messages.length, 5);
+  assert.equal(third.nextCursor, null);
+  const matches = [...first.messages, ...second.messages, ...third.messages];
+  assert.equal(matches[0].text, "Atención 54");
+  assert.equal(matches.at(-1).id, old.id);
+  assert.equal(new Set(matches.map(message => message.id)).size, 55);
+  assert.ok(matches.every(message => message.id !== unrelated.id && !Object.hasOwn(message, "sequence")));
+  assert.deepEqual((await internal.search(seller, 15, "%_")).messages.map(message => message.id), [old.id]);
+  assert.deepEqual((await internal.search(seller, 15, "gestion historica.jpg")).messages, [file]);
+  assert.deepEqual((await internal.search(seller, 15, "REVISION")).messages, [file]);
+  assert.deepEqual(await internal.search(administrator, 15, "atencion"), { messages: [], nextCursor: null });
+  await assert.rejects(internal.search(seller, 15, "atencion", unrelated.id), { status: 404 });
+  await assert.rejects(internal.search(administrator, 15, "atencion", old.id), { status: 404 });
+  for (const term of [" ", "\u0301", "a".repeat(121)]) {
+    await assert.rejects(internal.search(seller, 15, term), { status: 400 });
+  }
+  assert.deepEqual(await internal.summary(seller), summary);
+});
+
+test("a search result opens a chronological thread window that can page in both directions", async t => {
+  const { db, internal } = await setup(t);
+  const { rows } = await db.query(`INSERT INTO "CrmInternalMessage" ("senderId","recipientId",text,"requestId")
+    SELECT CASE WHEN number % 2 = 0 THEN 15 ELSE 10 END, CASE WHEN number % 2 = 0 THEN 10 ELSE 15 END,
+      'Mensaje '||number,gen_random_uuid() FROM generate_series(1,122) AS number RETURNING id`);
+  const around = await internal.around(seller, 15, rows[24].id);
+  const older = await internal.detail(seller, 15, around.nextCursor);
+  const newer = await internal.newer(seller, 15, around.newerCursor);
+  const newest = await internal.newer(seller, 15, newer.newerCursor);
+  assert.equal(around.messages.length, 41);
+  assert.equal(around.messages[20].id, rows[24].id);
+  assert.deepEqual([...older.messages, ...around.messages, ...newer.messages, ...newest.messages].map(message => message.id),
+    rows.map(message => message.id));
+  assert.equal(older.nextCursor, null);
+  assert.equal(newest.newerCursor, null);
+  assert.deepEqual((await internal.around(seller, 15, rows[0].id)).nextCursor, null);
+  assert.deepEqual((await internal.around(seller, 15, rows[121].id)).newerCursor, null);
+  await assert.rejects(internal.around(administrator, 15, rows[24].id), { status: 404 });
+  await assert.rejects(internal.newer(other, 15, rows[24].id), { status: 404 });
+});
+
+test("the internal HTTP handler keeps search in the request body and checks scope, origin and navigation parameters", async () => {
+  const actions = [];
+  const anchor = randomUUID();
+  const mobile = { ...remote, mobile: true };
+  const detail = { messages: [], nextCursor: null };
+  const history = { ...detail, newerCursor: null };
+  const service = {
+    search: async (...args) => { actions.push(["search", ...args]); return detail; },
+    around: async (...args) => { actions.push(["around", ...args]); return history; },
+    newer: async (...args) => { actions.push(["newer", ...args]); return history; },
+    sendWithStatus: async (...args) => { actions.push(["send", ...args]); throw new Error("Unexpected send"); },
+  };
+  const { GET, POST } = compile("app/api/crm/internos/route.ts", {
+    "next/server": { after: () => actions.push(["push"]) },
+    "@/lib/crm-core": await jiti.import("../lib/crm-core.ts"),
+    "@/lib/crm-http": await jiti.import("../lib/crm-http.ts"),
+    "@/lib/crm-internal-access": {
+      getCrmInternalSession: async () => seller,
+      getCrmInternalMobileSession: async () => mobile,
+    },
+    "@/lib/crm-internal-media": { readCrmInternalUpload },
+    "@/lib/crm-internal-push": { deliverInternalPush: async () => actions.push(["push delivery"]) },
+    "@/lib/crm-internal-stickers": { CRM_INTERNAL_STICKERS },
+    "@/lib/crm-internal-storage": { crmInternalStore: service },
+  });
+  const origin = "https://conectamos.app";
+  const endpoint = `${origin}/api/crm/internos`;
+  const mobileHeaders = { "x-crm-internal-scope": "mobile", "x-crm-internal-profile": String(mobile.profileId) };
+  const post = (body, headers = {}) => POST(new Request(endpoint, { method: "POST", body: JSON.stringify(body),
+    headers: { "content-type": "application/json", origin, "sec-fetch-site": "same-origin", ...mobileHeaders, ...headers } }));
+  const get = query => GET(new Request(`${endpoint}${query}`, { headers: mobileHeaders }));
+  const input = { peerId: 10, search: "Nota privada", before: anchor };
+  const found = await post(input);
+  assert.deepEqual(await found.json(), detail);
+  assert.match(found.headers.get("cache-control"), /private.*no-store/);
+  assert.equal((await post(input, { origin: "https://otro.example" })).status, 403);
+  assert.equal((await post(input, { "x-crm-internal-profile": String(seller.profileId) })).status, 403);
+  assert.equal((await post({ ...input, requestId: randomUUID(), text: "No enviar" })).status, 400);
+  assert.equal((await post({ ...input, before: "inválido" })).status, 400);
+  assert.deepEqual(await (await get(`?peerId=10&around=${anchor}`)).json(), history);
+  assert.deepEqual(await (await get(`?peerId=10&after=${anchor}`)).json(), history);
+  for (const query of [`?peerId=10&around=${anchor}&after=${anchor}`, `?peerId=10&after=${anchor}&after=${anchor}`,
+    `?peerId=10&before=${anchor}&around=${anchor}`, `?around=${anchor}`, "?peerId=10&search=Nota"]) {
+    assert.equal((await get(query)).status, 400);
+  }
+  assert.deepEqual(actions, [["search", mobile, 10, input.search, anchor], ["around", mobile, 10, anchor], ["newer", mobile, 10, anchor]]);
 });
 
 function mediaForm(file) {

@@ -18,6 +18,8 @@ test("the bubble starts with chats, searches the directory separately and lists 
       "@/lib/crm-internal-types": compile("lib/crm-internal-types.ts", {}),
       "../crm-ui": { Button: () => null },
       "./internal-composer": { EMPTY_INTERNAL_DRAFT: { text: "", requestId: null, attachment: null } },
+      "./internal-message-search": () => null,
+      "./thread-watermark": () => null,
     });
   const listed = () => probe.nodes(node => node.type === "li" && node.key !== null).map(node => Number(node.key));
   assert.deepEqual(listed(), [10]);
