@@ -54,6 +54,14 @@ function validation(draft: Draft) {
   return null;
 }
 class ApiError extends Error { constructor(message: string, readonly status: number, readonly code: string | null = null) { super(message); } }
+const rejectedSendCodes = new Set([
+  "INVALID_INPUT", "INVALID_MEDIA_NAME", "SIGNED_TEXT_TOO_LONG",
+  "MEDIA_TOO_LARGE", "UNSUPPORTED_MEDIA", "INVALID_MEDIA_CONTENT", "INVALID_STICKER_DIMENSIONS",
+  "VERSION_CONFLICT", "WINDOW_CLOSED", "WELCOME_REQUIRED", "INVALID_REPLY_CONTEXT",
+]);
+function isRejectedSend(error: unknown): error is ApiError {
+  return error instanceof ApiError && [400, 409, 413, 415].includes(error.status) && !!error.code && rejectedSendCodes.has(error.code);
+}
 async function api<T>(url: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(url, { ...init, cache: "no-store", credentials: "same-origin", headers: { ...(typeof init.body === "string" ? { "Content-Type": "application/json" } : {}), ...init.headers } });
   const body = await response.json().catch(() => null);
@@ -352,6 +360,24 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
     }
     else patchDraft(id, { ...attempt, ...capabilities, outcome: message.deliveryStatus === "failed" ? "failed" : "pending", error: message.deliveryError || (message.deliveryStatus === "failed" ? "El mensaje no se envió." : "El envío sigue pendiente de confirmación. Consulta su estado antes de enviar otra vez.") });
   }
+  async function cancelSend(id: string, attempt: Draft, error = "") {
+    const result = await operation(signal => api<{ cancelled?: boolean; ok?: boolean }>(`/api/crm/${encodeURIComponent(id)}/messages`, { method: "DELETE", body: JSON.stringify({ requestId: attempt.requestId }), signal }));
+    if (result?.cancelled !== true && result?.ok !== true) throw new Error("No se confirmó la cancelación. Consulta el estado.");
+    rememberSend(id, null);
+    if (mounted.current && !accessBlocked.current) patchDraft(id, { ...attempt, welcomeText: undefined, requestId: null, version: null, locked: false, outcome: null, error, canResume: false, canCancel: false });
+  }
+  async function reconcileRejectedSend(id: string, attempt: Draft, rejection: ApiError) {
+    try {
+      const url = `/api/crm/${encodeURIComponent(id)}/messages?requestId=${encodeURIComponent(attempt.requestId!)}`;
+      const result = await operation(signal => api<SendResult>(url, { signal }));
+      if (!mounted.current || accessBlocked.current) return true;
+      if (result.message) recordResult(id, attempt, result);
+      else if (result.canCancel === true) await cancelSend(id, attempt, rejection.message);
+      else return false;
+      if (selectedRef.current === id) await loadDetail(id, true);
+      return true;
+    } catch (failure) { return mounted.current && handleAccess(failure); }
+  }
   async function send(retry = false, asWelcome = false) {
     const current = currentDetail.current;
     if (!current || !selected || locked.current || !canReply || accessBlocked.current) return;
@@ -369,7 +395,11 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
       if (!mounted.current || accessBlocked.current) return;
       recordResult(id, attempt, result);
       await Promise.all([loadInbox(true), selectedRef.current === id ? loadDetail(id, true) : Promise.resolve()]);
-    } catch (failure) { if (mounted.current && !handleAccess(failure)) patchDraft(id, { ...attempt, error: `${errorText(failure)} Consulta el estado de este intento antes de volver a enviar.` }); }
+    } catch (failure) {
+      if (!mounted.current || handleAccess(failure)) return;
+      if (isRejectedSend(failure) && await reconcileRejectedSend(id, attempt, failure)) return;
+      if (mounted.current && !accessBlocked.current) patchDraft(id, { ...attempt, error: `${errorText(failure)} Consulta el estado de este intento antes de volver a enviar.` });
+    }
     finally { locked.current = false; if (mounted.current) setBusy(false); }
   }
   async function resolveSend(action: "query" | "resume" | "cancel" = "query") {
@@ -379,7 +409,7 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
     if (action !== "query") patchDraft(id, { canResume: false, canCancel: false });
     try {
       const url = `/api/crm/${encodeURIComponent(id)}/messages?requestId=${encodeURIComponent(attempt.requestId!)}`;
-      if (action === "cancel") { const result = await operation(signal => api<{ cancelled?: boolean; ok?: boolean }>(`/api/crm/${encodeURIComponent(id)}/messages`, { method: "DELETE", body: JSON.stringify({ requestId: attempt.requestId }), signal })); if (result.cancelled !== true && result.ok !== true) throw new Error("No se confirmó la cancelación. Consulta el estado."); rememberSend(id, null); if (mounted.current) patchDraft(id, { ...attempt, welcomeText: undefined, requestId: null, version: null, locked: false, outcome: null, error: "", canResume: false, canCancel: false }); }
+      if (action === "cancel") await cancelSend(id, attempt);
       else { const result = await operation(signal => api<SendResult>(action === "resume" ? `/api/crm/${encodeURIComponent(id)}/messages` : url, action === "resume" ? { method: "POST", body: JSON.stringify({ action: "resume", requestId: attempt.requestId }), signal } : { signal }), action === "resume" ? 60000 : 30000); if (mounted.current) recordResult(id, attempt, result); }
       if (mounted.current) await Promise.all([loadInbox(true), selectedRef.current === id ? loadDetail(id, true) : Promise.resolve()]);
     } catch (failure) { if (mounted.current && !handleAccess(failure)) patchDraft(id, { ...attempt, canResume: false, canCancel: false, error: `${errorText(failure)} Consulta el estado antes de continuar.` }); }

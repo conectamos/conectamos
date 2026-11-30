@@ -19,6 +19,57 @@ test("el primer envío manda la bienvenida y conserva el borrador hasta que el a
   assert.equal(replies[1].body.get("text"), "Este texto se conserva para después");
 });
 
+test("un rechazo confirmado de la bienvenida conserva la foto y permite enviar con la versión actual", async () => {
+  const file = new File(["imagen de prueba"], "foto-crm.jpg", { type: "image/jpeg" });
+  const p = workspaceWelcomeProbe({ file, updatedVersion: 5, respond: request => {
+    if (request.method === "DELETE") return { cancelled: true };
+    if (request.method === "GET") return { message: null, uncertain: false, canCancel: true };
+    if (request.body.get("version") === "4") return Response.json({ error: "La conversación cambió.", code: "VERSION_CONFLICT" }, { status: 409 });
+    return { message: { ...pendingMessage, deliveryStatus: "accepted" }, uncertain: false };
+  } });
+  await p.submit();
+  assert.equal(p.calls.filter(call => call.method === "POST").length, 1);
+  const [first, consultation, cancellation] = p.calls;
+  const attemptId = first.body.get("requestId");
+  assert.equal(consultation.method, "GET");
+  assert.match(consultation.url, new RegExp(`requestId=${attemptId}$`));
+  assert.equal(cancellation.method, "DELETE");
+  assert.deepEqual(JSON.parse(cancellation.body), { requestId: attemptId });
+  const html = p.html();
+  assert.match(html, /La conversación cambió/);
+  assert.match(html, /foto-crm\.jpg/);
+  assert.match(html, />Este texto se conserva para después<\/textarea>/);
+  assert.doesNotMatch(html, /Consultar envío/);
+  assert.equal(p.storage.size, 0);
+  await p.submit();
+  const [, next] = p.calls.filter(call => call.method === "POST");
+  assert.equal(next.body.get("version"), "5");
+  assert.notEqual(next.body.get("requestId"), attemptId);
+  assert.equal(next.body.get("text"), p.text);
+  assert.equal(next.body.get("file"), null);
+});
+
+test("un error de envío conserva el bloqueo cuando la consulta encuentra un intento incierto", async () => {
+  const p = workspaceWelcomeProbe({ respond: request => request.method === "GET"
+    ? { message: { ...pendingMessage, deliveryStatus: "uncertain" }, uncertain: true, canCancel: false }
+    : Response.json({ error: "La conversación cambió.", code: "VERSION_CONFLICT" }, { status: 409 }) });
+  await p.submit();
+  assert.deepEqual(p.calls.filter(call => call.url.includes("/messages")).map(call => call.method), ["POST", "GET"]);
+  assert.match(p.html(), /Consultar envío/);
+  assert.match(p.html(), /<textarea[^>]*disabled=""/);
+  assert.equal(p.storage.size, 1);
+});
+
+test("una falla de red conserva el bloqueo sin cancelar ni reenviar", async () => {
+  const p = workspaceWelcomeProbe({ respond: () => { throw new Error("Red temporal"); } });
+  await p.submit();
+  assert.deepEqual(p.calls.map(call => call.method), ["POST"]);
+  assert.match(p.html(), /Red temporal/);
+  assert.match(p.html(), /Consultar envío/);
+  assert.match(p.html(), /<textarea[^>]*disabled=""/);
+  assert.equal(p.storage.size, 1);
+});
+
 test("audio con identificación incierta conserva el borrador bloqueado y sólo permite consultar", () => {
   const html = workspaceComposerProbe().html();
   assert.match(html, /identificación del archivo está pendiente/); assert.match(html, /audio-prueba.ogg/);

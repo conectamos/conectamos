@@ -7,6 +7,7 @@ import {fixture,createCrmStore,adapter,root,scope,admin,advisor,other,auditor,mi
 
 const jiti=createJiti(import.meta.url,{alias:{'@':root,'server-only':path.join(root,'node_modules/next/dist/compiled/server-only/empty.js')}});
 const {CRM_ADVISOR_WELCOME_TEXT,CRM_PURCHASE_THANKS_TEXT,CRM_WELCOME_QUICK_REPLY_ID,CRM_THANKS_QUICK_REPLY_ID,renderCrmQuickReply}=await jiti.import('../lib/crm-quick-replies.ts');
+const {readCrmReply}=await jiti.import('../lib/crm-http.ts');
 const exactWelcome='¡Hola! 👋 Gracias por comunicarse con CONECTAMOS.\n\nMi nombre es {nombre_asesor} y será un gusto atenderle y brindarle la mejor asesoría.\n\n📱 ¿En qué podemos ayudarle hoy?';
 const exactThanks='¡Gracias por elegirnos! ❤️\n\nEn *CONECTAMOS* estamos felices de haber sido parte de tu compra.\n\nSoy *{nombre_asesor}* y ha sido un placer atenderte. Recuerda que puedes contar con nosotros siempre que lo necesites.\n\n¡Esperamos verte pronto! 📱\n\n*CONECTAMOS*\nConectamos con tu mundo y lo solucionamos.';
 async function setup(t){
@@ -44,6 +45,45 @@ test('required welcome is a visible human action only for an active advisor; new
   assert.equal((await f.policy.detail(advisor,f.c.id)).messages.length,1);
   await f.act(admin,f.c.id,'status',{status:'closed'});await f.store.setAdvisor(admin,{profileId:10,enabled:false});
   const historical=await f.policy.detail(advisor,f.c.id);assert.equal(historical.permissions.manage,false);assert.equal(historical.welcome,null);
+});
+
+test('browser multipart welcome unlocks a JPEG and the purchase thank-you for an assigned advisor', async t => {
+  const f = await setup(t);
+
+  async function parseDraft(text, file) {
+    const detail = await f.policy.detail(advisor, f.c.id);
+    const form = new FormData();
+    form.set('requestId', randomUUID());
+    form.set('version', String(detail.conversation.version));
+    form.set('text', text);
+    if (file) form.set('file', file);
+    return readCrmReply(new Request('https://conectamos.test/messages', { method: 'POST', body: form }));
+  }
+
+  const detail = await f.policy.detail(advisor, f.c.id);
+  const welcomeInput = await parseDraft(detail.welcome.text);
+  assert.match(welcomeInput.text, /\r\n\r\n/);
+  const welcome = await f.policy.queueReply(advisor, f.c.id, welcomeInput);
+  assert.equal(welcome.authorName, advisor.name);
+  assert.equal(welcome.text.replaceAll('\r\n', '\n'), `${advisor.name}:\n${detail.welcome.text}`);
+  assert.equal((await f.policy.queueReply(advisor, f.c.id, welcomeInput)).id, welcome.id);
+  await f.accept(f.policy, welcome);
+
+  const jpeg = Uint8Array.from([255, 216, 255, 17, 18, 19, 255, 217]);
+  const photoInput = await parseDraft('', new File([jpeg], 'foto.jpg', { type: 'image/jpeg' }));
+  const photo = await f.policy.queueReply(advisor, f.c.id, photoInput);
+  assert.equal(photo.authorName, advisor.name);
+  assert.equal(photo.text, `${advisor.name}:`);
+  assert.equal(photo.attachment?.kind, 'image');
+  assert.equal(photoInput.attachment.mimeType, 'image/jpeg');
+  assert.deepEqual(photoInput.attachment.bytes, jpeg);
+  await f.accept(f.policy, photo, 'wamid.multipart_photo_fixture');
+
+  const thanksText = renderCrmQuickReply(exactThanks, advisor.name);
+  const thanks = await f.policy.queueReply(advisor, f.c.id, await parseDraft(thanksText));
+  assert.equal(thanks.text.replaceAll('\r\n', '\n'), `${advisor.name}:\n${thanksText}`);
+  await f.accept(f.policy, thanks, 'wamid.multipart_thanks_fixture');
+  assert.equal((await f.policy.detail(advisor, f.c.id)).welcome, null);
 });
 
 test('one durable welcome serializes concurrent requests, keeps the authenticated name on retries and unlocks normal replies after ACK',async t=>{

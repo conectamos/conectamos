@@ -22,6 +22,32 @@ test('individual attachment keeps the actual file/caption and sends canonical mu
   const bad=setup();try{await attach(bad,new File(['fixture'],'archivo.exe',{type:'application/x-msdownload'}));assert.equal(bad.states.get(16)[id].file,null);assert.match(bad.html(),/Usa una imagen/);assert.equal(replies(bad).length,0);}finally{bad.dispose();}
 });
 
+test('an invalid photo response explains the problem and lets the advisor replace the file', async () => {
+  const result = 'El contenido del archivo no corresponde al formato declarado.';
+  const p = workspaceSectionProbe({ respond(request, base) {
+    if (request.method === 'DELETE') return { cancelled: true };
+    if (request.url.includes('/messages?requestId=')) return { message: null, canCancel: true };
+    if (request.method !== 'POST') return base;
+    return request.body.get('file').name === 'incorrecta.jpg'
+      ? Response.json({ error: result, code: 'INVALID_MEDIA_CONTENT' }, { status: 415 })
+      : accepted;
+  } });
+  try {
+    await input(p, 'Conservar esta descripción');
+    await attach(p, new File(['no es JPEG'], 'incorrecta.jpg', { type: 'image/jpeg' }));
+    await submit(p);
+    assert.ok(p.html().includes(result));
+    assert.equal(textarea(p).props.disabled, false);
+    assert.equal(replies(p).length, 1);
+    const bytes = Uint8Array.from([255, 216, 255, 17, 18, 19, 255, 217]);
+    await attach(p, new File([bytes], 'corregida.jpg', { type: 'image/jpeg' }));
+    await submit(p);
+    assert.equal(replies(p).length, 2);
+    assert.equal(replies(p)[1].body.get('text'), 'Conservar esta descripción');
+    assert.equal(replies(p)[1].body.get('file').name, 'corregida.jpg');
+  } finally { p.dispose(); }
+});
+
 test('prepared audio preserves the typed text for a separate message and emoji/quick-reply callbacks retain authenticated advisor substitution',async()=>{
   const p=setup();try{
     await input(p,'Mensaje para después');menu(p).props.onEmoji('📱');await p.flush();p.tree();assert.equal(textarea(p).props.value,'Mensaje para después📱');assert.equal(tool(p).props.emojiAvailable,false);

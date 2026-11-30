@@ -63,11 +63,17 @@ export function workspaceComposerProbe({ canResume = false, canCancel = false, r
     { ...pendingMessage, attachment: { id: pendingMessage.id, kind: "audio", mimeType: "audio/ogg", fileName: "audio-prueba.ogg", url: `/api/crm/${id}/messages/${pendingMessage.id}/media` } }] };
   return probe("app/dashboard/crm/workspace.tsx", { 0: inbox, 1: chat, 2: id, 10: false, 11: false, 16: { [id]: draft } }, { actor: actors.advisor }, respond);
 }
-export function workspaceWelcomeProbe() {
-  const text = `¡Hola! 👋 Mi nombre es ${actors.advisor.name}.`;
-  const draft = { text: "Este texto se conserva para después", file: null, quote: null, requestId: null, version: null, locked: false, outcome: null, error: "", canResume: false, canCancel: false };
+export function workspaceWelcomeProbe({ file = null, respond = () => ({ message: { ...pendingMessage, deliveryStatus: "accepted" }, uncertain: false }), updatedVersion = null } = {}) {
+  const text = `¡Hola! 👋\n\nMi nombre es ${actors.advisor.name}.`;
+  const draft = { text: "Este texto se conserva para después", file, quote: null, requestId: null, version: null, locked: false, outcome: null, error: "", canResume: false, canCancel: false, photoFromQr: Boolean(file) };
   const p = probe("app/dashboard/crm/workspace.tsx", { 0: inbox, 1: { ...detail, welcome: { text } }, 2: id, 10: false, 11: false, 16: { [id]: draft } },
-    { actor: actors.advisor }, () => ({ message: { ...pendingMessage, deliveryStatus: "accepted" }, uncertain: false }), false, [{ current: id }]);
+    { actor: actors.advisor }, request => {
+      if (request.url.startsWith("/api/crm?")) return inbox;
+      if (request.url === `/api/crm/${id}` && request.method === "GET") {
+        return updatedVersion === null ? detail : { ...detail, conversation: { ...detail.conversation, version: updatedVersion }, welcome: { text } };
+      }
+      return respond(request);
+    }, true, [{ current: id }]);
   return { ...p, text, async submit() { const form = p.nodes(node => node.type === "form" && node.props.className === "crm_composer")[0]; form.props.onSubmit({ preventDefault() {} }); await p.flush(); } };
 }
 export function workspaceAvailabilityProbe(code = "CRM_ADVISOR_NOT_IN_TEAM") {
