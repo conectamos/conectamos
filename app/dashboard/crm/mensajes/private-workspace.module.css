@@ -150,7 +150,7 @@
 .threadSearch:hover, .threadSearch[aria-expanded="true"] { color: #a1121b; background: #fef2f2; }
 .archiveToolbar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 4px 8px; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; }
 .archiveToolbar button { flex-shrink: 0; padding-inline: 7px; font-size: 12px; }
-.historyRegion { position: relative; isolation: isolate; display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
+.historyRegion { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
 .history { flex: 1; min-height: 0; overflow: auto; overscroll-behavior-y: contain; overflow-anchor: none; padding: 14px 18px; background: #f5f6f8; }
 .history:focus-visible { outline-offset: -4px; }
 .history[hidden] { display: none; }

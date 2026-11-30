@@ -1,27 +1,24 @@
 .watermark {
-  position: absolute;
-  z-index: 1;
-  inset: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 1fr));
-  grid-auto-rows: min(108px, 100%);
-  padding-inline: 9px;
-  overflow: hidden;
-  pointer-events: none;
-  user-select: none;
+  display: flex;
+  flex: 0 0 auto;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 5px;
+  margin: 0;
+  padding: 3px 10px;
+  color: var(--muted);
+  background: var(--background);
+  font-size: 12px;
+  line-height: 1.25;
 }
 
-.stamp {
-  display: grid;
-  place-self: center;
-  max-inline-size: min(100%, 25ch);
-  gap: 2px;
-  color: rgb(26 35 49 / 20%);
-  font-size: 13px;
-  font-weight: 800;
-  line-height: 1.2;
-  text-align: center;
-  text-shadow: 0 1px 2px rgb(255 255 255 / 55%);
+.profile {
+  min-width: 0;
   overflow-wrap: anywhere;
-  transform: rotate(-16deg);
+  text-align: end;
+}
+
+.date {
+  flex-shrink: 0;
 }

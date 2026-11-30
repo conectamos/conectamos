@@ -557,8 +557,8 @@ export function PrivateThread({ actor, peer, draft, visible, revision, changeDra
       </div>
       {searchOpen && <InternalMessageSearch id={searchId} viewer={{ id: actor.profileId, name: actor.name }} peer={peer.name}
         visible={visible} onSearch={searchMessages} onOpen={openSearchHit} />}
-      <ThreadWatermark profileName={actor.name} active={visible} />
     </div>
+    <ThreadWatermark profileName={actor.name} active={visible} />
 
     <InternalComposer peerId={peer.id} peerName={peer.name} draft={draft} disabled={sending || !detail || !visible} sending={sending} sendError={sendError}
       onSubmit={send} onChange={value => { changeDraft(peer.id, value); setSendError(""); }} />

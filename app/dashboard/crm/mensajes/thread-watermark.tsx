@@ -9,8 +9,6 @@ const bogotaDate = new Intl.DateTimeFormat("es-CO", {
   month: "2-digit",
   year: "numeric",
 });
-const tiles = Array.from({ length: 36 }, (_, index) => index);
-
 function subscribeToDate(update: () => void) {
   const interval = window.setInterval(update, 60_000);
   document.addEventListener("visibilitychange", update);
@@ -30,9 +28,9 @@ export default function ThreadWatermark({ profileName, active }: { profileName: 
   const date = useSyncExternalStore(active ? subscribeToDate : inactive, today, serverDate);
   if (!date) return null;
 
-  return <div aria-hidden="true" className={styles.watermark}>
-    {tiles.map(index => <span key={index} className={styles.stamp}>
-      <span>{profileName}</span><span>{date}</span>
-    </span>)}
-  </div>;
+  return <p className={styles.watermark}>
+    <span className={styles.profile}>{profileName}</span>
+    <span aria-hidden="true">·</span>
+    <span className={styles.date}>{date}</span>
+  </p>;
 }
