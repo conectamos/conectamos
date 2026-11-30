@@ -422,16 +422,23 @@ test("la bandeja central muestra chats activos y sin responder por asesor", () =
   for (const role of ["admin", "auditor"]) {
     const html = renderWorkspace(`${role}-chat`);
     assert.match(html, /Asesor · prueba aislada · 3 activos · 2 sin responder/);
-    assert.match(html, />Sin asignar<\/button>/);
+    assert.match(html, /aria-label="Sin asignar, 0 chats">Sin asignar <span class="crm_quickFilterCount" aria-hidden="true">0<\/span>/);
   }
   const advisor = renderWorkspace("advisor-chat");
-  assert.doesNotMatch(advisor, /Bandeja de asesor|>Sin asignar<\/button>/);
+  assert.doesNotMatch(advisor, /Bandeja de asesor|aria-label="Sin asignar|crm_quickFilterCount/);
 });
 
 test("Sin asignar reemplaza el asesor seleccionado y conserva la búsqueda y etapa", async () => {
-  const p = workspaceSectionProbe({role:"auditor", seeds:{3:"Ibagué",5:"nuevo_cliente",6:"2",7:3}});
+  const p = workspaceSectionProbe({
+    role:"auditor", seeds:{3:"Ibagué",5:"nuevo_cliente",6:"2",7:3},
+    respond: (request, base) => request.url.startsWith("/api/crm?")
+      ? {...base,metrics:{...base.metrics,unassigned:8,activeUnassigned:7}}
+      : base,
+  });
   try {
-    await p.click("Sin asignar");
+    await p.runList();
+    assert.match(p.html(), /aria-label="Sin asignar, 7 chats">Sin asignar <span class="crm_quickFilterCount" aria-hidden="true">7<\/span>/);
+    await p.click("Sin asignar 7");
     await p.runList();
     const unassigned = new URL(p.calls.at(-1).url, "https://qa.invalid").searchParams;
     assert.equal(unassigned.get("filter"), "unassigned");
@@ -449,6 +456,7 @@ test("Sin asignar reemplaza el asesor seleccionado y conserva la búsqueda y eta
     const assigned = new URL(p.calls.at(-1).url, "https://qa.invalid").searchParams;
     assert.equal(assigned.get("assigneeProfileId"), "2");
     assert.equal(assigned.get("filter"), "all");
+    assert.match(p.html(), /aria-label="Sin asignar, 7 chats"/);
   } finally { p.dispose(); }
 });
 

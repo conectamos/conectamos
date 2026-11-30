@@ -102,6 +102,7 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
   const me = inbox?.team.find(item => item.profileId === actor.profileId);
   const canReply = Boolean(detail?.permissions.canSend && detail.messaging.canReply && Date.parse(detail.messaging.windowExpiresAt || "") > now);
   const results = loadedQuery.current === queryScope ? inbox : null;
+  const unassignedCount = inbox?.schemaReady ? inbox.metrics.activeUnassigned : undefined;
   const listPending = loading || !results && !error;
   const hasFilters = Boolean(search.trim() || stage || advisor || filter !== (currentActor.central ? "all" : "mine"));
   const otherSection = results?.otherSection;
@@ -466,7 +467,9 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
             <button type="button" aria-pressed={filter === (currentActor.central ? "all" : "mine")} onClick={() => changeFilter(currentActor.central ? "all" : "mine")}>Todos</button>
             <button type="button" data-unread="true" aria-pressed={filter === "unread"} onClick={() => changeFilter("unread")}>No leídos</button>
             {view !== "closed" && <button type="button" aria-pressed={filter === "unanswered"} onClick={() => changeFilter("unanswered")}>Sin responder</button>}
-            {currentActor.central && view !== "closed" && <button type="button" aria-pressed={filter === "unassigned"} onClick={() => changeFilter("unassigned")}>Sin asignar</button>}
+            {currentActor.central && view !== "closed" && <button type="button" aria-pressed={filter === "unassigned"} aria-label={unassignedCount === undefined ? undefined : `Sin asignar, ${unassignedCount} ${unassignedCount === 1 ? "chat" : "chats"}`} onClick={() => changeFilter("unassigned")}>
+              Sin asignar{unassignedCount !== undefined && <> <span className={styles.quickFilterCount} aria-hidden="true">{unassignedCount}</span></>}
+            </button>}
           </div>
           <details className={styles.filterDisclosure}><summary><span><DashboardIcon name="settings" />Filtros</span><small>{stage || advisor || !["all", "mine"].includes(filter) ? "Filtros activos" : "Estado y etapa"}</small><DashboardIcon name="chevron" /></summary><div className={styles.filters}><label><span>Estado de atención</span><select value={filter} onChange={event => changeFilter(event.target.value as CrmFilters["filter"])}>{filters.filter(item => (currentActor.central || !["unassigned", "all"].includes(item.value)) && (view === "closed" ? !["pending", "open", "unanswered"].includes(item.value) : item.value !== "closed")).map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label><label><span>Etapa comercial</span><select value={stage} onChange={event => { invalidateQuery(); setStage(event.target.value); setPage(1); }}><option value="">Todas las etapas</option>{Object.entries(CRM_STAGES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
             {currentActor.central && <label><span>Bandeja de asesor</span><select value={advisor} onChange={event => changeInboxAdvisor(event.target.value)}>

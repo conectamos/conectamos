@@ -76,9 +76,15 @@ test('sections intersect existing search, status, tags and manager filters witho
     const closed=await f.list(actor,{section:'closed',search:'Caso cerrado'});assert.equal(closed.total,2);
     const selected=await f.list(actor,{section:'closed',assigneeProfileId:other.profileId});assert.equal(selected.total,1);assert.equal(selected.conversations[0].id,foreignClosed.id);
     assert.deepEqual(selected.team.map(({activeAssigned,unansweredAssigned})=>[activeAssigned,unansweredAssigned]),[[1,1],[0,0]]);
+    assert.equal(selected.metrics.unassigned,2);
+    assert.equal(selected.metrics.activeUnassigned,1);
     const free=await f.list(actor,{section:'closed',filter:'unassigned'});assert.equal(free.total,1);assert.equal(free.conversations[0].id,unassignedClosed.id);
     const active=await f.list(actor,{section:'active',filter:'unassigned'});assert.equal(active.total,1);assert.equal(active.conversations[0].id,pending.id);
+    assert.equal(active.metrics.activeUnassigned,active.total);
   }
+  assert.equal((await f.list(advisor,{section:'active'})).metrics.activeUnassigned,0);
+  await f.act(admin,pending.id,'assign',{profileId:advisor.profileId});
+  assert.equal((await f.list(admin,{section:'active'})).metrics.activeUnassigned,0);
 });
 
 test('retired advisors retain closed history as read-only and lose it only when a fresh inbound reopens the customer to pending',async t=>{

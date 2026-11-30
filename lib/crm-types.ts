@@ -44,7 +44,7 @@ export type CrmInbox = { schemaReady: boolean; conversations: CrmConversation[];
   assignmentPolicy?: CrmAssignmentPolicy;
   /** Stage-filter matches in the other inbox section; never mixed into this page. */
   otherSection?: {section:"active"|"closed";total:number} | null;
-  metrics: { pending: number; open: number; closed: number; mine: number; unassigned: number; unanswered: number; unread?: number; attended: number; sales: number; conversion: number };
+  metrics: { pending: number; open: number; closed: number; mine: number; unassigned: number; activeUnassigned: number; unanswered: number; unread?: number; attended: number; sales: number; conversion: number };
   team: CrmAdvisor[]; advisorCandidates: CrmAdvisorCandidate[]; tagOptions: CrmTagOption[]; tagOptionsError: string | null; quickReplies: CrmQuickReply[]; actor: CrmPublicActor };
 export type CrmBoardColumn = { stage: CrmStage; title: string; conversations: CrmConversation[]; total: number; page: number; pageSize: number };
 export type CrmBoard = { schemaReady: boolean; columns: CrmBoardColumn[]; totals: Record<CrmStage,number>; totalAll: number; pageSize: number; actor: CrmPublicActor };

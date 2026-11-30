@@ -74,6 +74,7 @@
 .quickFilters button:hover { border-color:#cbd5e1; background:#f1f5f9; }
 .quickFilters button[aria-pressed=true] { color:#11161d; background:#eef1f4; border-color:#d5dce4; }
 .quickFilters button[data-unread=true][aria-pressed=true] { color:#166534; background:#dcfce7; border-color:#86efac; }
+.quickFilterCount { display:inline-block; min-width:20px; margin-inline-start:3px; padding:1px 4px; border-radius:999px; background:color-mix(in srgb,currentColor 14%,transparent); font-variant-numeric:tabular-nums; text-align:center; }
 .sectionMatches { padding:12px 16px; border-bottom:1px solid #e2e8f0; background:#f8fafc; }
 .sectionMatches p { margin:0 0 8px; color:#475569; font-size:12px; line-height:1.6; }
 .sectionMatches button { max-width:100%; white-space:normal; text-align:left; }

@@ -375,7 +375,9 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       const otherSection:CrmInbox['otherSection']=otherSectionName?{section:otherSectionName,total:count.otherTotal}:null;
       const rows=await tx.$queryRawUnsafe<ConversationRow[]>(`SELECT c.*,${previewSql} AS preview,${unreadCountSql(`$${values.length+2}`)} AS "unreadCount" FROM "CrmConversation" c WHERE ${where} ORDER BY c."lastContactAt" DESC NULLS LAST,c.id LIMIT 40 OFFSET $${values.length+1} FOR SHARE OF c`,...values,(page-1)*40,actor.key);
       const [metrics]=await tx.$queryRawUnsafe<CrmInbox['metrics'][]>(`SELECT count(*) FILTER(WHERE c.status='pending')::integer AS pending,count(*) FILTER(WHERE c.status='open')::integer AS open,count(*) FILTER(WHERE c.status='closed')::integer AS closed,
-        count(*) FILTER(WHERE c."assigneeProfileId"=$2::integer)::integer AS mine,count(*) FILTER(WHERE c."assigneeProfileId" IS NULL)::integer AS unassigned,count(*) FILTER(WHERE c."waitingSince" IS NOT NULL)::integer AS unanswered,count(*) FILTER(WHERE EXISTS(${unreadMessagesSql('$3')}))::integer AS unread,
+        count(*) FILTER(WHERE c."assigneeProfileId"=$2::integer)::integer AS mine,count(*) FILTER(WHERE c."assigneeProfileId" IS NULL)::integer AS unassigned,
+        count(*) FILTER(WHERE c."assigneeProfileId" IS NULL AND c.status<>'closed')::integer AS "activeUnassigned",
+        count(*) FILTER(WHERE c."waitingSince" IS NOT NULL)::integer AS unanswered,count(*) FILTER(WHERE EXISTS(${unreadMessagesSql('$3')}))::integer AS unread,
         count(*) FILTER(WHERE EXISTS(SELECT 1 FROM "CrmMessage" m WHERE m."conversationId"=c.id AND m.direction='outbound' AND m."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('m')}))::integer AS attended,
         count(*) FILTER(WHERE c.stage='venta_realizada')::integer AS sales FROM "CrmConversation" c WHERE ${access.sql}`,...access.values,actor.key);
       const totalScoped=metrics.pending+metrics.open+metrics.closed;metrics.conversion=totalScoped?Math.round(metrics.sales/totalScoped*10000)/100:0;
