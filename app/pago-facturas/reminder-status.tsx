@@ -66,14 +66,18 @@ export default function InvoiceReminderStatus() {
   const active = Boolean(status?.enabled && status.configured);
   const title = failed ? "Estado de WhatsApp no actualizado" : !status ? "Consultando recordatorios de WhatsApp…" : active ? "Recordatorio por WhatsApp activo" : status.configured && !status.enabled ? "WhatsApp desactivado" : "WhatsApp pendiente de activar";
 
-  return <section className={styles.card} aria-label="Recordatorios por WhatsApp" aria-busy={!status && !failed}>
-    <span className={`${styles.icon} ${active && !failed ? styles.activeIcon : ""}`}><DashboardIcon name="bell" /></span>
+  return <details className={styles.card} aria-busy={!status && !failed}>
+    <summary className={styles.summary}>
+      <span className={`${styles.icon} ${active && !failed ? styles.activeIcon : ""}`}><DashboardIcon name="message" /></span>
+      <h2>Recordatorios por WhatsApp</h2>
+      <span className={`${styles.status} ${failed ? styles.statusError : active ? styles.statusActive : ""}`}>{title}</span>
+      <DashboardIcon name="chevron" className={styles.chevron} />
+    </summary>
     <div className={styles.content}>
-      <h2>{title}</h2>
       <p>{active ? "El día del vencimiento, a las 10:00 a. m. de Colombia, aunque la aplicación esté cerrada." : "Programación: día del vencimiento, 10:00 a. m. de Colombia."}{status?.recipient && <span className={styles.recipient}>Destino: {status.recipient}</span>}</p>
       {status && !active && !failed && <p className={styles.secondary}>Los envíos se habilitan cuando la configuración esté activa.</p>}
       {failed && <p className={styles.error} role="status">No se pudo consultar el estado actual.{status && " Se muestra la última información recibida."} <button type="button" onClick={() => void refresh()}>Reintentar</button></p>}
       {status && <div className={styles.details}><span>{status.lastSentAt ? `Último envío aceptado por el proveedor: ${dateLabel(status.lastSentAt)}.` : "Sin envíos aceptados por el proveedor."}</span><div className={styles.counts}><span>{status.pending.toLocaleString("es-CO")} pendientes</span><span className={status.failed ? styles.problem : undefined}>{status.failed.toLocaleString("es-CO")} fallidos</span><span className={status.uncertain ? styles.problem : undefined}>{status.uncertain.toLocaleString("es-CO")} por confirmar</span></div></div>}
     </div>
-  </section>;
+  </details>;
 }

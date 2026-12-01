@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import { DashboardSidebar, type NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
 import { formatoPesos } from "@/lib/monthly-reports-view";
@@ -20,6 +20,13 @@ const navigation: NavigationItem[] = [
   { href: "/dashboard/reportes", icon: "reports", label: "Reportes" },
   { href: "/dashboard/sedes", icon: "settings", label: "Configuración" },
 ];
+const invoiceTabs = [
+  { id: "pending", label: "Pendientes" },
+  { id: "paid", label: "Pagadas" },
+  { id: "deleted", label: "Eliminadas" },
+] as const;
+type InvoiceTab = (typeof invoiceTabs)[number]["id"];
+
 const count = (value: number) => value.toLocaleString("es-CO");
 const dateLabel = (value: string) => new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", day: "2-digit", month: "short", year: "numeric" }).format(new Date(`${value}T12:00:00Z`));
 const monthLabel = (value: string) => new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", month: "long", year: "numeric" }).format(new Date(`${value}-01T12:00:00Z`));
@@ -81,25 +88,71 @@ function ReceiptInput({ file, error, disabled, required = false, onChange }: { f
   return <div className={styles.receiptInput}><label>{required ? "Comprobante PDF" : "Comprobante PDF (opcional)"}<input type="file" accept=".pdf,application/pdf" disabled={disabled} autoFocus={required} onChange={(event) => { const selected = event.currentTarget.files?.[0]; if (selected) onChange(selected); event.currentTarget.value = ""; }} aria-describedby="receipt-help" aria-invalid={Boolean(error)} /></label><p id="receipt-help">Solo PDF, máximo 5 MB. Queda asociado a este pago.</p>{file && <div className={styles.selectedReceipt}><strong>{file.name}</strong><span>{(file.size / 1024).toLocaleString("es-CO", { maximumFractionDigits: 1 })} KB</span></div>}{(file || error) && <button type="button" className={styles.attachReceiptButton} disabled={disabled} onClick={() => onChange(null)}>Quitar archivo</button>}{error && <p className={styles.receiptError} role="alert">{error}</p>}</div>;
 }
 
-function InvoiceColumn({ paid, month, page, loading, failed, onPage, onDetail }: {
-  paid: boolean; month: string; page?: InvoicePage; loading: boolean; failed: boolean;
+function InvoiceTable({ tab, page, loading, failed, onPage, onDetail, onRestore }: {
+  tab: InvoiceTab; page?: InvoicePage | null; loading: boolean; failed: boolean;
   onPage: (page: number) => void;
   onDetail: (invoice: InvoiceItem, trigger: HTMLButtonElement) => void;
+  onRestore: (invoice: InvoiceItem, trigger: HTMLButtonElement) => void;
 }) {
-  const heading = paid ? "FACTURAS PAGAS" : "FACTURAS PENDIENTES";
-  return <section className={styles.column} aria-labelledby={paid ? "paid-title" : "pending-title"} aria-busy={loading}>
-    <header className={styles.columnHeader}><div><span className={`${styles.columnIcon} ${paid ? styles.paidIcon : ""}`}><DashboardIcon name={paid ? "approvals" : "document"} /></span><h2 id={paid ? "paid-title" : "pending-title"}>{heading}</h2></div><span className={styles.countBadge}>{loading || !page ? "—" : count(page.total)}</span></header>
-    <p className={styles.columnScope}>{paid ? `Pagadas en ${monthLabel(month)}` : "Todas las pendientes, de cualquier mes"}</p>
-    {loading ? <div className={styles.empty} role="status"><DashboardIcon name="refresh" /><p>Cargando facturas…</p></div> : failed && !page ? <div className={styles.empty}><p>No fue posible cargar las facturas.</p></div> : page?.items.length ? <div className={styles.invoiceList}>{page.items.map((invoice) => {
-      const due = paid ? null : invoice.dueStatus;
-      const dueLabel = due === "VENCIDA" ? "Vencida" : due === "HOY" ? "Vence hoy" : due === "PROXIMA" ? "Próxima a vencer" : null;
-      return <article className={styles.invoice} key={invoice.id}>
-        <div className={styles.rowIdentity}><h3 title={invoice.provider}>{invoice.provider}</h3><span className={styles.invoiceNumber} title={`Factura ${invoice.number}`}>Factura {invoice.number}</span><span className={styles.rowDue}>{paid ? invoice.paidDate ? `Pagada el ${dateLabel(invoice.paidDate)}` : "Fecha de pago no disponible" : invoice.dueDate ? `Vence ${dateLabel(invoice.dueDate)}` : "Vencimiento sin registrar"}</span></div>
-        <div className={styles.rowAmount}><span>{paid ? "Valor factura" : "Saldo pendiente"}</span><strong className={!paid ? styles.pendingBalance : undefined}>{formatoPesos(paid ? invoice.amount : invoice.balance)}</strong><span className={`${styles.badge} ${paid ? styles.badgePaid : due === "VENCIDA" ? styles.overdueBadge : styles.badgePending}`}>{paid ? "Pagada" : dueLabel || (invoice.paidAmount > 0 ? "Abono parcial" : "Pendiente")}</span></div>
-        <button type="button" className={styles.detailButton} aria-label={`Ver detalle de factura ${invoice.number}`} onClick={(event) => onDetail(invoice, event.currentTarget)}>Ver detalle<DashboardIcon name="arrow" className="h-4 w-4" /></button>
-      </article>;
-    })}</div> : <div className={styles.empty}><DashboardIcon name={paid ? "approvals" : "document"} /><strong>{paid ? "Sin facturas pagas" : "Sin facturas pendientes"}</strong><p>{paid ? "No hay resultados para el mes y los filtros seleccionados." : "No hay facturas pendientes que coincidan con los filtros."}</p></div>}
-    <footer className={styles.pagination}><span>{loading ? "Consultando…" : page ? `${count(page.total)} facturas · 10 por página` : "Sin datos confirmados"}</span><nav aria-label={`Páginas de ${paid ? "facturas pagas" : "facturas pendientes"}`}><button type="button" aria-label={`Página anterior de ${paid ? "pagas" : "pendientes"}`} disabled={loading || !page || page.page <= 1} onClick={() => onPage((page?.page ?? 1) - 1)}><DashboardIcon name="chevron" className="h-4 w-4 rotate-90" /></button><span>{page ? `Página ${page.page} de ${Math.max(1, page.pages)}` : "Página —"}</span><button type="button" aria-label={`Página siguiente de ${paid ? "pagas" : "pendientes"}`} disabled={loading || !page || page.page >= page.pages} onClick={() => onPage((page?.page ?? 1) + 1)}><DashboardIcon name="chevron" className="h-4 w-4 -rotate-90" /></button></nav></footer>
+  const pending = tab === "pending";
+  const paid = tab === "paid";
+  const group = invoiceTabs.find((item) => item.id === tab)!.label.toLowerCase();
+  const dateHeading = pending ? "Vencimiento" : paid ? "Fecha de pago" : "Fecha de factura";
+  const amountHeading = pending ? "Saldo pendiente" : "Valor factura";
+
+  return <section className={styles.column} aria-label={`Facturas ${group}`} aria-busy={loading}>
+    {loading ? <div className={styles.empty} role="status"><DashboardIcon name="refresh" /><p>Cargando facturas…</p></div>
+      : failed && !page ? <div className={styles.empty}><p>No fue posible cargar las facturas.</p></div>
+      : page?.items.length ? <table className={styles.invoiceTable} role="table">
+        <caption className={styles.srOnly}>Facturas {group}</caption>
+        <thead role="rowgroup">
+          <tr role="row">
+            <th role="columnheader" scope="col">Proveedor / factura</th>
+            <th role="columnheader" scope="col">{dateHeading}</th>
+            <th role="columnheader" scope="col">{amountHeading}</th>
+            <th role="columnheader" scope="col">Estado</th>
+            <th role="columnheader" scope="col"><span className={styles.srOnly}>Acciones</span></th>
+          </tr>
+        </thead>
+        <tbody role="rowgroup">{page.items.map((invoice) => {
+          const date = pending ? invoice.dueDate : paid ? invoice.paidDate : invoice.date;
+          const overdue = pending && invoice.dueStatus === "VENCIDA";
+          const upcoming = pending && (invoice.dueStatus === "HOY" || invoice.dueStatus === "PROXIMA");
+          const status = paid ? "Pagada" : !pending ? "Eliminada" : overdue ? "Vencida"
+            : invoice.dueStatus === "HOY" ? "Vence hoy" : upcoming ? "Próxima a vencer" : "Pendiente";
+          const tone = paid ? styles.badgePaid : overdue ? styles.overdueBadge : upcoming ? styles.upcomingBadge : styles.badgePending;
+          return <tr className={styles.invoice} key={invoice.id} role="row">
+            <td className={styles.rowIdentity} role="cell">
+              <strong>{invoice.provider}</strong><span className={styles.invoiceNumber}>Factura {invoice.number}</span>
+            </td>
+            <td role="cell"><span className={styles.cellLabel} aria-hidden="true">{dateHeading}</span>{date ? <time dateTime={date}>{dateLabel(date)}</time> : pending ? "Sin vencimiento" : "No disponible"}</td>
+            <td className={styles.rowAmount} role="cell">
+              <span className={styles.cellLabel} aria-hidden="true">{amountHeading}</span>
+              <strong className={pending ? styles.pendingBalance : undefined}>{formatoPesos(pending ? invoice.balance : invoice.amount)}</strong>
+            </td>
+            <td role="cell"><span className={`${styles.badge} ${tone}`}>{status}</span></td>
+            <td className={styles.rowActions} role="cell">
+              <button type="button" className={styles.detailButton} aria-label={`Ver detalle de factura ${invoice.number}`} onClick={(event) => onDetail(invoice, event.currentTarget)}>
+                Ver detalle<DashboardIcon name="arrow" className="h-4 w-4" />
+              </button>
+              {tab === "deleted" && <button type="button" className={styles.secondaryButton} aria-label={`Restaurar factura ${invoice.number}`} onClick={(event) => onRestore(invoice, event.currentTarget)}>Restaurar</button>}
+            </td>
+          </tr>;
+        })}</tbody>
+      </table>
+      : <div className={styles.empty}>
+        <DashboardIcon name={paid ? "approvals" : "document"} />
+        <strong>Sin facturas {group}</strong>
+        <p>No hay resultados para los filtros consultados.</p>
+      </div>}
+    {page && page.pages > 1 && <footer className={styles.pagination}>
+      <span>{count(page.total)} facturas · {page.pageSize} por página</span>
+      <nav aria-label={`Páginas de facturas ${group}`}>
+        <button type="button" aria-label={`Página anterior de ${group}`} disabled={loading || page.page <= 1} onClick={() => onPage(page.page - 1)}><DashboardIcon name="chevron" className="h-4 w-4 rotate-90" /></button>
+        <span>Página {page.page} de {page.pages}</span>
+        <button type="button" aria-label={`Página siguiente de ${group}`} disabled={loading || page.page >= page.pages} onClick={() => onPage(page.page + 1)}><DashboardIcon name="chevron" className="h-4 w-4 -rotate-90" /></button>
+      </nav>
+    </footer>}
   </section>;
 }
 
@@ -109,6 +162,7 @@ type InvoiceModalKind = "payment" | "history" | "edit" | "delete" | "restore";
 type Modal = { kind: "create" | "providers" } | { kind: InvoiceModalKind; invoice: InvoiceItem };
 
 export default function InvoicePaymentsWorkspace({ today, userName }: { today: string; userName: string }) {
+  const [activeTab, setActiveTab] = useState<InvoiceTab>("pending");
   const [filters, setFilters] = useState({ month: today.slice(0, 7), search: "", providerId: "" });
   const [applied, setApplied] = useState(filters);
   const [providerOptions, setProviderOptions] = useState<InvoiceProviderOption[]>([]);
@@ -122,10 +176,9 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   const [modal, setModal] = useState<Modal | null>(null);
   const [invoiceDraft, setInvoiceDraft] = useState<InvoiceDraft>({ number: "", providerId: "", date: today, dueDate: "", amount: "" });
   const [confirmedDelete, setConfirmedDelete] = useState(false);
-  const [showDeleted, setShowDeleted] = useState(false);
   const [deletedPage, setDeletedPage] = useState(1);
   const [deletedReport, setDeletedReport] = useState<InvoicePage | null>(null);
-  const [deletedLoading, setDeletedLoading] = useState(false);
+  const [deletedLoading, setDeletedLoading] = useState(true);
   const [deletedError, setDeletedError] = useState("");
   const [providers, setProviders] = useState<InvoiceProvider[]>([]);
   const [providerLoading, setProviderLoading] = useState(false);
@@ -157,7 +210,8 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   const attachingReceipt = modalKind === "history" && attachmentPaymentId !== null;
   const locked = saving || uncertain;
   const query = new URLSearchParams({ month: applied.month, search: applied.search, pendingPage: String(pendingPage), paidPage: String(paidPage), providerId: applied.providerId }).toString();
-  const unapplied = filters.month !== applied.month || filters.search.trim() !== applied.search || filters.providerId !== applied.providerId;
+  const filterByMonth = activeTab !== "pending";
+  const unapplied = (filterByMonth && filters.month !== applied.month) || filters.search.trim() !== applied.search || filters.providerId !== applied.providerId;
   const deletedQuery = new URLSearchParams({ deleted: "1", month: applied.month, search: applied.search, page: String(deletedPage), providerId: applied.providerId }).toString();
   const needsProviders = modalKind === "create" || modalKind === "edit" || modalKind === "providers";
 
@@ -171,14 +225,13 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   }, [query, reload]);
 
   useEffect(() => {
-    if (!showDeleted) return;
     const controller = new AbortController();
     fetch(`/api/pago-facturas?${deletedQuery}`, { cache: "no-store", signal: controller.signal })
       .then(readJson<InvoicePage>).then((value) => { if (!controller.signal.aborted) { setDeletedReport(value); setDeletedError(""); } })
       .catch((error) => { if (!controller.signal.aborted) setDeletedError(error instanceof Error ? error.message : "No fue posible consultar las facturas eliminadas."); })
       .finally(() => { if (!controller.signal.aborted) setDeletedLoading(false); });
     return () => controller.abort();
-  }, [showDeleted, deletedQuery, reload]);
+  }, [deletedQuery, reload]);
 
   useEffect(() => {
     if (!needsProviders) return;
@@ -211,16 +264,39 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
     return () => controller.abort();
   }, [modalInvoiceId, modalKind, detailReload]);
 
-  function refreshReport() { setLoading(true); setLoadError(""); if (showDeleted) setDeletedLoading(true); setReload((value) => value + 1); }
+  function refreshReport() {
+    setLoading(true); setLoadError("");
+    setDeletedLoading(true); setDeletedError("");
+    setReload((value) => value + 1);
+  }
   function applyFilters(event: FormEvent) {
     event.preventDefault();
-    if (!/^(?:19\d{2}|20\d{2}|2100)-(?:0[1-9]|1[0-2])$/.test(filters.month)) return;
-    setApplied({ month: filters.month, search: filters.search.trim(), providerId: filters.providerId });
+    const month = filterByMonth ? filters.month : applied.month;
+    if (!/^(?:19\d{2}|20\d{2}|2100)-(?:0[1-9]|1[0-2])$/.test(month)) return;
+    setApplied({ month, search: filters.search.trim(), providerId: filters.providerId });
     setPendingPage(1); setPaidPage(1); setDeletedPage(1); setDeletedReport(null); setReport(null); setNotice(""); refreshReport();
   }
-  function changePage(kind: "pending" | "paid", page: number) {
+  function changePage(kind: InvoiceTab, page: number) {
+    if (kind === "deleted") {
+      setDeletedPage(page); setDeletedLoading(true); setDeletedError("");
+      return;
+    }
     if (kind === "pending") setPendingPage(page); else setPaidPage(page);
     setLoading(true); setLoadError("");
+  }
+  function tabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex: number;
+    switch (event.key) {
+      case "ArrowLeft": nextIndex = (index + invoiceTabs.length - 1) % invoiceTabs.length; break;
+      case "ArrowRight": nextIndex = (index + 1) % invoiceTabs.length; break;
+      case "Home": nextIndex = 0; break;
+      case "End": nextIndex = invoiceTabs.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    const tab = invoiceTabs[nextIndex].id;
+    setActiveTab(tab);
+    event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`#invoice-tab-${tab}`)?.focus();
   }
   function resetIntent() { requestId.current = crypto.randomUUID(); savedIntent.current = null; setFormError(""); setFormCode(""); }
   function openCreate(trigger: HTMLButtonElement) {
@@ -337,20 +413,102 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   const submitLabel = uncertain ? modal?.kind === "payment" ? "Reintentar pago" : "Reintentar registro" : attachingReceipt ? "Guardar comprobante" : modal?.kind === "create" ? "Registrar factura" : modal?.kind === "edit" ? "Guardar cambios" : modal?.kind === "delete" ? "Eliminar factura" : modal?.kind === "restore" ? "Restaurar factura" : modal?.kind === "providers" ? providerDraft.mode === "delete" ? "Eliminar proveedor" : providerDraft.mode === "edit" ? "Guardar proveedor" : "Crear proveedor" : "Registrar pago";
   const attachmentPayment = detail?.payments.find((payment) => payment.id === attachmentPaymentId);
 
-  return <div className={styles.shell}><DashboardSidebar includeCierre={true} activeHref="/pago-facturas" coverageLabel="Administración central" items={navigation} /><div className={styles.workspace}><main className={styles.main}>
-    <header className={styles.header}><div><nav className={styles.breadcrumb} aria-label="Ruta de navegación"><Link href="/dashboard">Inicio</Link><span>/</span><span>Pago de facturas</span></nav><h1 ref={pageTitleRef} tabIndex={-1}>PAGO DE FACTURAS</h1><p>Control mensual de facturas, abonos y pagos.</p></div><div className={styles.headerActions}><span className={styles.identity}><DashboardIcon name="user" />{userName}</span><button type="button" className={styles.secondaryButton} onClick={(event) => openProviders(event.currentTarget)}>Gestionar proveedores</button><button type="button" className={styles.primaryButton} onClick={(event) => openCreate(event.currentTarget)}><DashboardIcon name="document-add" />Nueva factura</button></div></header>
-    <InvoiceReminderStatus />
-    <form className={styles.filters} onSubmit={applyFilters}><label>Mes de pagos y eliminadas<input type="month" value={filters.month} min="1900-01" max="2100-12" required onChange={(event) => setFilters((value) => ({ ...value, month: event.target.value }))} /></label><label>Proveedor<select value={filters.providerId} disabled={loading && !providerOptions.length} onChange={(event) => setFilters((value) => ({ ...value, providerId: event.target.value }))}><option value="">Todos los proveedores</option>{filters.providerId && !providerOptions.some((provider) => String(provider.id) === filters.providerId) && <option value={filters.providerId}>Proveedor seleccionado (#{filters.providerId})</option>}{providerOptions.map((provider) => <option key={provider.id} value={String(provider.id)}>{provider.name}{provider.active ? "" : " (inactivo)"}</option>)}</select></label><label className={styles.search}>Buscar factura o proveedor<input type="search" value={filters.search} maxLength={160} placeholder="Número o proveedor" onChange={(event) => setFilters((value) => ({ ...value, search: event.target.value }))} /></label><button type="submit" className={styles.secondaryButton} disabled={loading}><DashboardIcon name="search" />Consultar</button><p className={styles.filterNote}>Las pendientes incluyen todos los meses. Pagadas por fecha de pago; eliminadas por fecha de factura.{unapplied && <span>Filtros sin aplicar · pulsa Consultar.</span>}</p></form>
-    {notice && <p className={styles.notice} role="status">{notice}</p>}
-    {loadError && <div className={styles.error} role="alert"><p>{loadError}{report && " Se conservan los últimos datos consultados."}</p><button type="button" className={styles.secondaryButton} onClick={refreshReport} disabled={loading}>Reintentar</button></div>}
-    <div className={styles.periodHeading}><h2>Todas las pendientes · pagadas en {monthLabel(applied.month)}</h2><span>Administración central · COP</span></div>
-    <section className={styles.metrics} aria-label="Resumen de facturas consultadas" aria-busy={loading}><article><span className={styles.metricIcon}><DashboardIcon name="document" /></span><div><h3>Total facturas</h3><strong>{loading || !report ? "—" : formatoPesos(report.summary.totalAmount)}</strong><p>{loading || !report ? "Consultando…" : `${count(report.summary.invoiceCount)} facturas · pendientes y pagadas consultadas`}</p></div></article><article><span className={`${styles.metricIcon} ${styles.paidIcon}`}><DashboardIcon name="wallet" /></span><div><h3>Abonado</h3><strong>{loading || !report ? "—" : formatoPesos(report.summary.paidAmount)}</strong><p>Pagos registrados de estas facturas</p></div></article><article><span className={styles.metricIcon}><DashboardIcon name="clock" /></span><div><h3>Saldo pendiente</h3><strong>{loading || !report ? "—" : formatoPesos(report.summary.balance)}</strong><p>{loading || !report ? "Consultando…" : `${count(report.summary.pendingCount)} facturas por completar · todos los meses`}</p></div></article></section>
-    {!loading && report && typeof report.summary.overdueCount === "number" && typeof report.summary.dueSoonCount === "number" && <div className={styles.dueSummary} aria-label="Resumen de vencimientos"><span className={styles.overdueSummary}><strong>{count(report.summary.overdueCount)}</strong> vencidas</span><span><strong>{count(report.summary.dueSoonCount)}</strong> vencen hoy o en los próximos 7 días</span></div>}
-    {!loading && Boolean(report?.summary.undatedPaidCount) && <p className={styles.help} role="status">{count(report!.summary.undatedPaidCount!)} factura(s) pagada(s) sin fecha de pago confirmada. No se incluyen en un mes hasta verificar su historial.</p>}
-    <p className={styles.orderNote}>Ordenadas por vencimiento · sin fecha al final.</p>
-    <div className={styles.columns}>{([false, true] as const).map((paid) => <InvoiceColumn key={String(paid)} paid={paid} month={applied.month} page={paid ? report?.paid : report?.pending} loading={loading} failed={Boolean(loadError)} onPage={(page) => changePage(paid ? "paid" : "pending", page)} onDetail={(invoice, trigger) => openInvoice("history", invoice, trigger)} />)}</div>
-    <section className={styles.deletedSection} aria-label="Facturas eliminadas"><button type="button" className={styles.deletedToggle} aria-expanded={showDeleted} onClick={() => { if (!showDeleted) { setDeletedLoading(true); setDeletedError(""); } setShowDeleted((value) => !value); }}>Facturas eliminadas<DashboardIcon name="chevron" className={showDeleted ? "h-4 w-4 rotate-180" : "h-4 w-4"} /></button>{showDeleted && <><p className={styles.deletedHelp}>Facturas eliminadas con fecha de factura en {monthLabel(applied.month)}. Sus pagos se conservan y puedes restaurarlas.</p>{deletedError && <div className={styles.error} role="alert"><p>{deletedError}</p><button type="button" className={styles.secondaryButton} onClick={refreshReport} disabled={deletedLoading}>Reintentar consulta de eliminadas</button></div>}{deletedLoading ? <p role="status" className={styles.deletedHelp}>Consultando facturas eliminadas…</p> : deletedReport ? deletedReport.items.length ? <div className={styles.deletedList}>{deletedReport.items.map((invoice) => <article key={invoice.id}><div><strong>Factura {invoice.number}</strong><p>{invoice.provider}</p><small>{dateLabel(invoice.date)} · Valor {formatoPesos(invoice.amount)} · Abonado {formatoPesos(invoice.paidAmount)}</small></div><div className={styles.deletedActions}><button type="button" className={styles.historyButton} aria-label={`Ver pagos de factura eliminada ${invoice.number}`} onClick={(event) => openInvoice("history", invoice, event.currentTarget)}>Ver pagos ({count(invoice.paymentCount)})</button><button type="button" className={styles.secondaryButton} aria-label={`Restaurar factura ${invoice.number}`} onClick={(event) => openInvoice("restore", invoice, event.currentTarget)}>Restaurar</button></div></article>)}</div> : <p className={styles.deletedHelp}>No hay facturas eliminadas con estos filtros.</p> : null}<footer className={styles.pagination}><span>{deletedLoading ? "Consultando…" : deletedReport ? `${count(deletedReport.total)} facturas · 10 por página` : "Sin datos confirmados"}</span><nav aria-label="Páginas de facturas eliminadas"><button type="button" aria-label="Página anterior de eliminadas" disabled={deletedLoading || !deletedReport || deletedReport.page <= 1} onClick={() => { setDeletedPage((deletedReport?.page ?? 1) - 1); setDeletedLoading(true); }}><DashboardIcon name="chevron" className="h-4 w-4 rotate-90" /></button><span>{deletedReport ? `Página ${deletedReport.page} de ${Math.max(1, deletedReport.pages)}` : "Página —"}</span><button type="button" aria-label="Página siguiente de eliminadas" disabled={deletedLoading || !deletedReport || deletedReport.page >= deletedReport.pages} onClick={() => { setDeletedPage((deletedReport?.page ?? 1) + 1); setDeletedLoading(true); }}><DashboardIcon name="chevron" className="h-4 w-4 -rotate-90" /></button></nav></footer></>}</section>
-  </main></div>
+  const activePage = activeTab === "deleted" ? deletedReport : report?.[activeTab];
+  const activeLoading = activeTab === "deleted" ? deletedLoading : loading;
+  const activeError = activeTab === "deleted" ? deletedError : loadError;
+  const tabTotals = { pending: report?.pending.total, paid: report?.paid.total, deleted: deletedReport?.total };
+  const paidPeriod = monthLabel(report?.paidMonth || applied.month);
+  const summary = report?.summary;
+
+  return <div className={styles.shell}>
+    <DashboardSidebar includeCierre={true} activeHref="/pago-facturas" coverageLabel="Administración central" items={navigation} />
+    <div className={styles.workspace}><main className={styles.main}>
+      <header className={styles.header}>
+        <div>
+          <nav className={styles.breadcrumb} aria-label="Ruta de navegación">
+            <Link href="/dashboard">Inicio</Link><DashboardIcon name="chevron" className="h-3 w-3 -rotate-90" /><span aria-current="page">Pago de facturas</span>
+          </nav>
+          <h1 ref={pageTitleRef} tabIndex={-1}>Pago de facturas</h1>
+          <p>Control de facturas, abonos y pagos.</p>
+        </div>
+        <div className={styles.headerActions}>
+          <span className={styles.identity}><DashboardIcon name="user" />{userName}</span>
+          <button type="button" className={styles.secondaryButton} onClick={(event) => openProviders(event.currentTarget)}>Gestionar proveedores</button>
+          <button type="button" className={styles.primaryButton} onClick={(event) => openCreate(event.currentTarget)}><DashboardIcon name="plus" />Nueva factura</button>
+        </div>
+      </header>
+
+      {loadError && <div className={styles.error} role="alert">
+        <p>{loadError}{report && " Se conservan los últimos datos consultados."}</p>
+        <button type="button" className={styles.secondaryButton} onClick={refreshReport} disabled={loading}>Reintentar</button>
+      </div>}
+      <section className={styles.metrics} aria-label="Resumen de facturas consultadas" aria-busy={loading}>
+        <article>
+          <span className={styles.metricIcon}><DashboardIcon name="document" /></span>
+          <div><h3>Total facturas</h3><strong>{summary ? formatoPesos(summary.totalAmount) : "—"}</strong><p>Pendientes de todos los meses y pagadas en {paidPeriod}</p></div>
+        </article>
+        <article>
+          <span className={`${styles.metricIcon} ${styles.paidIcon}`}><DashboardIcon name="check" /></span>
+          <div><h3>Abonado</h3><strong>{summary ? formatoPesos(summary.paidAmount) : "—"}</strong><p>De pendientes de todos los meses y pagadas en {paidPeriod}</p></div>
+        </article>
+        <article className={styles.mainMetric}>
+          <span className={styles.metricIcon}><DashboardIcon name="clock" /></span>
+          <div><h3>Saldo pendiente</h3><strong>{summary ? formatoPesos(summary.balance) : "—"}</strong><p>Pendientes de todos los meses</p></div>
+        </article>
+      </section>
+      <div className={styles.tabs} role="tablist" aria-label="Estado de facturas">
+        {invoiceTabs.map(({ id, label }, index) => (
+          <button key={id} type="button" role="tab" id={`invoice-tab-${id}`} aria-controls="invoice-results"
+            aria-selected={activeTab === id} tabIndex={activeTab === id ? 0 : -1}
+            onClick={() => setActiveTab(id)} onKeyDown={(event) => tabKeyDown(event, index)}>
+            {label}<span className={styles.countBadge}>{tabTotals[id] === undefined ? "—" : count(tabTotals[id])}</span>
+          </button>
+        ))}
+      </div>
+      <div className={styles.tabPanel} role="tabpanel" id="invoice-results" aria-labelledby={`invoice-tab-${activeTab}`}>
+        <form className={styles.filters} onSubmit={applyFilters}>
+          {filterByMonth && <label>
+            {activeTab === "paid" ? "Mes de pago" : "Mes de factura"}
+            <input type="month" value={filters.month} min="1900-01" max="2100-12" required onChange={(event) => setFilters((value) => ({ ...value, month: event.target.value }))} />
+          </label>}
+          <label>Proveedor
+            <select value={filters.providerId} disabled={loading && !providerOptions.length} onChange={(event) => setFilters((value) => ({ ...value, providerId: event.target.value }))}>
+              <option value="">Todos los proveedores</option>
+              {filters.providerId && !providerOptions.some((provider) => String(provider.id) === filters.providerId) && <option value={filters.providerId}>Proveedor seleccionado (#{filters.providerId})</option>}
+              {providerOptions.map((provider) => <option key={provider.id} value={String(provider.id)}>{provider.name}{provider.active ? "" : " (inactivo)"}</option>)}
+            </select>
+          </label>
+          <label className={styles.search}>Buscar factura o proveedor
+            <span className={styles.filterInput}>
+              <DashboardIcon name="search" />
+              <input type="search" value={filters.search} maxLength={160} placeholder="Número de factura o proveedor" onChange={(event) => setFilters((value) => ({ ...value, search: event.target.value }))} />
+            </span>
+          </label>
+          <button type="submit" className={styles.secondaryButton} disabled={loading}>Consultar</button>
+          <p className={styles.filterNote}>
+            {activeTab === "pending" ? "Pendientes de todos los meses." : activeTab === "paid" ? `Pagadas por fecha de pago en ${paidPeriod}.` : `Eliminadas por fecha de factura en ${monthLabel(applied.month)}.`}
+            {unapplied && <span>Filtros sin aplicar · pulsa Consultar.</span>}
+          </p>
+        </form>
+
+        {notice && <p className={styles.notice} role="status">{notice}</p>}
+        {activeTab === "pending" && summary && typeof summary.overdueCount === "number" && typeof summary.dueSoonCount === "number" &&
+          <div className={styles.dueSummary} aria-label="Resumen de vencimientos">
+            <span className={styles.overdueSummary}><strong>{count(summary.overdueCount)}</strong> {summary.overdueCount === 1 ? "vencida" : "vencidas"}</span>
+            <span><strong>{count(summary.dueSoonCount)}</strong> {summary.dueSoonCount === 1 ? "vence" : "vencen"} hoy o en los próximos 7 días</span>
+          </div>}
+        {activeTab === "paid" && Boolean(summary?.undatedPaidCount) && <p className={styles.help} role="status">{count(summary!.undatedPaidCount!)} factura(s) pagada(s) sin fecha de pago confirmada. Verifica su historial para incluirlas en el mes correspondiente.</p>}
+        {activeTab === "deleted" && deletedError && <div className={styles.error} role="alert">
+          <p>{deletedError}{deletedReport && " Se conservan los últimos datos consultados."}</p>
+          <button type="button" className={styles.secondaryButton} onClick={refreshReport} disabled={deletedLoading}>Reintentar consulta de eliminadas</button>
+        </div>}
+        <InvoiceTable tab={activeTab} page={activePage} loading={activeLoading} failed={Boolean(activeError)}
+          onPage={(page) => changePage(activeTab, page)}
+          onDetail={(invoice, trigger) => openInvoice("history", invoice, trigger)}
+          onRestore={(invoice, trigger) => openInvoice("restore", invoice, trigger)} />
+      </div>
+      <InvoiceReminderStatus />
+    </main></div>
 
     {modal && <dialog ref={dialogRef} className={styles.dialog} aria-labelledby="invoice-dialog-title" aria-describedby="invoice-dialog-context" onCancel={(event) => { event.preventDefault(); closeModal(); }} onClose={() => { setModal(null); restoreFocus(); }}>
       <header className={styles.dialogHeader}><div><p>Pago de facturas</p><h2 id="invoice-dialog-title" ref={dialogTitleRef} tabIndex={-1}>{heading}</h2><span id="invoice-dialog-context">{modal.kind === "create" ? "Registra la factura con su fecha real" : modal.kind === "providers" ? "Catálogo de proveedores para tus facturas" : `${modalInvoice?.provider} · Factura ${modalInvoice?.number}`}</span></div><button type="button" className={styles.closeButton} disabled={locked} aria-label="Cerrar ventana" onClick={closeModal}><DashboardIcon name="close" /></button></header>
