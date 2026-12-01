@@ -303,9 +303,6 @@ export async function POST(req: Request) {
       },
     });
     const nombresSede = new Map(sedes.map((sede) => [sede.id, sede.nombre]));
-    const sedesSoloInventario = new Map(
-      sedes.map((sede) => [sede.id, sede.soloInventarioPorCobrar])
-    );
     const sedeDestinoNombre = etiquetaSedeAcreedora(
       primerContexto.prestamo.sedeDestinoId,
       nombresSede.get(primerContexto.prestamo.sedeDestinoId)
@@ -328,6 +325,11 @@ export async function POST(req: Request) {
     const aprobacionEn = new Date();
 
     await prisma.$transaction(async (tx) => {
+      const sedeDestinoActual = await tx.sede.findUniqueOrThrow({
+        where: { id: primerContexto.prestamo.sedeDestinoId },
+        select: { soloInventarioPorCobrar: true },
+      });
+      const destinoSoloInventario = sedeDestinoActual.soloInventarioPorCobrar === true;
       const prestamosActualizados = await tx.prestamoSede.updateMany({
         where: {
           id: {
@@ -383,7 +385,9 @@ export async function POST(req: Request) {
         },
       });
 
-      await tx.cajaMovimiento.create({
+      // Keep creditor income and per-loan audit movements; only an operating
+      // site records an expense in CajaMovimiento.
+      if (!destinoSoloInventario) await tx.cajaMovimiento.create({
         data: {
           tipo: "EGRESO",
           concepto: "PAGO PRESTAMO ENTRE SEDES",
@@ -396,9 +400,6 @@ export async function POST(req: Request) {
       for (const contexto of contextos) {
         const prestamo = contexto.prestamo;
         const equipoDestino = contexto.equipoDestino!;
-        const destinoSoloInventario = Boolean(
-          sedesSoloInventario.get(prestamo.sedeDestinoId)
-        );
 
         const movimientoPendiente = movimientoCajaPorPrestamo.get(prestamo.id);
 

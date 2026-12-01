@@ -5,6 +5,7 @@ import {
   getCurrentBogotaMonthRange,
 } from "@/lib/ventas-utils";
 import { extraerFinancierasDetalle } from "@/lib/ventas-financieras";
+import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
 import { MARCAS_VENDIDAS, OTRAS_MARCAS, resolveCommercialProductBrand as resolveBrand } from "@/lib/commercial-product-brand";
 
 const CONCEPTO_GASTO_CARTERA = "GASTO CARTERA";
@@ -204,7 +205,6 @@ export async function getMonthlyCommercialSummary(options?: {
       },
       _sum: {
         utilidad: true,
-        cajaOficina: true,
         ingreso: true,
       },
       _count: {
@@ -223,6 +223,7 @@ export async function getMonthlyCommercialSummary(options?: {
         fecha: true,
         ingreso: true,
         utilidad: true,
+        cajaOficina: true,
         descripcion: true,
         jalador: true,
         cerrador: true,
@@ -237,6 +238,7 @@ export async function getMonthlyCommercialSummary(options?: {
           select: {
             id: true,
             nombre: true,
+            soloInventarioPorCobrar: true,
           },
         },
         financierasDetalle: true,
@@ -267,7 +269,7 @@ export async function getMonthlyCommercialSummary(options?: {
         NOT: {
           concepto: CONCEPTO_GASTO_CARTERA,
         },
-        ...scope,
+        ...whereCajaOperativa(options?.sedeId),
       },
       _sum: {
         valor: true,
@@ -280,7 +282,8 @@ export async function getMonthlyCommercialSummary(options?: {
       movimientosCaja.find((movimiento) => movimiento.tipo === tipo)?._sum
         .valor
     );
-  const cajaVentas = n(ventas._sum.cajaOficina);
+  const cajaVentas = ventasDetalle.reduce((total, venta) =>
+    total + valorCajaOperativa(n(venta.cajaOficina), venta.sede.soloInventarioPorCobrar), 0);
   const cajaOperativa =
     valorMovimiento("INGRESO") - valorMovimiento("EGRESO");
   const sedesJalador = new Map<string, CommercialRankingItem>();

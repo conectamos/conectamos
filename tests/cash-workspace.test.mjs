@@ -20,17 +20,17 @@ function load(path, imports = {}, injected = {}, transform = value => value) {
   const output = ts.transpileModule(transform(source(path)), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
-  const module = { exports: {} };
+  const loadedModule = { exports: {} };
   new Function('require', 'module', 'exports', 'console', ...Object.keys(injected), output)(name => {
     assert.ok(name in imports, `Dependencia inesperada: ${name}`);
     return imports[name];
-  }, module, module.exports, { error() {}, warn() {} }, ...Object.values(injected));
-  return module.exports;
+  }, loadedModule, loadedModule.exports, { error() {}, warn() {} }, ...Object.values(injected));
+  return loadedModule.exports;
 }
 const access = load('lib/access-control.ts');
 const salesFinance = load('lib/ventas-financieras.ts');
 const dates = load('lib/ventas-utils.ts', { '@/lib/ventas-financieras': salesFinance });
-const caja = load('lib/caja-movimientos.ts', { '@/lib/ventas-utils': dates });
+const caja = load('lib/caja-movimientos.ts', { '@/lib/ventas-utils': dates, '@/lib/cash-sede-policy': load('lib/cash-sede-policy.ts') });
 class MockNextResponse extends Response {
   static json(body, options = {}) { return Response.json(body, options); }
 }
@@ -77,7 +77,7 @@ function ordered(rows, orderBy) {
 }
 const movement = {
   id: 1, tipo: 'INGRESO', concepto: 'Movimiento manual QA', valor: '1000.25', descripcion: 'Descripción completa QA',
-  sedeId: 1, sede: { nombre: 'SEDE 1' }, createdAt: new Date('2026-10-09T15:34:27.123Z'),
+  sedeId: 1, sede: { nombre: 'SEDE 1', soloInventarioPorCobrar: false }, createdAt: new Date('2026-10-09T15:34:27.123Z'),
 };
 const rows = [
   ...Array.from({ length: 347 }, (_, index) => ({
@@ -87,7 +87,7 @@ const rows = [
     descripcion: index === 1 ? 'Descripción única buscable QA' : movement.descripcion,
     createdAt: new Date(Date.UTC(2026, 9, 9, 15, 34, index % 60, 123)),
   })),
-  { ...movement, id: 801, sedeId: 2, sede: { nombre: 'ONLINE QA' }, concepto: 'Agua sede ajena QA', valor: '990000.5' },
+  { ...movement, id: 801, sedeId: 2, sede: { nombre: 'ONLINE QA', soloInventarioPorCobrar: false }, concepto: 'Agua sede ajena QA', valor: '990000.5' },
   { ...movement, id: 802, concepto: 'GASTO CARTERA', valor: '777777.75' },
   { ...movement, id: 803, concepto: 'PAGO DEUDA INVENTARIO', valor: '100.25', tipo: 'EGRESO' },
   { ...movement, id: 804, concepto: 'ABONO FINANCIERA', valor: '200.5' },
@@ -158,6 +158,28 @@ function expectedTotals(data) {
 }
 const ownRows = rows.filter(row => row.sedeId === 1 && row.concepto !== 'GASTO CARTERA');
 const allRows = rows.filter(row => row.concepto !== 'GASTO CARTERA');
+
+test('caja excluye sedes solo inventario de listas, totales y Excel, también al consultar periodos históricos', async () => {
+  const operational = { ...movement, sede: { nombre: 'STAND OPERATIVO QA', soloInventarioPorCobrar: false } };
+  const inventoryOnly = { ...movement, id: 902, sedeId: 2, tipo: 'EGRESO', valor: 193484000, sede: { nombre: 'SEDE SIN CAJA QA', soloInventarioPorCobrar: true }, descripcion: 'PAGO HISTÓRICO CONSERVADO QA' };
+  const data = [operational, inventoryOnly]; const before = structuredClone(data);
+  for (const period of ['', '&fechaDesde=2026-10-09&fechaHasta=2026-10-09', '&fechaDesde=2026-10-01&fechaHasta=2026-10-31']) {
+    const instance = probe(administrator, { data });
+    const global = (await get(instance, `paginated=1${period}`)).body;
+    assert.equal(global.total, 1); assert.deepEqual(global.resumen, expectedTotals([operational])); assert.equal(global.ultimoMovimiento.id, operational.id);
+    const own = (await get(instance, `resumen=1&sedeId=2${period}`)).body;
+    assert.deepEqual(own.resumen, expectedTotals([])); assert.deepEqual(own.movimientos, []);
+    const legacy = (await get(instance, `sedeId=2${period}`)).body; assert.deepEqual(legacy, []);
+    const { summary, sheet } = await workbook(instance, `sedeId=2${period}`);
+    const moneyLabels = ['Total ingresos', 'Total egresos', 'Saldo'];
+    for (const label of moneyLabels) { let value; summary.eachRow(row => { if (row.getCell(1).value === label) value = row.getCell(2).value; }); assert.equal(value, 0, label); }
+    assert.doesNotMatch(JSON.stringify(sheet.getSheetValues()), /PAGO HISTÓRICO CONSERVADO QA/);
+    assert.deepEqual(instance.mutations, []);
+  }
+  assert.deepEqual(data, before, 'La exclusión de caja nunca elimina los hechos históricos');
+  const restricted = await get(probe({ ...supervisor, sedeId: 2 }, { data }), 'paginated=1&sedeId=1');
+  assert.equal(restricted.body.total, 0); assert.equal(restricted.body.resumen.saldo, 0);
+});
 
 test('caja y Excel rechazan falta de sesión y perfiles vendedor, apoyo y facturador antes de consultar datos', async () => {
   for (const user of [null, ...['VENDEDOR', 'APOYO_OPERATIVO', 'FACTURADOR'].map(perfilTipo => ({ ...administrator, perfilTipo }))]) {

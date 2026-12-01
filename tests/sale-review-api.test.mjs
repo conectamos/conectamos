@@ -127,6 +127,7 @@ function databaseProbe() {
 }
 function serverProbe({ user = ADMIN, database = databaseProbe() } = {}) {
   const imports = {
+    "@/lib/cash-sede-policy": load("lib/cash-sede-policy.ts"),
     "next/server": { NextResponse },
     "@/app/generated/prisma/client": { Prisma: { JsonNull: null } },
     "@/lib/prisma": { __esModule: true, default: database.db },

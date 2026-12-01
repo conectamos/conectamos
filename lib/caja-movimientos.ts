@@ -1,5 +1,6 @@
 import { Prisma } from "@/app/generated/prisma/client";
 import { getBogotaDayRangeFromInput } from "@/lib/ventas-utils";
+import { whereCajaOperativa } from "@/lib/cash-sede-policy";
 
 export const CONCEPTOS_PROTEGIDOS = new Set([
   "GASTO CARTERA",
@@ -158,7 +159,7 @@ export function buildCajaWhere(
       ]
     : [];
   const where: Prisma.CajaMovimientoWhereInput = {
-    ...(sedeId ? { sedeId } : {}),
+    ...whereCajaOperativa(sedeId),
     ...(createdAt ? { createdAt } : {}),
     ...(busquedaWhere.length ? { OR: busquedaWhere } : {}),
     NOT: {

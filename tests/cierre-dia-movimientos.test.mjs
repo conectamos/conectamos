@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import ExcelJS from "exceljs";
-import { createFixture, administrator, supervisor, historicalDescription, longDescription } from "./helpers/cierre-dia-fixture.mjs";
+import { createFixture, administrator, supervisor, historicalDescription, longDescription, syntheticRecords } from "./helpers/cierre-dia-fixture.mjs";
 
 const request = (params = {}) => new Request(`https://qa.invalid/api/caja/cierre-dia?${new URLSearchParams({ fecha: "2026-10-29", sedeId: "6", vista: "tabla", formato: "excel", ...params })}`);
 async function workbook(fixture, params) {
@@ -124,5 +124,52 @@ test("ambas vistas PDF generan un archivo real con destinatario, IMEI y final de
     assert.match(text, /#?101/);
     assert.match(text, /29\/10\/2026/);
     assert.doesNotMatch(text, /DESTINATARIO SEDE AJENA QA|DIA ANTERIOR QA|DIA SIGUIENTE QA/);
+  }
+});
+
+function inventoryOnlyRecords() {
+  const records = structuredClone(syntheticRecords);
+  for (const items of [records.movimientos, records.gastos, records.ventas]) {
+    for (const row of items) row.sede.soloInventarioPorCobrar = row.sedeId === 6;
+  }
+  records.ventas.push({ ...records.ventas[0], id: 302, idVenta: 'VENTA-OPERATIVA-QA', sedeId: 8, sede: { nombre: 'STAND CON CAJA QA', soloInventarioPorCobrar: false }, cajaOficina: 75000 });
+  return records;
+}
+
+test('cierre Excel separa caja cero de las ventas de la sede solo inventario y excluye sus movimientos del global', async () => {
+  const records = inventoryOnlyRecords(); const original = structuredClone(records);
+  for (const period of [{}, { mes: '2026-10' }, { fechaInicio: '2026-10-01', fechaFin: '2026-10-31' }]) {
+    const own = await workbook(createFixture({ records }), period);
+    assert.equal(own.rows.length, 0);
+    const sheet = own.book.getWorksheet('Cierre del dia');
+    for (const label of ['CAJA ACUMULADA', 'INGRESOS CAJA', 'EGRESOS CAJA', 'NETO CAJA DIA']) assert.equal(metric(sheet, label), 0, label);
+    assert.equal(metric(sheet, 'VENTAS'), 1); assert.match(JSON.stringify(sheet.getSheetValues()), /VENTA-QA-301/);
+    let cashColumn = 0, saleCash;
+    sheet.eachRow(row => row.eachCell((cell, column) => { if (cell.value === 'CAJA') cashColumn = column; }));
+    sheet.eachRow(row => { if (row.getCell(1).value === 'VENTA-QA-301') saleCash = row.getCell(cashColumn).value; });
+    assert.equal(saleCash, 0, 'La venta permanece, pero su columna caja es cero');
+    const global = await workbook(createFixture({ records }), { ...period, sedeId: '' });
+    assert.deepEqual(global.rows.map(reference), ['105']);
+    assert.equal(metric(global.book.getWorksheet('Cierre del dia'), 'CAJA ACUMULADA'), 75000 - 999999);
+    assert.equal(metric(global.book.getWorksheet('Cierre del dia'), 'VENTAS'), 2);
+  }
+  assert.deepEqual(records, original, 'El cierre no muta ventas ni pagos históricos');
+});
+
+test('PDF de tabla y resumen calculan caja operativa con la misma política y conservan ventas', async () => {
+  for (const vista of ['tabla', 'resumen']) {
+    for (const sedeId of ['6', '']) {
+      const fixture = createFixture({ records: inventoryOnlyRecords() });
+      const response = await fixture.GET(request({ vista, sedeId, formato: 'pdf' }));
+      assert.equal(response.status, 200, JSON.stringify(fixture.errors));
+      assert.equal(Buffer.from(await response.arrayBuffer()).subarray(0, 5).toString(), '%PDF-');
+      const rendered = fixture.pdfText.join(' ');
+      assert.doesNotMatch(rendered, /Proveedor Histórico QA|FIN DEL DETALLE QA/);
+      assert.match(rendered, /VENTA-QA-301/);
+      const cashQueries = fixture.calls.filter(call => call.table === 'cajaMovimiento' || call.table === 'gastoCartera' || (call.table === 'venta' && call.method === 'aggregate' && call._sum?.cajaOficina));
+      assert.ok(cashQueries.length >= 5);
+      assert.ok(cashQueries.every(call => call.where.sede.soloInventarioPorCobrar === false));
+      if (sedeId) assert.ok(cashQueries.every(call => call.where.sedeId === 6));
+    }
   }
 });

@@ -170,10 +170,6 @@ export async function POST(req: Request) {
       },
     });
     const nombresSede = new Map(sedes.map((sede) => [sede.id, sede.nombre]));
-    const sedeDestinoSoloInventario = Boolean(
-      sedes.find((sede) => sede.id === prestamo.sedeDestinoId)
-        ?.soloInventarioPorCobrar
-    );
     const sedeDestinoNombre = etiquetaSedeAcreedora(
       prestamo.sedeDestinoId,
       nombresSede.get(prestamo.sedeDestinoId)
@@ -220,6 +216,11 @@ export async function POST(req: Request) {
     }
 
     await prisma.$transaction(async (tx) => {
+      const sedeDestinoActual = await tx.sede.findUniqueOrThrow({
+        where: { id: prestamo.sedeDestinoId },
+        select: { soloInventarioPorCobrar: true },
+      });
+      const sedeDestinoSoloInventario = sedeDestinoActual.soloInventarioPorCobrar === true;
       await tx.prestamoSede.update({
         where: { id: prestamo.id },
         data: {
@@ -241,7 +242,9 @@ export async function POST(req: Request) {
         },
       });
 
-      await tx.cajaMovimiento.create({
+      // The payment remains in the loan ledger/receipt. Inventory-only sites
+      // do not operate a cash drawer, while the creditor still receives income.
+      if (!sedeDestinoSoloInventario) await tx.cajaMovimiento.create({
         data: {
           tipo: "EGRESO",
           concepto: "PAGO PRESTAMO ENTRE SEDES",

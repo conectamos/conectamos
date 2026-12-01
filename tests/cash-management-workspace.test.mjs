@@ -23,12 +23,12 @@ function load(path, imports = {}, injected = {}, transform = text => text) {
 const access = load('lib/access-control.ts');
 const salesFinance = load('lib/ventas-financieras.ts');
 const dates = load('lib/ventas-utils.ts', { '@/lib/ventas-financieras': salesFinance });
-const caja = load('lib/caja-movimientos.ts', { '@/lib/ventas-utils': dates });
+const caja = load('lib/caja-movimientos.ts', { '@/lib/ventas-utils': dates, '@/lib/cash-sede-policy': load('lib/cash-sede-policy.ts') });
 const paymentAmounts = load('lib/proveedores-pagos.ts');
 const supervisor = { id: 10, nombre: 'Supervisor QA', sedeId: 1, sedeNombre: 'SEDE 1', rolNombre: 'SUPERVISOR', perfilTipo: 'SUPERVISOR_TIENDA' };
 const administrator = { ...supervisor, nombre: 'Administrador QA', rolNombre: 'ADMIN', perfilTipo: 'ADMINISTRADOR' };
 const auditor = { ...administrator, rolNombre: 'AUDITOR', perfilTipo: 'AUDITOR' };
-const manualMovement = { id: 1, tipo: 'INGRESO', concepto: 'Movimiento manual QA', valor: 1234567.89, descripcion: 'Descripción completa QA', sedeId: 1, sede: { nombre: 'SEDE 1' }, createdAt: '2026-10-09T15:34:27.123Z' };
+const manualMovement = { id: 1, tipo: 'INGRESO', concepto: 'Movimiento manual QA', valor: 1234567.89, descripcion: 'Descripción completa QA', sedeId: 1, sede: { nombre: 'SEDE 1', soloInventarioPorCobrar: false }, createdAt: '2026-10-09T15:34:27.123Z' };
 const payload = { tipo: 'EGRESO', concepto: '  Transporte QA  ', valor: 1234567.89, descripcion: '  Descripción QA  ', sedeId: 2 };
 function request(body = payload, method = 'POST', url = '/api/caja/registrar') {
   return new Request(`http://qa.local${url}`, { method, headers: { 'Content-Type': 'application/json' }, ...(method !== 'DELETE' ? { body: JSON.stringify(body) } : {}) });
@@ -100,8 +100,8 @@ const historyRows = [
   ...Array.from({ length: 347 }, (_, index) => ({ ...manualMovement, id: index + 1, concepto: `Manual ${index + 1} QA` })),
   ...Array.from({ length: 22 }, (_, index) => ({ ...manualMovement, id: 400 + index, concepto: index % 2 ? '  abono financiera  ' : 'PAGO PRESTAMO ENTRE SEDES', valor: 777.75 })),
   { ...manualMovement, id: 500, concepto: 'GASTO CARTERA' },
-  { ...manualMovement, id: 501, sedeId: 2, sede: { nombre: 'SEDE 2' }, concepto: 'Manual sede ajena QA' },
-  { ...manualMovement, id: 502, sedeId: 2, sede: { nombre: 'SEDE 2' }, concepto: 'ABONO TRANSFERENCIA' },
+  { ...manualMovement, id: 501, sedeId: 2, sede: { nombre: 'SEDE 2', soloInventarioPorCobrar: false }, concepto: 'Manual sede ajena QA' },
+  { ...manualMovement, id: 502, sedeId: 2, sede: { nombre: 'SEDE 2', soloInventarioPorCobrar: false }, concepto: 'ABONO TRANSFERENCIA' },
 ];
 function matches(row, where = {}) {
   return Object.entries(where).every(([key, value]) => {

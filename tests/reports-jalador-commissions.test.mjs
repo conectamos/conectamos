@@ -140,6 +140,7 @@ test("el helper real suma Venta.comision sólo en jaladores personales con el mi
     cajaMovimiento: { groupBy: async () => [] },
   };
   const helper = loadTypeScript("lib/dashboard-commercial-summary.ts", {
+    "@/lib/cash-sede-policy": loadTypeScript("lib/cash-sede-policy.ts"),
     "@/lib/prisma": { __esModule: true, default: prisma }, "@/lib/ventas-utils": utils,
     "@/lib/ventas-financieras": financieras,
     "@/lib/product-types": productTypes,

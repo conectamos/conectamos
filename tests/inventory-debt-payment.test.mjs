@@ -344,6 +344,28 @@ test("pago ordinario conserva importe servidor, permisos de sede y estados opera
   assert.equal(otherSite.calls.filter((call) => call.write).length, 0);
 });
 
+test("sedes solo inventario pagan deuda sin egreso operativo en ninguna rama, según el flag real y no el nombre", async () => {
+  for (const soloInventarioPorCobrar of [true, false]) {
+    for (const nombre of ["STAND QA", "SEDE INVENTARIO SIN NOMBRE STAND"]) {
+      for (const estadoActual of ["BODEGA", "VENDIDO", "TRASLADO", "PRESTAMO_PAGO", "PRESTAMO"]) {
+        const item = { ...equipo, estadoActual, sede: { ...equipo.sede, nombre, soloInventarioPorCobrar } };
+        const probe = paymentProbe({ items: [item] });
+        const response = await probe.pay(10, { soloInventarioPorCobrar: !soloInventarioPorCobrar, costo: 1 });
+        assert.equal(response.status, 200);
+        assert.equal(probe.state.cash.length, soloInventarioPorCobrar ? 0 : 1);
+        if (!soloInventarioPorCobrar) assert.equal(probe.state.cash[0].valor, equipo.costo);
+        assert.equal(probe.state.history.length, 1);
+        assert.equal(probe.state.history[0].tipoMovimiento, "PAGO_DEUDA_INVENTARIO");
+        assert.equal(probe.state.history[0].estadoFinanciero, "PAGO");
+        if (estadoActual !== "PRESTAMO") assert.equal(probe.state.items[0].estadoFinanciero, "PAGO");
+        const query = probe.calls.find(call => call.name === "inventory-read");
+        assert.equal(query.args.select.sede.select.soloInventarioPorCobrar, true);
+        assert.ok(query.transaction, "La configuración se consulta dentro de la transacción del pago");
+      }
+    }
+  }
+});
+
 test("pago preserva todos los bloqueos de deuda y estado, sin egresos ni historial", async () => {
   for (const fixture of [
     { ...equipo, estadoFinanciero: "PAGO" }, { ...equipo, estadoFinanciero: "CANCELADO" },

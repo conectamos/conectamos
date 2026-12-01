@@ -64,6 +64,7 @@ export async function POST(req: Request) {
           sede: {
             select: {
               nombre: true,
+              soloInventarioPorCobrar: true,
             },
           },
         },
@@ -97,6 +98,7 @@ export async function POST(req: Request) {
         estadoActual === "PRESTAMO_PAGO" && deudaProveedor;
       const equipoYaVendido = estadoActual === "VENDIDO";
       const sedeItemNombre = etiquetaSedeAcreedora(item.sedeId, item.sede?.nombre);
+      const sedeSoloInventario = item.sede?.soloInventarioPorCobrar === true;
 
       if (
         estadoActual !== "BODEGA" &&
@@ -312,7 +314,7 @@ export async function POST(req: Request) {
       );
 
       if (equipoPrestadoConDeudaProveedor) {
-        await tx.cajaMovimiento.create({
+        if (!sedeSoloInventario) await tx.cajaMovimiento.create({
           data: {
             tipo: "EGRESO",
             concepto: "PAGO DEUDA INVENTARIO",
@@ -366,7 +368,7 @@ export async function POST(req: Request) {
       }
 
       if (equipoTrasladadoConDeudaProveedor || equipoPrestamoPagoConDeudaProveedor) {
-        await tx.cajaMovimiento.create({
+        if (!sedeSoloInventario) await tx.cajaMovimiento.create({
           data: {
             tipo: "EGRESO",
             concepto: "PAGO DEUDA INVENTARIO",
@@ -415,7 +417,7 @@ export async function POST(req: Request) {
         });
       }
 
-      await tx.cajaMovimiento.create({
+      if (!sedeSoloInventario) await tx.cajaMovimiento.create({
         data: {
           tipo: "EGRESO",
           concepto: "PAGO DEUDA INVENTARIO",

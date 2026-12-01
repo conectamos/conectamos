@@ -1,0 +1,104 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { modules, admin } from "./invoice-payments-test-helpers.mjs";
+
+const copy = value => structuredClone(value);
+const responseMock = { NextResponse: { json: (body, init) => Response.json(body, init) } };
+function matches(row, where = {}) {
+  return Object.entries(where).every(([key, value]) => {
+    if (key === "OR") return value.some(part => matches(row, part));
+    if (value && typeof value === "object") {
+      if ("in" in value) return value.in.includes(row[key]);
+      if ("equals" in value) return value.mode === "insensitive" ? row[key]?.toLowerCase() === value.equals.toLowerCase() : row[key] === value.equals;
+    }
+    return row[key] === value;
+  });
+}
+function setup({ destinationOnly = false, originOnly = false, warehouse = true, count = 1, beforeTransaction, failAudit = false } = {}) {
+  const originId = warehouse ? 99 : 1;
+  const loanRows = Array.from({ length: count }, (_, index) => ({ id: index + 1, imei: `00000000000000${index + 1}`, referencia: "Equipo QA", color: "Negro", costo: 490000 + index * 100000,
+    montoPago: 490000 + index * 100000, sedeOrigenId: originId, sedeDestinoId: 2, estado: "PAGO_PENDIENTE_APROBACION" }));
+  const state = {
+    sede: [{ id: 99, nombre: "BODEGA PRINCIPAL", soloInventarioPorCobrar: warehouse ? originOnly : false },
+      { id: 1, nombre: "ACREEDOR QA", soloInventarioPorCobrar: !warehouse && originOnly },
+      { id: 2, nombre: destinationOnly ? "CLIENTE INVENTARIO QA" : "STAND QUE OPERA CAJA", soloInventarioPorCobrar: destinationOnly }],
+    prestamoSede: copy(loanRows),
+    inventarioSede: loanRows.flatMap(loan => [
+      { id: loan.id * 10, imei: loan.imei, sedeId: 2, estadoActual: "BODEGA", estadoFinanciero: "DEUDA", deboA: warehouse ? "Proveedor Finser" : `SEDE ${originId}`, origen: warehouse ? "PRINCIPAL" : "PRESTAMO_SEDE", inventarioPrincipalId: warehouse ? loan.id : null },
+      ...(!warehouse ? [{ id: loan.id * 10 + 1, imei: loan.imei, sedeId: originId, estadoActual: "PRESTAMO", estadoFinanciero: "PAGO", deboA: null, origen: "PRESTAMO_SEDE", inventarioPrincipalId: null }] : []),
+    ]),
+    inventarioPrincipal: loanRows.map(loan => ({ id: loan.id, imei: loan.imei, estado: "PRESTAMO", estadoCobro: "PENDIENTE" })),
+    movimientoCajaSede: loanRows.map(loan => ({ id: loan.id, sedeId: originId, tipo: "PENDIENTE_APROBACION", concepto: "PAGO PRESTAMO ENTRE SEDES", valor: loan.costo, prestamoId: loan.id })),
+    cajaMovimiento: [{ id: 1, sedeId: 2, tipo: "EGRESO", concepto: "HISTORICO", valor: 123456 }],
+    movimientoInventario: [],
+  };
+  const calls = []; let nextId = 100;
+  function client(tables, transaction = false) {
+    const db = {};
+    for (const name of Object.keys(tables)) {
+      db[name] = {
+        async findMany(args = {}) { calls.push({ model: name, operation: "findMany", transaction, args: copy(args) }); return copy(tables[name].filter(row => matches(row, args.where))); },
+        async findFirst(args) { return (await this.findMany(args))[0] ?? null; },
+        async findUnique(args) { return this.findFirst(args); },
+        async findUniqueOrThrow(args) { const row = await this.findFirst(args); assert.ok(row); return row; },
+        async create({ data }) { assert.ok(transaction); if (failAudit && name === "movimientoInventario") throw new Error("Synthetic audit error"); const row = { id: nextId++, ...copy(data) }; tables[name].push(row); return copy(row); },
+        async update({ where, data }) { assert.ok(transaction); const row = tables[name].find(item => matches(item, where)); assert.ok(row); Object.assign(row, copy(data)); return copy(row); },
+        async updateMany({ where, data }) { assert.ok(transaction); const rows = tables[name].filter(item => matches(item, where)); rows.forEach(row => Object.assign(row, copy(data))); return { count: rows.length }; },
+        async delete({ where }) { assert.ok(transaction); const index = tables[name].findIndex(row => matches(row, where)); assert.ok(index >= 0); return copy(tables[name].splice(index, 1)[0]); },
+      };
+    }
+    return db;
+  }
+  const prisma = client(state);
+  prisma.$transaction = async callback => {
+    beforeTransaction?.(state); const draft = copy(state);
+    const result = await callback(client(draft, true)); Object.assign(state, draft); return result;
+  };
+  const loader = modules(prisma, { session: admin, mocks: { "next/server": responseMock } });
+  return { state, calls, loanRows, async approve(batch = false, extra = {}) {
+    const route = loader.load(`app/api/prestamos/${batch ? "aprobar-pago-lote" : "aprobar-pago"}/route.ts`);
+    const body = batch ? { prestamoIds: loanRows.map(row => row.id), ...extra } : { prestamoId: loanRows[0].id, ...extra };
+    return route.POST(new Request("https://qa.test/api/prestamos", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+  } };
+}
+
+for (const batch of [false, true]) {
+  test(`${batch ? "lote" : "individual"}: destino sólo inventario no debita caja; conserva ingreso acreedor, pagos, recibos y registros históricos`, async () => {
+    for (const warehouse of [true, false]) for (const destinationOnly of [true, false]) {
+      const x = setup({ warehouse, destinationOnly, count: batch ? 2 : 1 });
+      const historicalCash = copy(x.state.cajaMovimiento[0]);
+      const response = await x.approve(batch, { soloInventarioPorCobrar: !destinationOnly, valor: 1 });
+      assert.equal(response.status, 200);
+      const origin = warehouse ? 99 : 1; const total = x.loanRows.reduce((sum, row) => sum + row.costo, 0);
+      assert.deepEqual(x.state.cajaMovimiento[0], historicalCash, "No se elimina ni altera ningún egreso histórico");
+      assert.deepEqual(x.state.cajaMovimiento.slice(1).map(row => [row.tipo, row.sedeId, row.valor]), destinationOnly ? [["INGRESO", origin, total]] : [["INGRESO", origin, total], ["EGRESO", 2, total]]);
+      assert.ok(x.state.prestamoSede.every(row => row.estado === "PAGADO" && row.fechaAprobacionPago));
+      for (const loan of x.loanRows) {
+        const ledger = x.state.movimientoCajaSede.filter(row => row.prestamoId === loan.id).sort((a, b) => a.tipo.localeCompare(b.tipo));
+        assert.deepEqual(ledger.map(row => [row.tipo, row.sedeId, row.valor]), [["EGRESO", 2, loan.costo], ["INGRESO", origin, loan.costo]]);
+      }
+      assert.equal(x.state.movimientoInventario.length, x.loanRows.length);
+      assert.ok(x.state.movimientoInventario.every(row => row.estadoFinanciero === "PAGO"));
+      assert.equal(x.state.inventarioSede.filter(row => row.sedeId === 2).length, destinationOnly ? 0 : x.loanRows.length);
+      if (warehouse) assert.ok(x.state.inventarioPrincipal.every(row => row.estadoCobro === "PAGADO"));
+      assert.ok(x.calls.some(call => call.transaction && call.model === "sede" && call.args.where.id === 2 && call.args.select.soloInventarioPorCobrar === true));
+      const after = copy(x.state); assert.equal((await x.approve(batch)).status, 400); assert.deepEqual(x.state, after, "Un pago ya aprobado no se repite");
+    }
+  });
+
+  test(`${batch ? "lote" : "individual"}: se consulta flag de destino al escribir y no se confunde con el del acreedor`, async () => {
+    const changed = setup({ destinationOnly: false, count: batch ? 2 : 1, beforeTransaction: state => { state.sede.find(row => row.id === 2).soloInventarioPorCobrar = true; } });
+    assert.equal((await changed.approve(batch)).status, 200);
+    assert.deepEqual(changed.state.cajaMovimiento.slice(1).map(row => row.tipo), ["INGRESO"]);
+    const creditorOnly = setup({ originOnly: true, destinationOnly: false, count: batch ? 2 : 1 });
+    assert.equal((await creditorOnly.approve(batch)).status, 200);
+    assert.deepEqual(creditorOnly.state.cajaMovimiento.slice(1).map(row => row.tipo), ["INGRESO", "EGRESO"]);
+  });
+
+  test(`${batch ? "lote" : "individual"}: error de historial revierte pago y todos los movimientos`, async () => {
+    const x = setup({ destinationOnly: true, count: batch ? 2 : 1, failAudit: true }); const before = copy(x.state);
+    const original = console.error; console.error = () => {};
+    try { assert.equal((await x.approve(batch)).status, 500); } finally { console.error = original; }
+    assert.deepEqual(x.state, before);
+  });
+}

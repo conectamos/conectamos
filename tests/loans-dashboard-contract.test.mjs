@@ -699,6 +699,7 @@ function approvalDatabase(options = {}) {
     $transaction: async (fn) => {
       calls.push({ name: "transaction" });
       return fn({
+        sede: { findUniqueOrThrow: async () => ({ soloInventarioPorCobrar: false }) },
         prestamoSede: { updateMany: async (args) => { calls.push({ name: "claim", args }); return { count: options.conflict ? 0 : records.length }; } },
         cajaMovimiento: { create: recordWrite("cash") },
         movimientoCajaSede: { findMany: async () => [], create: recordWrite("siteCash"), update: recordWrite("siteCashUpdate") },

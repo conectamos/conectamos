@@ -318,7 +318,7 @@ test("detalle monetario preserva dos ingresos, financieras múltiples histórica
   assert.equal(utils.formatoFechaHoraVenta(sales[3].fecha, sales[3].hora), "17/09/2026 00:00");
 });
 
-function apiProbe(user, row = { ...sales[3], sedeId: 2, inventarioSede: { id: 12, estadoActual: "VENDIDO", referencia: "TECNO SPARK", costo: 500 } }) {
+function apiProbe(user, row = { ...sales[3], sedeId: 2, inventarioSede: { id: 12, estadoActual: "VENDIDO", referencia: "TECNO SPARK", costo: 500 } }, list = sales) {
   const calls = [];
   const record = (name, result) => async (args) => { calls.push({ name, args }); return result; };
   const transaction = {
@@ -326,7 +326,7 @@ function apiProbe(user, row = { ...sales[3], sedeId: 2, inventarioSede: { id: 12
     movimientoInventario: { create: record("movement", {}) }, registroVendedorVenta: { updateMany: record("registration-update", {}) },
   };
   const prisma = {
-    venta: { findMany: record("list", sales), findUnique: record("detail", row) },
+    venta: { findMany: record("list", list), findUnique: record("detail", row) },
     registroVendedorVenta: { findFirst: record("invoice-check", null) },
     $transaction: async (callback) => { calls.push({ name: "transaction" }); return callback(transaction); },
     cajaMovimiento: { groupBy: record("cash-group", [{ tipo: "INGRESO", _sum: { valor: "100.25" } }, { tipo: "EGRESO", _sum: { valor: "175.5" } }]), count: record("cash-count", 2) },
@@ -335,6 +335,7 @@ function apiProbe(user, row = { ...sales[3], sedeId: 2, inventarioSede: { id: 12
   const imports = {
     "next/server": next, "@/lib/prisma": { __esModule: true, default: prisma },
     "@/lib/auth": { getSessionUser: async () => user }, "@/lib/access-control": access,
+    "@/lib/cash-sede-policy": loadTypeScript("lib/cash-sede-policy.ts"),
     "@/app/generated/prisma/client": { Prisma: { JsonNull: null } },
     "@/lib/ventas-financieras": financieras, "@/lib/ventas-personal": {},
     "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: record("ensure-schema", undefined) },
@@ -344,10 +345,28 @@ function apiProbe(user, row = { ...sales[3], sedeId: 2, inventarioSede: { id: 12
   const ventasApi = loadTypeScript("app/api/ventas/route.ts", imports,
     { __captureCalculation: (value) => { calculation = value; } },
     (source) => `${source}\n__captureCalculation({buildVentaData});`);
-  const cajaHelpers = loadTypeScript("lib/caja-movimientos.ts", { "@/lib/ventas-utils": utilsOriginal });
+  const cajaHelpers = loadTypeScript("lib/caja-movimientos.ts", { "@/lib/ventas-utils": utilsOriginal, "@/lib/cash-sede-policy": loadTypeScript("lib/cash-sede-policy.ts") });
   const cajaApi = loadTypeScript("app/api/caja/route.ts", { ...imports, "@/lib/caja-movimientos": cajaHelpers });
   return { ventasApi, cajaApi, calls, calculation };
 }
+
+test("KPI de ventas consume caja cero del servidor para inventario por cobrar sin alterar ingresos ni utilidad", async () => {
+  const historic = sales.map(sale => ({ ...sale, sede: { ...sale.sede, soloInventarioPorCobrar: true } }));
+  const before = structuredClone(historic);
+  const api = apiProbe(session, historic[3], historic);
+  const response = await api.ventasApi.GET(new Request("http://qa.test/api/ventas"));
+  assert.equal(response.status, 200); const payload = await response.json();
+  assert.ok(payload.every(sale => sale.cajaOficina === 0));
+  const client = pageProbe({ ventas: [], ventasCargadas: false, cajaResumenCargada: false, ventasScope: null, cajaScope: null }, {
+    "/api/ventas": { ok: true, data: payload },
+    "/api/caja?resumen=1&limit=0": { ok: true, data: { resumen: { saldo: 0 } } },
+  });
+  await Promise.all([client.view.cargarVentas(), client.view.cargarCajaResumen()]); client.render();
+  assert.equal(client.view.totalCajaHoy, 0); assert.equal(client.view.totalCajaGeneral, 0); assert.equal(client.view.totalCajaAcumulada, 0);
+  assert.equal(client.view.totalIngresosHoy, 3500.25); assert.equal(client.view.totalUtilidadHoy, 149.75); assert.equal(client.view.totalIngresos, 4100.25);
+  assert.equal(client.state.ventas.length, sales.length); assert.deepEqual(historic, before);
+  assert.ok(!api.calls.some(call => ["transaction", "delete", "inventory-update", "movement"].includes(call.name)));
+});
 
 test("cálculo guardado distingue ingresos netos, caja y utilidad con voucher, transferencia, intermediación y gastos", () => {
   const { calculation } = apiProbe(session);
@@ -436,7 +455,7 @@ test("API ADMIN/AUDITOR mantienen filtros reales de sede y contrato completo; su
     assert.equal((await response.json())[3].serial, "001234567890123");
     const cash = await probe.cajaApi.GET(new Request("http://qa.test/api/caja?sedeId=3&resumen=1&limit=0"));
     assert.equal(cash.status, 200);
-    assert.deepEqual(probe.calls.find((call) => call.name === "cash-group").args.where, { sedeId: rolNombre === "SUPERVISOR" ? 2 : 3, NOT: { concepto: "GASTO CARTERA" } });
+    assert.deepEqual(probe.calls.find((call) => call.name === "cash-group").args.where, { sedeId: rolNombre === "SUPERVISOR" ? 2 : 3, sede: { soloInventarioPorCobrar: false }, NOT: { concepto: "GASTO CARTERA" } });
     assert.equal((await cash.json()).resumen.saldo, -75.25);
   }
 });

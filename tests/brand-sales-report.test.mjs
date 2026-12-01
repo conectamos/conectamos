@@ -115,6 +115,7 @@ function createReportModules(rows = fixtureSales, coverageSedes = sedes) {
     },
   };
   const commercial = loadTypeScript("lib/dashboard-commercial-summary.ts", {
+    "@/lib/cash-sede-policy": loadTypeScript("lib/cash-sede-policy.ts"),
     "@/lib/prisma": { __esModule: true, default: prisma },
     "@/lib/ventas-utils": ventasUtils,
     "@/lib/ventas-financieras": financieras,

@@ -485,12 +485,13 @@ test("caja acumulada real suma caja de ventas e ingresos menos egresos, excluye 
     ]; } },
   };
   const helper = loadTypeScript("lib/dashboard-financial-summary.ts", {
+    "@/lib/cash-sede-policy": loadTypeScript("lib/cash-sede-policy.ts"),
     "@/lib/prisma": { __esModule: true, default: prisma },
     "@/lib/prestamos": {}, "@/lib/ventas-financieras": financieras,
   });
   const fechaCorte = new Date("2026-10-01T05:00:00Z");
   const result = await helper.getDashboardCashSummary({ sedeId: 2, fechaCorte });
   assert.deepEqual(result, { cajaGeneralVentas: 500.25, saldoCaja: -680.25, cajaDisponible: -180 });
-  assert.deepEqual(calls[0].args.where, { sedeId: 2, fecha: { lt: fechaCorte }, createdAt: { lt: fechaCorte } });
-  assert.deepEqual(calls[1].args.where, { sedeId: 2, createdAt: { lt: fechaCorte }, tipo: { in: ["INGRESO", "EGRESO"] }, NOT: { concepto: "GASTO CARTERA" } });
+  assert.deepEqual(calls[0].args.where, { sedeId: 2, sede: { soloInventarioPorCobrar: false }, fecha: { lt: fechaCorte }, createdAt: { lt: fechaCorte } });
+  assert.deepEqual(calls[1].args.where, { sedeId: 2, sede: { soloInventarioPorCobrar: false }, createdAt: { lt: fechaCorte }, tipo: { in: ["INGRESO", "EGRESO"] }, NOT: { concepto: "GASTO CARTERA" } });
 });

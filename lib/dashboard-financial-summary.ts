@@ -1,4 +1,5 @@
 import prisma from "@/lib/prisma";
+import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
 import {
   NOMBRE_SEDE_BODEGA,
   esDeudaEntreSedes,
@@ -316,6 +317,7 @@ function isClosedFinancialPeriod(fechaCorte: Date | null) {
 }
 
 function mapFinancialSnapshotRow(row: FinancialSnapshotRow) {
+  const stored = parseJsonColumn<Record<string, unknown>>(row.summary, {});
   return {
     periodKey: row.periodKey,
     sedeId: row.sedeId,
@@ -328,6 +330,9 @@ function mapFinancialSnapshotRow(row: FinancialSnapshotRow) {
         ? row.capturedAt.toISOString()
         : new Date(row.capturedAt).toISOString(),
     summary: normalizeFinancialSummary(row.summary),
+    cashExcludedSedeIds: stored.cashSedePolicyVersion === 1 && Array.isArray(stored.cashInventorySedeIds)
+      && stored.cashInventorySedeIds.every(id => Number.isSafeInteger(id) && Number(id) > 0)
+      ? stored.cashInventorySedeIds as number[] : null,
   };
 }
 
@@ -401,6 +406,7 @@ async function saveFinancialMonthlySnapshot(input: {
   await ensureFinancialMonthlySnapshotsTable();
 
   const totals = calcularTotalesFinancieros(input.summary);
+  const inventorySedes = await prisma.sede.findMany({ where: { soloInventarioPorCobrar: true }, select: { id: true } });
   const rows = await prisma.$queryRawUnsafe<FinancialSnapshotRow[]>(
     `
       INSERT INTO dashboard_financial_monthly_snapshots (
@@ -426,7 +432,7 @@ async function saveFinancialMonthlySnapshot(input: {
     getSnapshotScope(input.sedeId),
     input.sedeId ?? null,
     input.fechaCorte,
-    JSON.stringify(input.summary),
+    JSON.stringify({ ...input.summary, cashSedePolicyVersion: 1, cashInventorySedeIds: inventorySedes.map(sede => sede.id) }),
     totals.activos,
     totals.pasivos,
     totals.resultadoNeto
@@ -484,8 +490,17 @@ export async function getDashboardCashSummary(options?: {
   sedeId?: number | null;
   fechaCorte?: Date | null;
 }) {
+  return readCashSummary(options, false);
+}
+
+async function readCashSummary(options: {
+  sedeId?: number | null;
+  fechaCorte?: Date | null;
+} | undefined, inventoryOnly: boolean | number[]) {
   const fechaCorte = options?.fechaCorte ?? null;
-  const whereSede = options?.sedeId ? { sedeId: options.sedeId } : {};
+  const whereSede = Array.isArray(inventoryOnly) ? { sedeId: { in: inventoryOnly } } : inventoryOnly
+    ? { ...(options?.sedeId ? { sedeId: options.sedeId } : {}), sede: { soloInventarioPorCobrar: true } }
+    : whereCajaOperativa(options?.sedeId);
   const whereFechaVenta = fechaCorte
     ? { fecha: { lt: fechaCorte }, createdAt: { lt: fechaCorte } }
     : {};
@@ -594,6 +609,7 @@ export async function getFinancialDashboardSummary(options?: {
       },
       select: {
         cajaOficina: true,
+        sede: { select: { soloInventarioPorCobrar: true } },
         ingreso1: true,
         ingreso2: true,
         primerValor: true,
@@ -615,7 +631,7 @@ export async function getFinancialDashboardSummary(options?: {
     }),
     prisma.cajaMovimiento.findMany({
       where: {
-        ...whereSede,
+        ...whereCajaOperativa(options?.sedeId),
         ...whereFechaCreacion,
         NOT: {
           concepto: CONCEPTO_GASTO_CARTERA,
@@ -735,7 +751,7 @@ export async function getFinancialDashboardSummary(options?: {
   const financieras: Record<string, number> = {};
 
   for (const venta of ventas) {
-    cajaGeneralVentas += n(venta.cajaOficina);
+    cajaGeneralVentas += valorCajaOperativa(n(venta.cajaOficina), venta.sede?.soloInventarioPorCobrar);
 
     const ingreso1 = String(venta.ingreso1 || "").trim().toUpperCase();
     const ingreso2 = String(venta.ingreso2 || "").trim().toUpperCase();
@@ -887,6 +903,36 @@ export async function getFinancialDashboardSummary(options?: {
   };
 }
 
+async function normalizeSnapshotCash(snapshot: ReturnType<typeof mapFinancialSnapshotRow>, sedeId: number | null | undefined, fechaCorte: Date) {
+  let summary = snapshot.summary;
+  if (sedeId) {
+    const sede = await prisma.sede.findUnique({ where: { id: sedeId }, select: { soloInventarioPorCobrar: true } });
+    if (sede?.soloInventarioPorCobrar) {
+      summary = { ...summary, cajaGeneralVentas: 0, saldoCaja: 0, cajaDisponible: 0 };
+    }
+  } else {
+    // Remove only the old inventory-only contribution, preserving the frozen
+    // amounts of ordinary branches and every non-cash field of the snapshot.
+    const currentSedes = await prisma.sede.findMany({ where: { soloInventarioPorCobrar: true }, select: { id: true } });
+    const currentIds = new Set(currentSedes.map(sede => sede.id));
+    const savedIds = new Set(snapshot.cashExcludedSedeIds ?? []);
+    const excludedIds = [...currentIds].filter(id => !savedIds.has(id));
+    const restoredIds = [...savedIds].filter(id => !currentIds.has(id));
+    const zero = { cajaGeneralVentas: 0, saldoCaja: 0, cajaDisponible: 0 };
+    const [excluded, restored] = await Promise.all([
+      excludedIds.length ? readCashSummary({ fechaCorte }, excludedIds) : zero,
+      restoredIds.length ? readCashSummary({ fechaCorte }, restoredIds) : zero,
+    ]);
+    summary = {
+      ...summary,
+      cajaGeneralVentas: summary.cajaGeneralVentas - excluded.cajaGeneralVentas + restored.cajaGeneralVentas,
+      saldoCaja: summary.saldoCaja - excluded.saldoCaja + restored.saldoCaja,
+      cajaDisponible: summary.cajaDisponible - excluded.cajaDisponible + restored.cajaDisponible,
+    };
+  }
+  return { ...snapshot, summary };
+}
+
 export async function getFinancialDashboardSummaryForMonthlyReport(options: {
   periodKey: string;
   sedeId?: number | null;
@@ -911,10 +957,11 @@ export async function getFinancialDashboardSummaryForMonthlyReport(options: {
   );
 
   if (existingSnapshot) {
+    const snapshot = await normalizeSnapshotCash(existingSnapshot, options.sedeId, fechaCorte);
     return {
       source: "snapshot" as const,
-      snapshot: existingSnapshot,
-      summary: existingSnapshot.summary,
+      snapshot,
+      summary: snapshot.summary,
     };
   }
 
@@ -922,12 +969,13 @@ export async function getFinancialDashboardSummaryForMonthlyReport(options: {
     sedeId: options.sedeId,
     fechaCorte,
   });
-  const snapshot = await saveFinancialMonthlySnapshot({
+  const storedSnapshot = await saveFinancialMonthlySnapshot({
     periodKey: options.periodKey,
     sedeId: options.sedeId,
     fechaCorte,
     summary,
   });
+  const snapshot = storedSnapshot ? await normalizeSnapshotCash(storedSnapshot, options.sedeId, fechaCorte) : null;
 
   return {
     source: "snapshot" as const,

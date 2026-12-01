@@ -103,6 +103,7 @@ function serverProbe({ sessionUser = admin, database = databaseProbe() } = {}) {
     "@/lib/cartera-expense-registration": registration,
   });
   const financialRoute = load("app/api/financiero/route.ts", {
+    "@/lib/cash-sede-policy": load("lib/cash-sede-policy.ts"),
     ...dependencies, "next/server": { NextResponse }, "@/lib/financial-access": financialAccess,
     "@/lib/prestamos": loans, "@/lib/ventas-financieras": financialDetails,
   });

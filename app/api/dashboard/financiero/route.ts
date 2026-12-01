@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireFinancialAccess } from "@/lib/financial-access";
 import prisma from "@/lib/prisma";
+import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
 
 const CONCEPTO_GASTO_CARTERA = "GASTO CARTERA";
 
@@ -18,9 +19,10 @@ export async function GET() {
     // 1) MOVIMIENTOS DE CAJA
     // =========================
     const movimientosCaja = await prisma.cajaMovimiento.findMany({
-      where: esAdmin
-        ? { NOT: { concepto: CONCEPTO_GASTO_CARTERA } }
-        : { sedeId: user.sedeId, NOT: { concepto: CONCEPTO_GASTO_CARTERA } },
+      where: {
+        ...whereCajaOperativa(esAdmin ? null : user.sedeId),
+        NOT: { concepto: CONCEPTO_GASTO_CARTERA },
+      },
       select: {
         tipo: true,
         valor: true,
@@ -52,6 +54,7 @@ export async function GET() {
         comision: true,
         salida: true,
         cajaOficina: true,
+        sede: { select: { soloInventarioPorCobrar: true } },
       },
     });
 
@@ -62,7 +65,7 @@ export async function GET() {
     ventas.forEach((venta) => {
       ingresosVentas += Number(venta.ingreso || 0);
       egresosVentas += Number(venta.comision || 0) + Number(venta.salida || 0);
-      cajaVentas += Number(venta.cajaOficina || 0);
+      cajaVentas += valorCajaOperativa(Number(venta.cajaOficina || 0), venta.sede.soloInventarioPorCobrar);
     });
 
     // =========================

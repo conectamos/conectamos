@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeAccederModulosOperativos } from "@/lib/access-control";
+import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
 import {
   ARQUEO_DENOMINACIONES,
   calcularTotalArqueo,
@@ -23,7 +24,7 @@ async function calcularCajaSistemaAcumulada(sedeId: number) {
   const [ventas, ingresosCaja, egresosCaja] = await Promise.all([
     prisma.venta.aggregate({
       where: {
-        sedeId,
+        ...whereCajaOperativa(sedeId),
       },
       _sum: {
         cajaOficina: true,
@@ -31,7 +32,7 @@ async function calcularCajaSistemaAcumulada(sedeId: number) {
     }),
     prisma.cajaMovimiento.aggregate({
       where: {
-        sedeId,
+        ...whereCajaOperativa(sedeId),
         tipo: "INGRESO",
       },
       _sum: {
@@ -40,7 +41,7 @@ async function calcularCajaSistemaAcumulada(sedeId: number) {
     }),
     prisma.cajaMovimiento.aggregate({
       where: {
-        sedeId,
+        ...whereCajaOperativa(sedeId),
         tipo: "EGRESO",
       },
       _sum: {
@@ -55,13 +56,18 @@ async function calcularCajaSistemaAcumulada(sedeId: number) {
   return cajaVentas + netoCaja;
 }
 
-function serializarRegistro(registro: Awaited<ReturnType<typeof prisma.arqueoDiario.findFirst>>) {
+function serializarRegistro(registro: Awaited<ReturnType<typeof prisma.arqueoDiario.findFirst>>, soloInventarioPorCobrar = false) {
   if (!registro) {
     return null;
   }
 
   return {
     ...registro,
+    ...(soloInventarioPorCobrar ? {
+      cajaSistema: valorCajaOperativa(registro.cajaSistema, soloInventarioPorCobrar),
+      diferencia: Number(registro.totalContado || 0),
+      estado: clasificarArqueo(Number(registro.totalContado || 0)),
+    } : {}),
     fechaCorte: registro.fechaCorte.toISOString(),
     createdAt: registro.createdAt.toISOString(),
     updatedAt: registro.updatedAt.toISOString(),
@@ -96,7 +102,7 @@ export async function GET(req: Request) {
       ? parseSedeId(url.searchParams.get("sedeId")) ?? user.sedeId
       : user.sedeId;
 
-    const [registro, historial, cajaSistema] = await Promise.all([
+    const [registro, historial, cajaSistema, sede] = await Promise.all([
       prisma.arqueoDiario.findUnique({
         where: {
           sedeId_fechaCorte: {
@@ -134,6 +140,7 @@ export async function GET(req: Request) {
         take: 10,
       }),
       calcularCajaSistemaAcumulada(sedeId),
+      prisma.sede.findUnique({ where: { id: sedeId }, select: { soloInventarioPorCobrar: true } }),
     ]);
 
     return NextResponse.json({
@@ -141,13 +148,8 @@ export async function GET(req: Request) {
       fecha,
       sedeId,
       cajaSistema,
-      registro: serializarRegistro(registro),
-      historial: historial.map((item) => ({
-        ...item,
-        fechaCorte: item.fechaCorte.toISOString(),
-        createdAt: item.createdAt.toISOString(),
-        updatedAt: item.updatedAt.toISOString(),
-      })),
+      registro: serializarRegistro(registro, sede?.soloInventarioPorCobrar),
+      historial: historial.map((item) => serializarRegistro(item, sede?.soloInventarioPorCobrar)),
       denominaciones: ARQUEO_DENOMINACIONES,
     });
   } catch (error) {

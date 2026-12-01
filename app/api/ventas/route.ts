@@ -26,6 +26,7 @@ import {
 } from "@/lib/siigo";
 import { avanzarIntentoFacturaSiigo } from "@/lib/siigo-attempt";
 import { ensureSiigoSalesBillingConfig, leerFacturacionVentasSiigo } from "@/lib/siigo-sales-billing";
+import { valorCajaOperativa } from "@/lib/cash-sede-policy";
 
 type VentaInput = {
   confirmoEfectivoRecibido: boolean;
@@ -935,6 +936,7 @@ async function getVentaById(id: number) {
         select: {
           id: true,
           nombre: true,
+          soloInventarioPorCobrar: true,
         },
       },
       inventarioSede: {
@@ -950,6 +952,14 @@ async function getVentaById(id: number) {
       },
     },
   });
+}
+
+// Only the read DTO applies the branch cash policy. Persisted values and the
+// shared lookup used by PATCH/DELETE retain their original accounting amounts.
+function ventaConCajaOperativa<T extends { cajaOficina: unknown; sede: { soloInventarioPorCobrar?: boolean } }>(venta: T) {
+  return venta.sede.soloInventarioPorCobrar === true
+    ? { ...venta, cajaOficina: valorCajaOperativa(toNumber(venta.cajaOficina), true) }
+    : venta;
 }
 
 export async function GET(req: Request) {
@@ -986,7 +996,7 @@ export async function GET(req: Request) {
         return NextResponse.json({ error: "Venta no encontrada" }, { status: 404 });
       }
 
-      return NextResponse.json(venta);
+      return NextResponse.json(ventaConCajaOperativa(venta));
     }
 
     const ventas = await prisma.venta.findMany({
@@ -1032,6 +1042,7 @@ export async function GET(req: Request) {
           select: {
             id: true,
             nombre: true,
+            soloInventarioPorCobrar: true,
           },
         },
         inventarioSede: {
@@ -1046,7 +1057,7 @@ export async function GET(req: Request) {
       orderBy: { id: "desc" },
     });
 
-    return NextResponse.json(ventas);
+    return NextResponse.json(ventas.map(ventaConCajaOperativa));
   } catch (error) {
     console.error("ERROR GET VENTAS:", error);
     return NextResponse.json({ error: "Error cargando ventas" }, { status: 500 });

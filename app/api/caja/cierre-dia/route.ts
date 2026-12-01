@@ -6,6 +6,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeAccederModulosOperativos } from "@/lib/access-control";
+import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
 import {
   extraerFinancierasDetalle,
   type CatalogoFinanciera,
@@ -376,7 +377,7 @@ function buildSaleTableRows(
       vendedor: textoLimpio(venta.cerrador || registro?.asesorNombre),
       comision: n(venta.comision),
       salida: n(venta.salida),
-      caja: n(venta.cajaOficina),
+      caja: valorCajaOperativa(n(venta.cajaOficina), (venta.sede as { soloInventarioPorCobrar?: boolean } | null)?.soloInventarioPorCobrar),
     };
   });
 
@@ -1861,6 +1862,7 @@ export async function GET(req: Request) {
         ? { sedeId: sedeIdFiltro }
         : {}
       : { sedeId: user.sedeId };
+    const cashScope = whereCajaOperativa(esAdmin ? sedeIdFiltro : user.sedeId);
     const cobertura = esAdmin
       ? sedeSeleccionada?.nombre || "Todas las sedes"
       : user.sedeNombre;
@@ -1907,7 +1909,7 @@ export async function GET(req: Request) {
             gte: periodo.start,
             lt: periodo.end,
           },
-          ...scope,
+          ...cashScope,
         },
         select: {
           id: true,
@@ -1932,7 +1934,7 @@ export async function GET(req: Request) {
             gte: periodo.start,
             lt: periodo.end,
           },
-          ...scope,
+          ...cashScope,
         },
         select: {
           id: true,
@@ -1991,6 +1993,7 @@ export async function GET(req: Request) {
           sede: {
             select: {
               nombre: true,
+              soloInventarioPorCobrar: true,
             },
           },
         },
@@ -1999,7 +2002,7 @@ export async function GET(req: Request) {
         },
       }),
       prisma.venta.aggregate({
-        where: scope,
+        where: cashScope,
         _sum: {
           cajaOficina: true,
         },
@@ -2010,7 +2013,7 @@ export async function GET(req: Request) {
           NOT: {
             concepto: CONCEPTO_GASTO_CARTERA,
           },
-          ...scope,
+          ...cashScope,
         },
         _sum: {
           valor: true,
@@ -2022,7 +2025,7 @@ export async function GET(req: Request) {
           NOT: {
             concepto: CONCEPTO_GASTO_CARTERA,
           },
-          ...scope,
+          ...cashScope,
         },
         _sum: {
           valor: true,

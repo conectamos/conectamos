@@ -67,6 +67,9 @@ function project(row, select) {
 export function createFixture(options = {}) {
   const user = "user" in options ? options.user : administrator;
   const records = structuredClone({ ...syntheticRecords, ...options.records });
+  for (const rows of [records.movimientos, records.gastos, records.ventas]) {
+    for (const row of rows) row.sede = { soloInventarioPorCobrar: false, ...row.sede };
+  }
   const calls = [];
   const pdfText = [];
   const errors = [];
@@ -120,7 +123,7 @@ export function createFixture(options = {}) {
     exceljs: { default: ExcelJS, __esModule: true },
     pdfkit: { default: ObservedPDF, __esModule: true },
   };
-  const localModules = new Set(["lib/access-control.ts", "lib/ventas-utils.ts", "lib/ventas-financieras.ts", "lib/cierre-caja-movimientos.ts"]);
+  const localModules = new Set(["lib/access-control.ts", "lib/ventas-utils.ts", "lib/ventas-financieras.ts", "lib/cierre-caja-movimientos.ts", "lib/cash-sede-policy.ts"]);
   const cache = new Map();
   function load(relative) {
     if (cache.has(relative)) return cache.get(relative);

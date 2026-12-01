@@ -9,6 +9,7 @@ import {
   etiquetaSedeAcreedora,
 } from "@/lib/prestamos";
 import { extraerFinancierasDetalle } from "@/lib/ventas-financieras";
+import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
 
 const CONCEPTO_GASTO_CARTERA = "GASTO CARTERA";
 
@@ -107,6 +108,7 @@ export async function GET(req: Request) {
             id: true,
             sedeId: true,
             cajaOficina: true,
+            sede: { select: { soloInventarioPorCobrar: true } },
             ingreso1: true,
             ingreso2: true,
             primerValor: true,
@@ -128,7 +130,7 @@ export async function GET(req: Request) {
         }),
         prisma.cajaMovimiento.findMany({
           where: {
-            ...whereSede,
+            ...whereCajaOperativa(sedeCoberturaId),
             NOT: {
               concepto: CONCEPTO_GASTO_CARTERA,
             },
@@ -220,7 +222,7 @@ export async function GET(req: Request) {
     const financieras: Record<string, number> = {};
 
     for (const venta of ventas) {
-      cajaGeneralVentas += n(venta.cajaOficina);
+      cajaGeneralVentas += valorCajaOperativa(n(venta.cajaOficina), venta.sede.soloInventarioPorCobrar);
 
       const ingreso1 = String(venta.ingreso1 || "").trim().toUpperCase();
       const ingreso2 = String(venta.ingreso2 || "").trim().toUpperCase();

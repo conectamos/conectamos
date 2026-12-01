@@ -159,10 +159,10 @@ function apiScopeProbe(user) {
   };
   const dates = loadPure("lib/ventas-utils.ts");
   const access = loadPure("lib/access-control.ts");
-  new Function("module", "exports", "getSessionUser", "puedeAccederModulosOperativos", "prisma", "NextResponse", ...Object.keys(dates), compile(executable))(
+  new Function("module", "exports", "getSessionUser", "puedeAccederModulosOperativos", "prisma", "NextResponse", "whereCajaOperativa", ...Object.keys(dates), compile(executable))(
     loaded, loaded.exports, async () => user, access.puedeAccederModulosOperativos,
     { sede: { findUnique: async args => { reads.push(args); return sedes.find(sede => sede.id === args.where.id) || null; } } },
-    { json: (body, options) => Response.json(body, options) }, ...Object.values(dates),
+    { json: (body, options) => Response.json(body, options) }, loadPure("lib/cash-sede-policy.ts").whereCajaOperativa, ...Object.values(dates),
   );
   return { reads, get: async params => loaded.exports.GET(new Request(`http://qa.local/api/caja/cierre-dia?${params}`)) };
 }
@@ -184,7 +184,8 @@ test("la navegación conserva Caja activa, todos los accesos autorizados y el pe
     assert.ok(nodes.some(node => node.type === "nav" && node.props["aria-label"] === "Navegación principal"));
     const cash = links.find(node => node.props.href === "/caja" && node.props["aria-current"] === "page"); assert.ok(cash, "Caja debe permanecer activa");
     const paths = new Set(links.map(node => node.props.href));
-    for (const path of ["/dashboard", "/ventas", "/inventario", "/prestamos", "/caja", "/cierre", "/dashboard/aprobaciones"]) assert.ok(paths.has(path), `Falta ${path}`);
+    for (const path of ["/dashboard", "/ventas", "/inventario", "/prestamos", "/caja", "/dashboard/aprobaciones"]) assert.ok(paths.has(path), `Falta ${path}`);
+    assert.equal(paths.has("/cierre"), user !== supervisor);
     assert.equal(paths.has("/dashboard/sedes"), user !== supervisor);
     assert.ok(paths.has(user === supervisor ? "/dashboard/analitico" : "/dashboard/reportes"));
     assert.ok(normalizedText(tree).includes(user.nombre));
