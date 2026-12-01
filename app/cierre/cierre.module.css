@@ -94,6 +94,11 @@
 .metric h3 { color: #475569; font-size: 15px; font-weight: 600; line-height: 1.4; }
 .metricValue { margin: 8px 0 9px; color: #101620; font-size: clamp(20px, 11cqi, 39px); font-weight: 800; line-height: 1.1; letter-spacing: -.65px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .metric:first-child .metricValue:not(.metricText) { font-size: clamp(28px, 17cqi, 39px); }
+.metric:not(:first-child) .metricValue:not(.metricText) {
+  font-size: clamp(1.125rem, 9.25cqi, 2.4375rem);
+  white-space: nowrap;
+  overflow-x: auto;
+}
 .metricText { font-size: clamp(22px, 13cqi, 34px); }
 .metricDetail { display: block; color: #64748b; font-size: 12px; line-height: 1.5; }
 .metric > .status { margin-top: 2px; }
@@ -291,6 +296,11 @@
   .metric:nth-child(n + 3) { border-top: 1px solid #dce3eb; }
   .metric h3 { font-size: 13px; }
   .metricValue { font-size: clamp(19px, 13cqi, 32px); }
+}
+
+@container cierre-content (max-width: 420px) {
+  .metrics { grid-template-columns: minmax(0, 1fr); }
+  .metric + .metric { border-left: 0; border-top: 1px solid #dce3eb; }
 }
 
 @container cierre-content (max-width: 900px) {
