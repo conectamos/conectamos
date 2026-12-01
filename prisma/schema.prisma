@@ -19,6 +19,7 @@ model CierreAjuste {
   scopeKey           String
   sedeId             Int?
   correctedAmount    Decimal? @db.Decimal(16, 2)
+  correctedUnits     Int?
   collectedAmount    Decimal? @db.Decimal(16, 2)
   payments           Json?
   hidden             Boolean  @default(false)

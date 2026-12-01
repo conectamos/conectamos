@@ -21,6 +21,14 @@ function parsePesos(value: string) {
   if (!Number.isFinite(parsed) || parsed > 999_999_999_999.99) throw new Error("El importe supera el máximo permitido.");
   return parsed;
 }
+function parseUnits(value: string) {
+  const cleaned = value.trim();
+  if (!cleaned) return null;
+  if (!/^\d+$/.test(cleaned) || !Number.isSafeInteger(Number(cleaned)) || Number(cleaned) > 2_147_483_647) {
+    throw new Error("Escribe una cantidad entera entre 0 y 2.147.483.647 para las unidades corregidas.");
+  }
+  return Number(cleaned);
+}
 type PaymentInput = { id: string; date: string; amount: string; reference: string; datelessAllowed: boolean };
 function receivedPayments(accounting?: CierreAccounting) {
   if (accounting?.payments) return accounting.payments;
@@ -134,7 +142,7 @@ function reconciliationProgress(value: CierreReconciliation) {
 }
 
 function totalSource(financier: CierreFinancier) {
-  if (financier.accounting?.correctedAmount != null) return `Valor corregido manualmente · créditos: ${financier.reconciliation?.financial || (financier.reconciliation?.basis === "SUMASPAY_API" ? "SUMASPAY" : financier.reconciliation?.basis === "PAYJOY_API" ? "PAYJOY" : financier.source)}`;
+  if (financier.accounting?.correctedAmount != null || financier.accounting?.correctedUnits != null) return `${financier.accounting.correctedAmount != null ? "Valor corregido" : "Unidades corregidas"} manualmente · créditos: ${financier.reconciliation?.financial || (financier.reconciliation?.basis === "SUMASPAY_API" ? "SUMASPAY" : financier.reconciliation?.basis === "PAYJOY_API" ? "PAYJOY" : financier.source)}`;
   if (!financier.reconciliation) return financier.source;
   const progress = reconciliationProgress(financier.reconciliation);
   return `Fuente del total: ${progress.financial}${progress.pending ? " · consulta pendiente" : ""}`;
@@ -227,6 +235,7 @@ export default function CierreWorkspace({ today, user }: {
   const [detailSettledKey, setDetailSettledKey] = useState("");
   const [editing, setEditing] = useState<CierreFinancier | null>(null);
   const [correctedInput, setCorrectedInput] = useState("");
+  const [correctedUnitsInput, setCorrectedUnitsInput] = useState("");
   const [paymentInputs, setPaymentInputs] = useState<PaymentInput[]>([]);
   const [paymentsTouched, setPaymentsTouched] = useState(false);
   const [paymentsFirst, setPaymentsFirst] = useState(false);
@@ -362,6 +371,7 @@ export default function CierreWorkspace({ today, user }: {
   function openAccounting(financier: CierreFinancier, trigger: HTMLButtonElement, focusPayments = false) {
     accountingTriggerRef.current = trigger;
     setCorrectedInput(inputPesos(financier.accounting?.correctedAmount));
+    setCorrectedUnitsInput(financier.accounting?.correctedUnits == null ? "" : String(financier.accounting.correctedUnits));
     setPaymentInputs(receivedPayments(financier.accounting).map((payment) => ({ id: payment.id, date: payment.date || "", amount: inputPesos(payment.amount), reference: payment.reference || "", datelessAllowed: payment.date === null })));
     setPaymentsTouched(false);
     setPaymentsFirst(focusPayments);
@@ -421,11 +431,12 @@ export default function CierreWorkspace({ today, user }: {
     if (!editing) return;
     try {
       const correctedAmount = parsePesos(correctedInput);
+      const correctedUnits = parseUnits(correctedUnitsInput);
       const payments = paymentsTouched ? parsePaymentInputs(paymentInputs) : undefined;
-      if (correctedAmount !== null && !accountingNote.trim()) {
-        throw new Error("Indica el motivo o la referencia del valor corregido.");
+      if ((correctedAmount !== null || correctedUnits !== null) && !accountingNote.trim()) {
+        throw new Error("Indica el motivo o la referencia del ajuste.");
       }
-      if (await persistAccounting(editing, { correctedAmount, ...(payments ? { payments } : {}), note: accountingNote.trim() || null })) {
+      if (await persistAccounting(editing, { correctedAmount, correctedUnits, ...(payments ? { payments } : {}), note: accountingNote.trim() || null })) {
         accountingDialogRef.current?.close();
         setEditing(null);
         accountingTriggerRef.current?.focus({ preventScroll: true });
@@ -478,13 +489,18 @@ export default function CierreWorkspace({ today, user }: {
   const syncMessage = report?.localSync?.pending
     ? `Cargando ventas del periodo: ${count(report.localSync.pending)} pendientes.`
     : "Preparando las ventas del periodo…";
-  const noLoadedCredits = report && !report.financiers.some((financier) => (financier.units ?? 0) > 0);
-  const hasCorrections = report?.financiers.some((financier) => financier.accounting?.correctedAmount != null) ?? false;
+  const noLoadedCredits = report && !report.financiers.some((financier) => ("syncedUnits" in financier ? financier.syncedUnits ?? 0 : financier.units ?? 0) > 0);
+  const hasCorrections = report?.financiers.some((financier) => financier.accounting?.correctedAmount != null || financier.accounting?.correctedUnits != null) ?? false;
+  const hasAmountCorrections = report?.financiers.some((financier) => financier.accounting?.correctedAmount != null) ?? false;
+  const hasUnitCorrections = report?.financiers.some((financier) => financier.accounting?.correctedUnits != null) ?? false;
   const hiddenFinanciers = report?.hiddenFinanciers || [];
   const accountingDisabled = loading || unapplied || Boolean(savingAccounting);
   const detailSyncedAmount = detail && "syncedAmount" in detail ? detail.syncedAmount ?? null
     : currentFinancier && "syncedAmount" in currentFinancier ? currentFinancier.syncedAmount ?? null
     : detail?.amount ?? currentFinancier?.amount ?? null;
+  const detailSyncedUnits = detail && "syncedUnits" in detail ? detail.syncedUnits ?? null
+    : currentFinancier && "syncedUnits" in currentFinancier ? currentFinancier.syncedUnits ?? null
+    : detail?.units ?? currentFinancier?.units ?? null;
   let editingBalance: number | null = null;
   let editingCollected: number | null = editing?.accounting?.collectedAmount ?? null;
   let paymentsPreviewValid = true;
@@ -502,10 +518,11 @@ export default function CierreWorkspace({ today, user }: {
   const partialCoverage = Boolean(report && pending);
   const metrics = [
     { label: "Total de créditos", value: count(report?.totals.units ?? null),
-      isText: report?.totals.units == null, partial: partialCoverage },
+      isText: report?.totals.units == null, partial: partialCoverage,
+      note: hasCorrections && hasUnitCorrections ? "Incluye unidades corregidas manualmente" : null },
     { label: "Valor del cierre", value: pesos(report?.totals.amount ?? null),
       isText: report?.totals.amount == null, partial: partialCoverage,
-      note: hasCorrections ? "Incluye valores corregidos manualmente" : null },
+      note: hasCorrections && hasAmountCorrections ? "Incluye valores corregidos manualmente" : null },
     { label: "Recaudado", value: recordedPesos(recordedPaymentsTotal), isText: recordedPaymentsTotal === null,
       note: report?.totals.collectedAmount == null && recordedPaymentsTotal !== null ? "Total de pagos registrados · hay financieras sin registrar" : null },
     { label: "Saldo", value: recordedBalanceTotal === null ? "Pendiente" : pesos(recordedBalanceTotal),
@@ -533,9 +550,11 @@ export default function CierreWorkspace({ today, user }: {
 
   const correctionEditor = <section className={styles.correctionEditor} aria-labelledby="correction-title">
     <h3 id="correction-title">Valor del cierre</h3>
-    <label htmlFor="corrected-amount">Valor corregido (COP)<input id="corrected-amount" type="text" inputMode="decimal" autoComplete="off" value={correctedInput} onChange={(event) => setCorrectedInput(event.target.value)} placeholder="Usar el valor sincronizado" disabled={Boolean(savingAccounting)} aria-describedby="corrected-help" autoFocus={!paymentsFirst} /><span id="corrected-help">Déjalo vacío para usar el valor sincronizado.</span></label>
+    <label htmlFor="corrected-units">Unidades corregidas<input id="corrected-units" type="text" inputMode="numeric" autoComplete="off" value={correctedUnitsInput} onChange={(event) => setCorrectedUnitsInput(event.target.value)} placeholder="Usar las unidades sincronizadas" disabled={Boolean(savingAccounting)} aria-describedby="corrected-units-help" autoFocus={!paymentsFirst} /><span id="corrected-units-help">Unidades sincronizadas: {count(editing && "syncedUnits" in editing ? editing.syncedUnits ?? null : editing?.units ?? null)}. Déjalo vacío para usarlas.</span></label>
+    <button type="button" className={styles.useSyncedButton} disabled={Boolean(savingAccounting) || !correctedUnitsInput} onClick={() => setCorrectedUnitsInput("")}>Usar unidades sincronizadas</button>
+    <label htmlFor="corrected-amount">Valor corregido (COP)<input id="corrected-amount" type="text" inputMode="decimal" autoComplete="off" value={correctedInput} onChange={(event) => setCorrectedInput(event.target.value)} placeholder="Usar el valor sincronizado" disabled={Boolean(savingAccounting)} aria-describedby="corrected-help" /><span id="corrected-help">Déjalo vacío para usar el valor sincronizado.</span></label>
     <button type="button" className={styles.useSyncedButton} disabled={Boolean(savingAccounting) || !correctedInput} onClick={() => setCorrectedInput("")}>Usar valor sincronizado</button>
-    <label htmlFor="accounting-note">Motivo o referencia del ajuste<textarea id="accounting-note" rows={3} maxLength={500} value={accountingNote} onChange={(event) => setAccountingNote(event.target.value)} disabled={Boolean(savingAccounting)} placeholder="Ej. Total del reporte oficial de la financiera" /><span>Obligatorio al corregir el valor de los créditos.</span></label>
+    <label htmlFor="accounting-note">Motivo o referencia del ajuste<textarea id="accounting-note" rows={3} maxLength={500} value={accountingNote} onChange={(event) => setAccountingNote(event.target.value)} disabled={Boolean(savingAccounting)} placeholder="Ej. Total del reporte oficial de la financiera" /><span>Obligatorio al corregir unidades o el valor de los créditos.</span></label>
   </section>;
 
   return <div className={styles.shell}>
@@ -736,8 +755,8 @@ export default function CierreWorkspace({ today, user }: {
 
     {selected && report && <dialog ref={dialogRef} className={styles.dialog} aria-labelledby="detail-title" aria-describedby="detail-context" onCancel={(event) => { event.preventDefault(); closeDetail(); }} onClose={() => { setSelected(null); triggerRef.current?.focus({ preventScroll: true }); }}>
       <div className={styles.dialogHeader}><div><p className={styles.eyebrow}>Detalle de créditos</p><h2 id="detail-title">{selected.name}</h2><p id="detail-context">{report.period.label} · {report.scope.label}</p></div><button type="button" className={styles.closeButton} aria-label="Cerrar detalle" onClick={closeDetail} autoFocus><DashboardIcon name="close" /></button></div>
-      <div className={styles.detailSummary}><span><strong>{count(detail?.units ?? currentFinancier?.units ?? null)}</strong> créditos</span><span><strong>{pesos(detailSyncedAmount)}</strong>{currentFinancier?.accounting?.correctedAmount != null && <span className={styles.source}>Subtotal sincronizado del detalle</span>}</span><Completeness complete={detail?.complete ?? currentFinancier?.complete ?? false} label={currentFinancier ? sourceCoverage(currentFinancier) : undefined} /></div>
-      {currentFinancier?.accounting?.correctedAmount != null && <div className={styles.detailAdjustment}><strong>Valor del cierre corregido: {pesos(currentFinancier.amount)}</strong><span>Este ajuste manual no modifica los créditos del listado ni confirma la cobertura de la financiera.</span>{currentFinancier.accounting.note && <span>{currentFinancier.accounting.note}</span>}</div>}
+      <div className={styles.detailSummary}><span><strong>{count(detailSyncedUnits)}</strong> créditos{currentFinancier?.accounting?.correctedUnits != null && <span className={styles.source}>Unidades sincronizadas del detalle</span>}</span><span><strong>{pesos(detailSyncedAmount)}</strong>{currentFinancier?.accounting?.correctedAmount != null && <span className={styles.source}>Subtotal sincronizado del detalle</span>}</span><Completeness complete={detail?.complete ?? currentFinancier?.complete ?? false} label={currentFinancier ? sourceCoverage(currentFinancier) : undefined} /></div>
+      {(currentFinancier?.accounting?.correctedAmount != null || currentFinancier?.accounting?.correctedUnits != null) && <div className={styles.detailAdjustment}>{currentFinancier.accounting.correctedUnits != null && <strong>Unidades del cierre corregidas: {count(currentFinancier.units)}</strong>}{currentFinancier.accounting.correctedAmount != null && <strong>Valor del cierre corregido: {pesos(currentFinancier.amount)}</strong>}<span>Este ajuste manual no modifica los créditos del listado ni confirma la cobertura de la financiera.</span>{currentFinancier.accounting.note && <span>{currentFinancier.accounting.note}</span>}</div>}
       {currentFinancier?.accounting?.collectedAmount != null && <details className={styles.receivedPaymentDetails}><summary>Pagos recibidos ({count(receivedPayments(currentFinancier.accounting).length)}) · {pesos(currentFinancier.accounting.collectedAmount)}</summary>{receivedPayments(currentFinancier.accounting).length ? <ul>{receivedPayments(currentFinancier.accounting).map((payment) => <li key={payment.id}><span>{payment.date ? dateLabel(payment.date) : "Fecha sin registrar"}</span><strong>{pesos(payment.amount)}</strong>{payment.reference && <p>{payment.reference}</p>}</li>)}</ul> : <p>Sin pagos recibidos. El recaudado registrado es $ 0.</p>}</details>}
       {currentFinancier?.reconciliation ? <FinancialSource financier={currentFinancier} /> : currentFinancier?.providerSync?.enabled && <ProviderActivity sync={currentFinancier.providerSync} compact />}
       {((loadingSales && !currentFinancier?.reconciliation) || syncingProviders || detailRefreshing) && <p className={styles.detailProgress} role="status">{detailRefreshing ? "Actualizando el listado de créditos…" : `${loadingSales && !currentFinancier?.reconciliation ? syncMessage : providerProgress(currentFinancier?.providerSync)} El listado se actualiza automáticamente.`}</p>}

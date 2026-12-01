@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { PGlite } from "@electric-sql/pglite";
 import { modules, database, admin, supervisor, credit } from "./cierre-test-helpers.mjs";
 
 const scope = { from: "2026-10-01", to: "2026-10-31", sedeId: null };
@@ -300,4 +302,142 @@ test("pagos no se trasladan a otra sede o periodo aunque compartan financiera e 
   assert.equal((await accounting.readCierreAccounting(db.prisma, scope)).get("SUMASPAY").collectedAmount, 100);
   assert.equal((await accounting.readCierreAccounting(db.prisma, { ...scope, sedeId: 1 })).get("SUMASPAY").collectedAmount, 20);
   assert.equal((await accounting.readCierreAccounting(db.prisma, november)).size, 0);
+});
+
+test("corregir unidades conserva el conteo de la fuente, los créditos, el capital y la cobertura", async () => {
+  const sourceCredits = [credit(1, { financial: "ADDI" })];
+  const { db, accounting } = setup(actor, { cierreCredito: sourceCredits });
+  const originalCredits = structuredClone(db.tables.cierreCredito);
+  const november = { from: "2026-11-01", to: "2026-11-30", sedeId: null };
+  const saved = await accounting.saveCierreAccounting(db.prisma, november, actor,
+    accounting.parseCierreAccountingPatch({ financial: "ADDI", version: 0, correctedUnits: 101, note: "101 créditos del archivo oficial de noviembre" }));
+  const row = accounting.applyCierreAccounting({ name: "ADDI", units: 104, amount: 182625000, complete: false }, saved);
+  assert.equal(row.units, 101);
+  assert.equal(row.syncedUnits, 104);
+  assert.equal(row.correctedUnits, 101);
+  assert.equal(row.amount, 182625000);
+  assert.equal(row.balance, 182625000);
+  assert.equal(row.complete, false);
+  assert.equal(saved.correctedAmount, null);
+  assert.equal(saved.collectedAmount, null);
+  assert.equal((await accounting.readCierreAccounting(db.prisma, november)).get("ADDI").correctedUnits, 101);
+  assert.equal(db.tables.cierreAjusteEvento[0].snapshot.before.correctedUnits, null);
+  assert.equal(db.tables.cierreAjusteEvento[0].snapshot.after.correctedUnits, 101);
+  assert.deepEqual(db.tables.cierreCredito, originalCredits);
+  assert.ok(!db.calls.some((call) => call.table === "cierreCredito" && ["create", "update", "updateMany", "deleteMany"].includes(call.method)));
+});
+
+test("cero corrige unidades conocidas o desconocidas; null restaura la fuente sin fabricar cero", async () => {
+  const { db, accounting } = setup();
+  const saved = await accounting.saveCierreAccounting(db.prisma, scope, actor,
+    accounting.parseCierreAccountingPatch({ financial: "ADDI", version: 0, correctedUnits: 0, note: "Sin créditos según el informe oficial" }));
+  for (const units of [104, null, undefined]) {
+    const corrected = accounting.applyCierreAccounting({ name: "ADDI", units, amount: null }, saved);
+    assert.equal(corrected.units, 0);
+    assert.equal(corrected.syncedUnits, units);
+    assert.equal(corrected.balance, null);
+  }
+  const restored = await accounting.saveCierreAccounting(db.prisma, scope, actor,
+    accounting.parseCierreAccountingPatch({ financial: "ADDI", version: 1, correctedUnits: null, note: null }));
+  for (const units of [104, null, undefined]) {
+    const row = accounting.applyCierreAccounting({ name: "ADDI", units, amount: null }, restored);
+    assert.equal(row.units, units);
+    assert.equal(row.correctedUnits, null);
+  }
+  assert.equal(db.tables.cierreAjusteEvento[1].snapshot.before.correctedUnits, 0);
+  assert.equal(db.tables.cierreAjusteEvento[1].snapshot.after.correctedUnits, null);
+});
+
+test("valida unidades enteras JSON dentro del rango PostgreSQL y exige referencia sin escribir", async () => {
+  const { db, accounting } = setup();
+  const patch = (correctedUnits) => ({ financial: "ADDI", version: 0, correctedUnits });
+  for (const value of [undefined, -1, 1.5, NaN, Infinity, 2147483648, Number.MAX_SAFE_INTEGER, "101", "1.000", true, {}, []]) {
+    assert.throws(() => accounting.parseCierreAccountingPatch(patch(value)), /unidades.*entero/);
+  }
+  for (const value of [0, 101, 2147483647, null]) {
+    assert.equal(accounting.parseCierreAccountingPatch(patch(value)).correctedUnits, value);
+  }
+  for (const value of [0, 101]) {
+    await assert.rejects(accounting.saveCierreAccounting(db.prisma, scope, actor,
+      accounting.parseCierreAccountingPatch(patch(value))), /observación/);
+  }
+  assert.equal(db.tables.cierreAjuste.length, 0);
+  assert.equal(db.tables.cierreAjusteEvento.length, 0);
+});
+
+test("unidades se conservan en parches de pagos e importe, respetan versión y se aíslan por sede y periodo", async () => {
+  const { db, accounting } = setup();
+  const november = { from: "2026-11-01", to: "2026-11-30", sedeId: null };
+  const save = (patch, targetScope = november) => accounting.saveCierreAccounting(db.prisma, targetScope, actor,
+    accounting.parseCierreAccountingPatch({ financial: "ADDI", version: 0, ...patch }));
+  await save({ correctedUnits: 101, note: "Reporte oficial noviembre" });
+  const paid = await save({ version: 1, payments: [payment("abono", 100)] });
+  assert.equal(paid.correctedUnits, 101);
+  const corrected = await save({ version: 2, correctedAmount: 182625000 });
+  assert.equal(corrected.correctedUnits, 101);
+  assert.equal(corrected.collectedAmount, 100);
+  const unchanged = await save({ version: 3, correctedUnits: 101 });
+  assert.equal(unchanged.version, 3);
+  assert.equal(db.tables.cierreAjusteEvento.length, 3);
+  await assert.rejects(save({ version: 2, correctedUnits: 99 }), (error) => error.status === 409);
+  assert.equal(db.tables.cierreAjusteEvento.length, 3);
+  await assert.rejects(save({ version: 3, note: null }), /observación/);
+  for (const other of [{ ...november, sedeId: 1 }, { ...november, to: "2026-11-29" }, scope]) {
+    assert.equal((await accounting.readCierreAccounting(db.prisma, other)).size, 0);
+  }
+  await save({ correctedUnits: 20, note: "Reporte oficial de la sede" }, { ...november, sedeId: 1 });
+  assert.equal((await accounting.readCierreAccounting(db.prisma, november)).get("ADDI").correctedUnits, 101);
+  assert.equal((await accounting.readCierreAccounting(db.prisma, { ...november, sedeId: 1 })).get("ADDI").correctedUnits, 20);
+  assert.equal(db.tables.cierreAjusteEvento[2].snapshot.before.correctedUnits, 101);
+  assert.equal(db.tables.cierreAjusteEvento[2].snapshot.after.correctedUnits, 101);
+});
+
+test("ajustes históricos sin unidades corregidas leen null sin migrar ni cambiar el conteo", async () => {
+  const { db, accounting } = setup();
+  await accounting.saveCierreAccounting(db.prisma, scope, actor,
+    accounting.parseCierreAccountingPatch(payload({ collectedAmount: 100 })));
+  delete db.tables.cierreAjuste[0].correctedUnits;
+  const previousEvents = db.tables.cierreAjusteEvento.length;
+  const saved = (await accounting.readCierreAccounting(db.prisma, scope)).get("SUMASPAY");
+  assert.equal(saved.correctedUnits, null);
+  const row = accounting.applyCierreAccounting({ name: "SUMASPAY", amount: 168787733, units: 180 }, saved);
+  assert.equal(row.units, 180);
+  assert.equal(row.syncedUnits, 180);
+  assert.equal(row.correctedUnits, null);
+  assert.equal(db.tables.cierreAjuste[0].correctedUnits, undefined);
+  assert.equal(db.tables.cierreAjusteEvento.length, previousEvents);
+});
+
+test("migración agrega unidades a una tabla histórica y puede repetirse sin alterar los ajustes", async () => {
+  const pg = new PGlite();
+  const migration = readFileSync(new URL("../scripts/apply-cierre-schema.sql", import.meta.url), "utf8");
+  try {
+    await pg.exec(`CREATE TABLE "Venta" (id INTEGER PRIMARY KEY);
+      CREATE TABLE "RegistroVendedorVenta" (id INTEGER PRIMARY KEY, "ventaIdRelacionada" INTEGER);
+      CREATE TABLE "CierreAjuste" (
+        "key" TEXT PRIMARY KEY, "financial" TEXT NOT NULL, "periodFrom" TEXT NOT NULL, "periodTo" TEXT NOT NULL,
+        "scopeKey" TEXT NOT NULL, "sedeId" INTEGER, "correctedAmount" DECIMAL(16,2), "collectedAmount" DECIMAL(16,2),
+        "payments" JSONB, "hidden" BOOLEAN NOT NULL DEFAULT false, "note" TEXT, "version" INTEGER NOT NULL DEFAULT 1,
+        "updatedById" INTEGER NOT NULL, "updatedByProfileId" INTEGER, "updatedBy" TEXT NOT NULL,
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO "CierreAjuste" ("key","financial","periodFrom","periodTo","scopeKey","correctedAmount","payments","note","updatedById","updatedBy")
+      VALUES ('legacy','ADDI','2026-11-01','2026-11-30','GLOBAL',182625000,'[]','Informe oficial',7,'Administrador QA');`);
+    const read = async () => (await pg.query(`SELECT "correctedUnits","correctedAmount"::text AS amount,"payments","version" FROM "CierreAjuste" WHERE "key"='legacy'`)).rows[0];
+    await pg.exec(migration);
+    assert.deepEqual(await read(), { correctedUnits: null, amount: "182625000.00", payments: [], version: 1 });
+    await pg.exec(`UPDATE "CierreAjuste" SET "correctedUnits"=101 WHERE "key"='legacy';`);
+    const before = await read();
+    await pg.exec(migration);
+    assert.deepEqual(await read(), before);
+    assert.equal((await pg.query(`SELECT count(*)::int AS count FROM pg_constraint WHERE conrelid='"CierreAjuste"'::regclass AND conname='CierreAjuste_correctedUnits_check'`)).rows[0].count, 1);
+    for (const value of [0, 2147483647, null]) {
+      await pg.query(`UPDATE "CierreAjuste" SET "correctedUnits"=$1 WHERE "key"='legacy'`, [value]);
+      assert.equal((await read()).correctedUnits, value);
+    }
+    for (const value of [-1, 2147483648]) {
+      await assert.rejects(pg.query(`UPDATE "CierreAjuste" SET "correctedUnits"=$1 WHERE "key"='legacy'`, [value]));
+    }
+    assert.equal((await read()).correctedUnits, null);
+  } finally { await pg.close(); }
 });

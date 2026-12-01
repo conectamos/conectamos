@@ -92,7 +92,7 @@ function harness({ admin = true, delayed = false, reports = [report], detailOver
       if (outcome instanceof Error) return { ok: false, json: async () => ({ error: outcome.message }) };
       const { financial, version, ...patch } = JSON.parse(options.body);
       const key = `${String(url).split("?")[1]}:${financial}`;
-      const previous = accountingRecords.get(key) || reports.flatMap((item) => item.financiers || []).find((item) => item.key === financial)?.accounting || { correctedAmount: null, collectedAmount: null, payments: [], hidden: false, note: null, version: 0 };
+      const previous = accountingRecords.get(key) || reports.flatMap((item) => item.financiers || []).find((item) => item.key === financial)?.accounting || { correctedUnits: null, correctedAmount: null, collectedAmount: null, payments: [], hidden: false, note: null, version: 0 };
       if (version !== previous.version) return { ok: false, json: async () => ({ error: "El cierre cambió. Actualiza el informe antes de guardar." }) };
       const adjustment = { ...previous, ...patch, ...(Object.hasOwn(patch, "payments") ? { collectedAmount: patch.payments.reduce((sum, payment) => sum + Math.round(payment.amount * 100), 0) / 100 } : {}), version: version + 1, updatedAt: "2026-11-05T16:00:00Z", updatedBy: "Administración" };
       accountingRecords.set(key, adjustment);
@@ -108,10 +108,11 @@ function harness({ admin = true, delayed = false, reports = [report], detailOver
     let result = { ...next, options: { ...next.options, canSelectSede: admin, canEditAccounting: admin && Boolean(next.options.canEditAccounting) } };
     if (next.options.canEditAccounting) {
       const financiers = [...next.financiers, ...(next.hiddenFinanciers || [])].map((row) => {
-        const accounting = accountingRecords.get(`${String(url).split("?")[1]}:${row.key}`) || row.accounting || { correctedAmount: null, collectedAmount: null, payments: [], hidden: false, note: null, version: 0, updatedAt: null, updatedBy: null };
+        const accounting = accountingRecords.get(`${String(url).split("?")[1]}:${row.key}`) || row.accounting || { correctedUnits: null, correctedAmount: null, collectedAmount: null, payments: [], hidden: false, note: null, version: 0, updatedAt: null, updatedBy: null };
         const syncedAmount = row.syncedAmount ?? row.amount;
+        const syncedUnits = "syncedUnits" in row ? row.syncedUnits : row.units;
         const amount = accounting.correctedAmount ?? syncedAmount;
-        return { ...row, syncedAmount, amount, collectedAmount: accounting.collectedAmount, balance: amount === null ? null : amount - (accounting.collectedAmount ?? 0), hidden: accounting.hidden, accounting };
+        return { ...row, units: accounting.correctedUnits ?? syncedUnits, syncedUnits, correctedUnits: accounting.correctedUnits ?? null, syncedAmount, amount, collectedAmount: accounting.collectedAmount, balance: amount === null ? null : amount - (accounting.collectedAmount ?? 0), hidden: accounting.hidden, accounting };
       });
       const visible = financiers.filter((row) => !row.hidden);
       const total = (key) => visible.some((row) => row[key] === null) ? null : visible.reduce((sum, row) => sum + row[key], 0);
@@ -759,7 +760,7 @@ test("accounting correction and collected amount persist after reloading and pre
   const writes = ui.calls.filter((call) => call.method === "POST");
   assert.equal(writes.length, 1);
   assert.match(writes[0].url, /mode=month&sedeId=TODAS&month=2026-10/);
-  assert.deepEqual({ ...writes[0].body, payments: writes[0].body.payments.map(({ id, ...payment }) => { assert.match(id, /^payment_/); return payment; }) }, { financial: "SUMASPAY", version: 0, correctedAmount: 178_027_733, payments: [{ date: "2026-11-05", amount: 150_000_000, reference: "Comprobante 01" }], note: "Total del reporte oficial de octubre" });
+  assert.deepEqual({ ...writes[0].body, payments: writes[0].body.payments.map(({ id, ...payment }) => { assert.match(id, /^payment_/); return payment; }) }, { financial: "SUMASPAY", version: 0, correctedAmount: 178_027_733, correctedUnits: null, payments: [{ date: "2026-11-05", amount: 150_000_000, reference: "Comprobante 01" }], note: "Total del reporte oficial de octubre" });
   assert.equal(ui.nodes().filter((node) => node.type === "dialog").length, 0);
   assert.match(ui.text(), /ajuste guardado/);
   const row = ui.nodes().find((node) => node.type === "tr" && textOf(node).includes("SUMASPAY"));
@@ -1094,5 +1095,128 @@ test("no registered payments leaves the full balance in the row and correction p
   assert.match(textOf(ui.find("dialog")), /Saldo\$\s*178\.027\.733/);
   await addPaymentInput(ui, "1.000.000");
   assert.match(textOf(ui.find("dialog")), /Saldo\$\s*177\.027\.733/);
+  ui.unmount();
+});
+
+const unitsAccountingSource = {
+  ...accountingSource,
+  period: { from: "2026-11-01", to: "2026-11-30", label: "Noviembre de 2026" },
+  financiers: [{ ...accountingSource.financiers[0], key: "ADDI", name: "ADDI", units: 104, syncedUnits: 104, amount: 182625000, syncedAmount: 182625000 }],
+};
+async function editAddiAccounting(ui) {
+  accountingButton(ui, "Editar valores de ADDI").props.onClick({ currentTarget: { focus() {} } });
+  await ui.settle();
+}
+
+test("corrected units persist in the report and summary while credit detail keeps its synchronized count", async () => {
+  const ui = harness({ reports: [unitsAccountingSource], detailOverrides: { total: 104, units: 101, syncedUnits: 104, amount: 182625000, complete: false } });
+  await ui.settle();
+  await ui.setControl("Mes", "2026-11");
+  await ui.submit();
+  await editAddiAccounting(ui);
+  assert.match(textOf(ui.find("dialog")), /Unidades sincronizadas: 104/);
+  await ui.setControl("Unidades corregidas", "101");
+  await ui.setControl("Motivo o referencia del ajuste", "Reporte oficial ADDI noviembre: 101 créditos");
+  await saveAccounting(ui);
+  const write = ui.calls.find((call) => call.method === "POST");
+  assert.equal(write.body.correctedUnits, 101);
+  assert.equal(write.body.correctedAmount, null);
+  assert.ok(!Object.hasOwn(write.body, "payments"));
+  assert.match(write.url, /mode=month&sedeId=TODAS&month=2026-11/);
+  assert.equal(metricValues(ui)[0], "101");
+  assert.match(ui.text(), /Incluye unidades corregidas manualmente/);
+  assert.doesNotMatch(ui.text(), /Incluye valores corregidos manualmente/);
+  const row = ui.nodes().find((node) => node.type === "tr" && textOf(node).includes("ADDI"));
+  assert.match(textOf(row), /101.*182\.625\.000/);
+  assert.doesNotMatch(textOf(row), /Corregid/);
+  await editAddiAccounting(ui);
+  assert.equal(inputValue(ui, "corrected-units"), "101");
+  ui.find("button", "Cancelar").props.onClick();
+  await ui.settle();
+  ui.find("button", "ADDI").props.onClick({ currentTarget: { focus() {} } });
+  await ui.settle();
+  const detail = textOf(ui.find("dialog"));
+  assert.match(detail, /104 créditosUnidades sincronizadas del detalle/);
+  assert.match(detail, /Unidades del cierre corregidas: 101/);
+  assert.match(detail, /104 registros · máximo 10 por página/);
+  assert.match(detail, /no modifica los créditos del listado ni confirma la cobertura/);
+  assert.equal(ui.find("button", "Siguiente").props.disabled, false);
+  assert.ok(!detail.includes("Periodo completo"));
+  ui.unmount();
+});
+
+test("units require an integer and correction reference; zero and restoring source are explicit", async () => {
+  const ui = harness({ reports: [unitsAccountingSource] });
+  await ui.settle();
+  await editAddiAccounting(ui);
+  for (const value of ["-1", "1.5", "1,5", "1e2", "1.000", "2147483648", "NaN"]) {
+    await ui.setControl("Unidades corregidas", value);
+    await saveAccounting(ui);
+    assert.equal(inputValue(ui, "corrected-units"), value);
+    assert.equal(ui.calls.filter((call) => call.method === "POST").length, 0);
+  }
+  await ui.setControl("Unidades corregidas", "101");
+  await saveAccounting(ui);
+  assert.match(textOf(ui.find("dialog")), /Indica el motivo o la referencia/);
+  assert.equal(ui.calls.filter((call) => call.method === "POST").length, 0);
+  await ui.setControl("Unidades corregidas", "0");
+  await ui.setControl("Motivo o referencia del ajuste", "Cero confirmado por la financiera");
+  await saveAccounting(ui);
+  assert.equal(ui.calls.filter((call) => call.method === "POST").at(-1).body.correctedUnits, 0);
+  assert.equal(metricValues(ui)[0], "0");
+  assert.doesNotMatch(ui.text(), /No hay créditos confirmados en las fuentes|Todavía no hay créditos cargados/);
+  await editAddiAccounting(ui);
+  assert.equal(inputValue(ui, "corrected-units"), "0");
+  ui.find("button", "Usar unidades sincronizadas").props.onClick();
+  await ui.settle();
+  assert.equal(inputValue(ui, "corrected-units"), "");
+  await saveAccounting(ui);
+  assert.equal(ui.calls.filter((call) => call.method === "POST").at(-1).body.correctedUnits, null);
+  assert.equal(metricValues(ui)[0], "104");
+  ui.unmount();
+});
+
+test("unit corrections retain the existing amount and payments and remain isolated by period and sede", async () => {
+  const payments = [{ id: "saved-payment", date: "2026-11-30", amount: 30000000, reference: "Abono conservado" }];
+  const source = { ...unitsAccountingSource, financiers: [{ ...unitsAccountingSource.financiers[0], accounting: { correctedUnits: null, correctedAmount: 182625000, collectedAmount: 30000000, payments, hidden: false, note: "Cruce oficial", version: 3 } }] };
+  const ui = harness({ reports: [source] });
+  await ui.settle();
+  await ui.setControl("Mes", "2026-11");
+  await ui.submit();
+  await editAddiAccounting(ui);
+  await ui.setControl("Unidades corregidas", "101");
+  await saveAccounting(ui);
+  const write = ui.calls.find((call) => call.method === "POST");
+  assert.equal(write.body.version, 3);
+  assert.equal(write.body.correctedAmount, 182625000);
+  assert.ok(!Object.hasOwn(write.body, "payments"));
+  await editAddiAccounting(ui);
+  assert.equal(paymentValue(ui, "amount"), "30.000.000");
+  assert.equal(inputValue(ui, "corrected-units"), "101");
+  ui.find("button", "Cancelar").props.onClick();
+  await ui.settle();
+  accountingButton(ui, "Excluir ADDI del cierre consultado").props.onClick();
+  await ui.settle();
+  assert.equal(metricValues(ui)[0], "0");
+  accountingButton(ui, "Mostrar ADDI en este informe").props.onClick();
+  await ui.settle();
+  assert.equal(metricValues(ui)[0], "101");
+  await ui.setControl("Mes", "2026-10");
+  assert.equal(accountingButton(ui, "Editar valores de ADDI").props.disabled, true);
+  await ui.submit();
+  await editAddiAccounting(ui);
+  assert.equal(inputValue(ui, "corrected-units"), "");
+  ui.find("button", "Cancelar").props.onClick();
+  await ui.settle();
+  await ui.setControl("Mes", "2026-11");
+  await ui.submit();
+  await editAddiAccounting(ui);
+  assert.equal(inputValue(ui, "corrected-units"), "101");
+  ui.find("button", "Cancelar").props.onClick();
+  await ui.settle();
+  await ui.setControl("Sede", "2");
+  await ui.submit();
+  await editAddiAccounting(ui);
+  assert.equal(inputValue(ui, "corrected-units"), "");
   ui.unmount();
 });

@@ -11,6 +11,7 @@ export type CierrePayment = { id: string; date: string | null; amount: number; r
 export type CierreAccounting = {
   financial: string;
   correctedAmount: number | null;
+  correctedUnits: number | null;
   collectedAmount: number | null;
   payments: CierrePayment[];
   hidden: boolean;
@@ -20,9 +21,9 @@ export type CierreAccounting = {
   updatedBy: string | null;
 };
 type AccountingPatch = Pick<CierreAccounting, "financial" | "version"> &
-  Partial<Pick<CierreAccounting, "correctedAmount" | "collectedAmount" | "payments" | "hidden" | "note">>;
+  Partial<Pick<CierreAccounting, "correctedAmount" | "correctedUnits" | "collectedAmount" | "payments" | "hidden" | "note">>;
 type AccountingRow = {
-  financial: string; correctedAmount: unknown; collectedAmount: unknown; payments?: unknown;
+  financial: string; correctedAmount: unknown; correctedUnits?: unknown; collectedAmount: unknown; payments?: unknown;
   hidden: boolean; note: string | null; version: number; updatedAt: Date; updatedBy: string;
 };
 type AccountingActor = {
@@ -31,6 +32,7 @@ type AccountingActor = {
 };
 const STANDARD_FINANCIALS = new Set(["SUMASPAY", "PAYJOY", "ADDI", "SISTECREDITO", "ALO CREDIT", "FINSERPAY"]);
 const MAX_MONEY = 999_999_999_999.99;
+const MAX_UNITS = 2_147_483_647;
 
 export const canManageCierreAccounting = esAdministradorCentral;
 
@@ -45,7 +47,7 @@ function accountingKey(scope: CierreAccountingScope, financial: string) {
 }
 
 export function emptyCierreAccounting(financial: string): CierreAccounting {
-  return { financial, correctedAmount: null, collectedAmount: null, payments: [], hidden: false,
+  return { financial, correctedAmount: null, correctedUnits: null, collectedAmount: null, payments: [], hidden: false,
     note: null, version: 0, updatedAt: null, updatedBy: null };
 }
 
@@ -60,6 +62,7 @@ function accountingDto(row: AccountingRow): CierreAccounting {
     ? [{ id: "legacy-collected", date: null, amount: collectedAmount, reference: null }] : []);
   return { financial: row.financial,
     correctedAmount: row.correctedAmount === null ? null : Number(row.correctedAmount),
+    correctedUnits: row.correctedUnits === null || row.correctedUnits === undefined ? null : Number(row.correctedUnits),
     collectedAmount, payments,
     hidden: row.hidden, note: row.note, version: row.version,
     updatedAt: row.updatedAt.toISOString(), updatedBy: row.updatedBy };
@@ -72,13 +75,23 @@ export async function readCierreAccounting(tx: Prisma.TransactionClient, scope: 
   return new Map(rows.map((row) => [row.financial, accountingDto(row)]));
 }
 
-export function applyCierreAccounting<T extends { name: string; amount: number | null }>(row: T, saved?: CierreAccounting) {
+export function applyCierreAccounting<T extends { name: string; amount: number | null; units?: number | null }>(row: T, saved?: CierreAccounting) {
   const accounting = saved ?? emptyCierreAccounting(row.name);
   const amount = accounting.correctedAmount ?? row.amount;
+  const correctedUnits = accounting.correctedUnits ?? null;
   const balance = amount === null ? null
     : (Math.round(amount * 100) - Math.round((accounting.collectedAmount ?? 0) * 100)) / 100;
   return { ...row, amount, syncedAmount: row.amount, correctedAmount: accounting.correctedAmount,
+    units: correctedUnits ?? row.units, syncedUnits: row.units, correctedUnits,
     collectedAmount: accounting.collectedAmount, balance, hidden: accounting.hidden, accounting };
+}
+
+function validUnits(value: unknown): number | null {
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > MAX_UNITS) {
+    throw new CierreAccountingError("Las unidades corregidas deben ser un número entero entre 0 y 2147483647.");
+  }
+  return value === 0 ? 0 : value;
 }
 
 function validMoney(value: unknown, field: string): number | null {
@@ -141,7 +154,7 @@ function validPayments(value: unknown): CierrePayment[] {
 export function parseCierreAccountingPatch(value: unknown): AccountingPatch {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new CierreAccountingError("Datos del ajuste inválidos.");
   const body = value as Record<string, unknown>;
-  const allowed = new Set(["financial", "version", "correctedAmount", "collectedAmount", "payments", "hidden", "note"]);
+  const allowed = new Set(["financial", "version", "correctedAmount", "correctedUnits", "collectedAmount", "payments", "hidden", "note"]);
   if (Object.keys(body).some((key) => !allowed.has(key))) throw new CierreAccountingError("El ajuste contiene campos no permitidos.");
   if (typeof body.financial !== "string" || !body.financial.trim() || body.financial.length > 80 || /[\x00-\x1f]/.test(body.financial)) {
     throw new CierreAccountingError("Selecciona una financiera válida.");
@@ -151,6 +164,7 @@ export function parseCierreAccountingPatch(value: unknown): AccountingPatch {
   }
   const patch: AccountingPatch = { financial: canonicalFinancialName(body.financial), version: body.version };
   if (Object.hasOwn(body, "correctedAmount")) patch.correctedAmount = validMoney(body.correctedAmount, "El valor corregido");
+  if (Object.hasOwn(body, "correctedUnits")) patch.correctedUnits = validUnits(body.correctedUnits);
   if (Object.hasOwn(body, "collectedAmount")) patch.collectedAmount = validMoney(body.collectedAmount, "El recaudado");
   if (Object.hasOwn(body, "payments")) {
     patch.payments = validPayments(body.payments);
@@ -199,13 +213,16 @@ export async function saveCierreAccounting(tx: Prisma.TransactionClient, scope: 
     throw new CierreAccountingError("Modifica el detalle de pagos para cambiar el recaudado.");
   }
   const next = { correctedAmount: patch.correctedAmount === undefined ? before.correctedAmount : patch.correctedAmount,
+    correctedUnits: patch.correctedUnits === undefined ? before.correctedUnits : patch.correctedUnits,
     collectedAmount: patch.payments === undefined
       ? patch.collectedAmount === undefined ? before.collectedAmount : patch.collectedAmount : sumPayments(patch.payments),
     hidden: patch.hidden ?? before.hidden, note: patch.note === undefined ? before.note : patch.note };
   const paymentsChanged = patch.payments !== undefined &&
     (!Array.isArray(existing?.payments) || JSON.stringify(patch.payments) !== JSON.stringify(before.payments));
-  if (next.correctedAmount !== null && !next.note) throw new CierreAccountingError("Indica una observación para identificar el valor corregido.");
-  if (existing && next.correctedAmount === before.correctedAmount && next.collectedAmount === before.collectedAmount &&
+  if ((next.correctedAmount !== null || next.correctedUnits !== null) && !next.note) {
+    throw new CierreAccountingError("Indica una observación para identificar el valor o las unidades corregidas.");
+  }
+  if (existing && next.correctedAmount === before.correctedAmount && next.correctedUnits === before.correctedUnits && next.collectedAmount === before.collectedAmount &&
     next.hidden === before.hidden && next.note === before.note && !paymentsChanged) return before;
   const updatedBy = actor.perfilNombre || actor.nombre || actor.usuario || `Administrador ${actor.id}`;
   const data = { ...next, ...(patch.payments === undefined ? {} : { payments: patch.payments }),

@@ -120,12 +120,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS "InvoicePaymentReceipt_requestId_key" ON "Invo
 CREATE TABLE IF NOT EXISTS "CierreAjuste" (
  "key" TEXT PRIMARY KEY, "financial" TEXT NOT NULL,
  "periodFrom" TEXT NOT NULL, "periodTo" TEXT NOT NULL, "scopeKey" TEXT NOT NULL, "sedeId" INTEGER,
- "correctedAmount" DECIMAL(16,2), "collectedAmount" DECIMAL(16,2),
+ "correctedAmount" DECIMAL(16,2), "correctedUnits" INTEGER, "collectedAmount" DECIMAL(16,2),
  "hidden" BOOLEAN NOT NULL DEFAULT false, "note" TEXT, "version" INTEGER NOT NULL DEFAULT 1,
  "updatedById" INTEGER NOT NULL, "updatedByProfileId" INTEGER, "updatedBy" TEXT NOT NULL,
  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
  CONSTRAINT "CierreAjuste_correctedAmount_check" CHECK ("correctedAmount" IS NULL OR "correctedAmount" >= 0),
+ CONSTRAINT "CierreAjuste_correctedUnits_check" CHECK ("correctedUnits" IS NULL OR "correctedUnits" BETWEEN 0 AND 2147483647),
  CONSTRAINT "CierreAjuste_collectedAmount_check" CHECK ("collectedAmount" IS NULL OR "collectedAmount" >= 0),
  CONSTRAINT "CierreAjuste_version_check" CHECK ("version" > 0)
 );
@@ -134,6 +135,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS "CierreAjuste_periodFrom_periodTo_scopeKey_fin
 -- Null identifies older aggregate-only receipts and untouched collections.
 -- No invented dates or automatic rewrites of historical accounting values.
 ALTER TABLE "CierreAjuste" ADD COLUMN IF NOT EXISTS "payments" JSONB;
+ALTER TABLE "CierreAjuste" ADD COLUMN IF NOT EXISTS "correctedUnits" INTEGER;
+DO $cierre_corrected_units$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'CierreAjuste_correctedUnits_check'
+   AND conrelid = '"CierreAjuste"'::regclass) THEN
+   ALTER TABLE "CierreAjuste" ADD CONSTRAINT "CierreAjuste_correctedUnits_check"
+    CHECK ("correctedUnits" IS NULL OR "correctedUnits" BETWEEN 0 AND 2147483647);
+ END IF;
+END $cierre_corrected_units$;
 CREATE TABLE IF NOT EXISTS "CierreAjusteEvento" (
  "id" SERIAL PRIMARY KEY, "adjustmentKey" TEXT NOT NULL, "version" INTEGER NOT NULL,
  "actorId" INTEGER NOT NULL, "actorProfileId" INTEGER, "actorName" TEXT NOT NULL,

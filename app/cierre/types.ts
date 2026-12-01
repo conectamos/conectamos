@@ -44,6 +44,8 @@ export type CierreFinancier = {
   name: string;
   units: number | null;
   amount: number | null;
+  syncedUnits?: number | null;
+  correctedUnits?: number | null;
   syncedAmount?: number | null;
   correctedAmount?: number | null;
   collectedAmount?: number | null;
@@ -60,6 +62,7 @@ export type CierreFinancier = {
 };
 
 export type CierreAccounting = {
+  correctedUnits: number | null;
   correctedAmount: number | null;
   collectedAmount: number | null;
   payments?: CierreReceivedPayment[];
@@ -107,6 +110,7 @@ export type CierreDetail = {
   pageSize: number;
   total: number;
   units: number | null;
+  syncedUnits?: number | null;
   amount: number | null;
   syncedAmount?: number | null;
   complete: boolean;

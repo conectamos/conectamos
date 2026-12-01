@@ -119,10 +119,11 @@ export async function readCierreReport(params: URLSearchParams, session: Session
     if (financier && hiddenFinanciers.length) throw new CierreRequestError("La financiera está oculta en este periodo. Vuelve a mostrarla para consultar su detalle.", 404);
     // Visibility and a manual amount never certify external provider coverage.
     const complete = allRows.every((r) => r.complete);
-    const lastDataUpdate = rows.filter((row) => (row.units ?? 0) > 0 && row.lastUpdatedAt)
+    const lastDataUpdate = rows.filter((row) => (row.syncedUnits ?? 0) > 0 && row.lastUpdatedAt)
       .map((row) => row.lastUpdatedAt!).sort().at(-1) || null;
     const visibleFinancials = new Set(rows.map((row) => row.key));
     const units = rows.reduce((n, row) => n + (row.units ?? 0), 0);
+    const syncedUnits = rows.reduce((n, row) => n + (row.syncedUnits ?? 0), 0);
     const sumMoney = (values: (number | null)[]) => values.reduce<number>((n, value) => n + Math.round((value ?? 0) * 100), 0) / 100;
     const amount = sumMoney(rows.map((row) => row.amount));
     const syncedAmount = sumMoney(rows.map((row) => row.syncedAmount));
@@ -133,20 +134,22 @@ export async function readCierreReport(params: URLSearchParams, session: Session
     const recordedBalance = rows.some((row) => row.balance !== null)
       ? sumMoney(rows.map((row) => row.balance)) : null;
     const hasCorrection = rows.some((row) => row.correctedAmount !== null);
+    const hasUnitsCorrection = rows.some((row) => row.correctedUnits !== null);
     const empty = rows.length === 0;
     const base = {
       period: { label: period.label, from: period.desde, to: period.hasta },
       scope: { sedeId, label: sedeId === null ? "Todas las sedes" : sedes.find((s) => s.id === sedeId)!.nombre },
       options: { sedes, canSelectSede: canViewGlobalCierre(session), canEditAccounting: canManageCierreAccounting(session) },
-      totals: { units: units || (complete || empty ? 0 : null), amount: amount || (complete || empty || hasCorrection ? 0 : null),
+      totals: { units: units || (complete || empty || hasUnitsCorrection ? 0 : null), syncedUnits: syncedUnits || (complete || empty ? 0 : null), amount: amount || (complete || empty || hasCorrection ? 0 : null),
         syncedAmount: syncedAmount || (complete || empty ? 0 : null), collectedAmount, balance, recordedPaymentsAmount, recordedBalance },
       localSync: { pending: coverage.pending, complete: localComplete, lastUpdatedAt: state?.lastSuccess?.toISOString() || null },
       providerSync: aggregateCierreProviderSync(allRows.map((row) => row.providerSync)),
       coverageLabel: financier && apiReports.has(financier) ? rows[0]?.coverageLabel || "Cobertura parcial" : !localComplete ? "Carga local pendiente" : complete ? "Completo" : "Cobertura parcial",
       financiers: rows, hiddenFinanciers, complete, lastUpdatedAt: financier && apiReports.has(financier) ? apiReports.get(financier)?.lastUpdatedAt?.toISOString() || null : lastDataUpdate,
     };
-    if (!detail && !exporting) return { ...base, items: [], unmatchedLocalItems: [], total: units, page: 1, pageSize: 10 as const, units: base.totals.units, amount: base.totals.amount, syncedAmount: base.totals.syncedAmount };
-    const page = Math.min(requestedPage, Math.max(1, Math.ceil(units / 10)));
+    if (!detail && !exporting) return { ...base, items: [], unmatchedLocalItems: [], total: syncedUnits, page: 1, pageSize: 10 as const, units: base.totals.units, syncedUnits: base.totals.syncedUnits, amount: base.totals.amount, syncedAmount: base.totals.syncedAmount };
+    // Accounting units adjust the report, never the source record count or pages.
+    const page = Math.min(requestedPage, Math.max(1, Math.ceil(syncedUnits / 10)));
     const otherRecords = financier && apiReports.has(financier) ? [] : await tx.cierreCredito.findMany({
       where: { ...where, financial: { in: ledgerGroups.filter((group) => !apiReports.has(group.financial) && visibleFinancials.has(group.financial)).map((group) => group.financial) } },
       orderBy: [{ effectiveAt: "desc" }, { id: "asc" }], ...(exporting ? {} : { skip: (page - 1) * 10, take: 10 }),
@@ -161,6 +164,6 @@ export async function readCierreReport(params: URLSearchParams, session: Session
     });
     const items = (exporting || !financier || !apiReports.has(financier) ? records : records.slice((page - 1) * 10, page * 10)).map(mapItem);
     const unmatchedLocalItems = exporting ? [...apiReports.entries()].filter(([name]) => visibleFinancials.has(name)).flatMap(([, api]) => api.unmatchedLocalRecords).map(mapItem) : [];
-    return { ...base, items, unmatchedLocalItems, total: units, page, pageSize: 10 as const, units: base.totals.units, amount: base.totals.amount, syncedAmount: base.totals.syncedAmount };
+    return { ...base, items, unmatchedLocalItems, total: syncedUnits, page, pageSize: 10 as const, units: base.totals.units, syncedUnits: base.totals.syncedUnits, amount: base.totals.amount, syncedAmount: base.totals.syncedAmount };
   }, { isolationLevel: "RepeatableRead", timeout: exporting ? 60_000 : 20_000 });
 }
