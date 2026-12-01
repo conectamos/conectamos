@@ -30,6 +30,17 @@ function textOf(node) {
   return textOf(node.props?.children);
 }
 
+function metricValues(ui) {
+  return ui.nodes().filter((node) => node.props?.className?.split(" ").includes("metricValue")).map(textOf);
+}
+
+function sourceCard(ui, financial) {
+  const card = descendants(ui.find("details", "Fuentes y cobertura"))
+    .find((node) => node.type === "article" && textOf(node).startsWith(financial));
+  assert.ok(card, `Source details missing for ${financial}`);
+  return textOf(card);
+}
+
 function harness({ admin = true, delayed = false, reports = [report], detailOverrides = {}, saveOutcomes = [] } = {}) {
   const slots = [];
   const effects = [];
@@ -336,11 +347,11 @@ test("changing the applied filter cancels an in-flight poll and ignores its stal
   await ui.setControl("Mes", "2025-02");
   await ui.submit();
   assert.equal(ui.pending[1].signal.aborted, true);
-  ui.pending[2].resolve({ ...report, period: { ...report.period, label: "Febrero de 2025" } });
+  ui.pending[2].resolve({ ...report, period: { from: "2025-02-01", to: "2025-02-28", label: "Febrero de 2025" } });
   await ui.settle();
   ui.pending[1].resolve({ ...partial, period: { ...report.period, label: "Respuesta anterior" } });
   await ui.settle();
-  assert.match(ui.text(), /Febrero de 2025/);
+  assert.match(ui.text(), /01–28 de febrero de 2025/);
   assert.doesNotMatch(ui.text(), /Respuesta anterior/);
   await ui.advance(30_000);
   assert.equal(ui.calls.length, 3);
@@ -438,7 +449,7 @@ test("scheduled waiting keeps its next query, real errors and local refresh with
   await ui.setControl("Mes", "2025-02");
   await ui.advance(10_000);
   assert.match(ui.text(), /Esperando la próxima consulta programada/);
-  assert.match(textOf(ui.find("button", "ADDI")), /En espera/);
+  assert.match(sourceCard(ui, "ADDI"), /En espera/);
   assert.match(textOf(ui.find("dl")), /Consultas en cola0Consultas con errores2/);
   assert.match(ui.text(), /Próxima reanudación/);
   assert.ok(ui.nodes().some((node) => node.type === "time" && node.props.dateTime === paused.resumeAt));
@@ -483,7 +494,7 @@ test("ADDI explains only provider response gaps and suppresses local linking obs
   const source = { ...report, providerSync: activeProvider, financiers: report.financiers.map((row) => row.key === "ADDI" ? { ...row, providerSync: addiSync, coverageLabel: "En conciliación" } : row) };
   const ui = harness({ reports: [source] });
   await ui.settle();
-  assert.match(textOf(ui.find("button", "ADDI")), /En cola.*3 de 89 referencias consultadas/);
+  assert.match(sourceCard(ui, "ADDI"), /En cola.*3 de 89 referencias consultadas/);
   assert.doesNotMatch(ui.text(), /En conciliación|PRIVATE_RAW_RESPONSE/);
   assert.match(textOf(ui.find("details")), /Observaciones de la respuesta.*Falta el importe real del crédito.*Falta la fecha efectiva del crédito/);
   ui.find("button", "ADDI").props.onClick({ currentTarget: { focus() {} } });
@@ -535,8 +546,8 @@ function reconciliationText(ui, financial = "PAYJOY") {
 test("PAYJOY shows the financial report and source without local comparisons or link counts", async () => {
   const ui = harness({ reports: [withPayjoyReconciliation(payjoyReconciliation)] });
   await ui.settle();
-  assert.match(textOf(ui.find("button", "PAYJOY")), /Fuente del total: PAYJOY/);
-  assert.equal(ui.nodes().filter((node) => node.props?.className === "metricValue").map(textOf)[0], "12");
+  assert.match(sourceCard(ui, "PAYJOY"), /Fuente del total: PAYJOY/);
+  assert.equal(metricValues(ui)[0], "12");
   assert.equal(ui.nodes().filter((node) => node.props?.["aria-label"] === "Fuente y cobertura de PAYJOY").length, 0);
   ui.find("button", "PAYJOY").props.onClick({ currentTarget: { focus() {} } });
   await ui.settle();
@@ -558,8 +569,8 @@ test("PAYJOY pending consultation remains API-only and never uses local totals o
     delta: { units: -12, amount: -12_345_678 } };
   const ui = harness({ admin: false, reports: [withPayjoyReconciliation(value, { totals: { units: null, amount: null } })], detailOverrides: { units: null, amount: null, total: 0, items: [], complete: false } });
   await ui.settle();
-  assert.match(textOf(ui.find("button", "PAYJOY")), /Fuente del total: PAYJOY · consulta pendiente/);
-  assert.deepEqual(ui.nodes().filter((node) => node.props?.className === "metricValue").map(textOf), ["Sin confirmar", "Sin confirmar"]);
+  assert.match(sourceCard(ui, "PAYJOY"), /Fuente del total: PAYJOY · consulta pendiente/);
+  assert.deepEqual(metricValues(ui), ["Sin confirmar", "Sin confirmar", "Sin registrar", "Pendiente"]);
   ui.find("button", "PAYJOY").props.onClick({ currentTarget: { focus() {} } });
   await ui.settle();
   const comparison = reconciliationText(ui);
@@ -621,8 +632,8 @@ test("SUMASPAY shows only API totals and reference progress, without local figur
   const source = withSumaspayReconciliation(sumaspayReconciliation);
   const ui = harness({ reports: [source], detailOverrides: { ...source.totals, total: 180, complete: false } });
   await ui.settle();
-  assert.match(textOf(ui.find("button", "SUMASPAY")), /Fuente del total: SUMASPAY · consulta pendiente/);
-  assert.deepEqual(ui.nodes().filter((node) => node.props?.className === "metricValue").map(textOf), ["180", "$ 164.441.714"]);
+  assert.match(sourceCard(ui, "SUMASPAY"), /Fuente del total: SUMASPAY · consulta pendiente/);
+  assert.deepEqual(metricValues(ui), ["180", "$ 164.441.714", "Sin registrar", "Pendiente"]);
   ui.find("button", "SUMASPAY").props.onClick({ currentTarget: { focus() {} } });
   await ui.settle();
   const comparison = reconciliationText(ui, "SUMASPAY");
@@ -647,7 +658,7 @@ test("SUMASPAY pending or failed references never replace unknown API figures wi
   source.financiers[0].coverageLabel = "Conciliación con errores";
   const ui = harness({ admin: false, reports: [source], detailOverrides: { units: null, amount: null, total: 0, items: [], complete: false } });
   await ui.settle();
-  assert.deepEqual(ui.nodes().filter((node) => node.props?.className === "metricValue").map(textOf), ["Sin confirmar", "Sin confirmar"]);
+  assert.deepEqual(metricValues(ui), ["Sin confirmar", "Sin confirmar", "Sin registrar", "Pendiente"]);
   ui.find("button", "SUMASPAY").props.onClick({ currentTarget: { focus() {} } });
   await ui.settle();
   const comparison = reconciliationText(ui, "SUMASPAY");
@@ -801,21 +812,21 @@ test("hiding and restoring a financial preserves its saved adjustment and exclud
   await editAccounting(ui);
   await addPaymentInput(ui, "80.000.000");
   await saveAccounting(ui);
-  accountingButton(ui, "Ocultar SUMASPAY de este informe").props.onClick();
+  accountingButton(ui, "Excluir SUMASPAY del cierre consultado").props.onClick();
   await ui.settle();
   const hide = ui.calls.filter((call) => call.method === "POST").at(-1);
   assert.deepEqual(hide.body, { financial: "SUMASPAY", version: 1, hidden: true });
-  assert.match(ui.text(), /Todas las financieras están ocultas/);
-  assert.match(ui.text(), /Financieras ocultas \(1\)/);
+  assert.match(ui.text(), /Todas las financieras están excluidas/);
+  assert.match(ui.text(), /Financieras excluidas \(1\)/);
   assert.equal(ui.nodes().filter((node) => node.type === "tr" && textOf(node).includes("SUMASPAY")).length, 0);
-  assert.deepEqual(ui.nodes().filter((node) => node.props?.className === "metricValue").map(textOf), ["0", "$ 0"]);
+  assert.deepEqual(metricValues(ui), ["0", "$ 0", "$ 0", "$ 0"]);
   await ui.find("button", "Exportar Excel").props.onClick();
   assert.equal(ui.calls.at(-1).url, `/api/cierre/export?${hide.url.split("?")[1]}`);
   accountingButton(ui, "Mostrar SUMASPAY en este informe").props.onClick();
   await ui.settle();
   const restore = ui.calls.filter((call) => call.method === "POST").at(-1);
   assert.deepEqual(restore.body, { financial: "SUMASPAY", version: 2, hidden: false });
-  assert.doesNotMatch(ui.text(), /Financieras ocultas/);
+  assert.doesNotMatch(ui.text(), /Financieras excluidas/);
   await editAccounting(ui);
   assert.equal(paymentValue(ui, "amount"), "80.000.000");
   ui.unmount();
@@ -863,7 +874,7 @@ test("invalid amounts and missing correction references are not sent and inputs 
 test("accounting edits are admin-only and apply to the currently queried period and scope", async () => {
   const restricted = harness({ admin: false, reports: [accountingSource] });
   await restricted.settle();
-  assert.ok(!restricted.nodes().some((node) => node.type === "button" && /Editar valores|Ocultar|Pagos recibidos/.test(node.props["aria-label"] || "")));
+  assert.ok(!restricted.nodes().some((node) => node.type === "button" && /Editar valores|Excluir|Pagos recibidos/.test(node.props["aria-label"] || "")));
   assert.equal(restricted.calls.filter((call) => call.method === "POST").length, 0);
   const ui = harness({ reports: [accountingSource] });
   await ui.settle();
@@ -872,7 +883,7 @@ test("accounting edits are admin-only and apply to the currently queried period 
   await saveAccounting(ui);
   await ui.setControl("Mes", "2026-09");
   assert.equal(accountingButton(ui, "Editar valores de SUMASPAY").props.disabled, true);
-  assert.equal(accountingButton(ui, "Ocultar SUMASPAY de este informe").props.disabled, true);
+  assert.equal(accountingButton(ui, "Excluir SUMASPAY del cierre consultado").props.disabled, true);
   await ui.submit();
   await editAccounting(ui);
   assert.match(textOf(ui.find("dialog")), /Todavía no se ha registrado el recaudo/);
@@ -1063,9 +1074,9 @@ test("recorded payments show in the summary without treating another financier's
   ] };
   const ui = harness({ reports: [source] });
   await ui.settle();
-  const summary = ui.nodes().find((node) => node.type === "section" && node.props["aria-label"] === "Recaudo y saldo del periodo");
+  const summary = ui.nodes().find((node) => node.props["aria-label"] === "Totales del periodo");
   assert.match(textOf(summary), /Recaudado\$\s*20Total de pagos registrados · hay financieras sin registrar/);
-  assert.match(textOf(summary), /Saldo\$\s*80Saldo parcial · financieras con recaudo registrado/);
+  assert.match(textOf(summary), /Saldo\$\s*80Cobertura parcialSaldo parcial · financieras con recaudo registrado/);
   const payjoy = ui.nodes().find((node) => node.type === "tr" && textOf(node).includes("PAYJOY"));
   assert.match(textOf(payjoy), /Sin registrar.*Pendiente/);
   assert.doesNotMatch(textOf(payjoy), /\$\s*0/);

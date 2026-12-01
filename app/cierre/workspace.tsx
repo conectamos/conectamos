@@ -52,6 +52,16 @@ const timeLabel = (value: string) => new Intl.DateTimeFormat("es-CO", {
 const dateLabel = (value: string) => new Intl.DateTimeFormat("es-CO", {
   timeZone: "America/Bogota", day: "2-digit", month: "short", year: "numeric",
 }).format(new Date(value.length === 10 ? `${value}T12:00:00Z` : value));
+const longDay = new Intl.DateTimeFormat("es-CO", {
+  timeZone: "America/Bogota", day: "2-digit", month: "long", year: "numeric",
+});
+
+function periodRange({ from, to }: CierreReport["period"]) {
+  const end = longDay.format(new Date(`${to}T12:00:00Z`));
+  if (from === to) return end;
+  if (from.slice(0, 7) === to.slice(0, 7)) return `${from.slice(-2)}–${end}`;
+  return `${longDay.format(new Date(`${from}T12:00:00Z`))} – ${end}`;
+}
 
 function queryFor(filters: CierreFilters) {
   const params = new URLSearchParams({ mode: filters.mode, sedeId: filters.sedeId });
@@ -395,7 +405,7 @@ export default function CierreWorkspace({ today, user }: {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ financial: financier.key, version: financier.accounting?.version ?? 0, ...patch }),
       }));
-      setAccountingNotice(`${financier.name}: ${patch.hidden === true ? "ocultada del informe" : patch.hidden === false ? "visible de nuevo" : "ajuste guardado"} · ${report.period.label} · ${report.scope.label}.`);
+      setAccountingNotice(`${financier.name}: ${patch.hidden === true ? "excluida del informe" : patch.hidden === false ? "incluida de nuevo" : "ajuste guardado"} · ${report.period.label} · ${report.scope.label}.`);
       setLoading(true);
       setReload((value) => value + 1);
       setDetailReload((value) => value + 1);
@@ -454,7 +464,7 @@ export default function CierreWorkspace({ today, user }: {
       { href: "/prestamos", icon: "loans", label: "Préstamos" },
       { href: "/caja", icon: "wallet", label: "Caja" },
     ] as NavigationItem[] : []),
-    { href: "/cierre", icon: "reports", label: "CIERRE" },
+    { href: "/cierre", icon: "reports", label: "Cierre" },
     ...(user.isAdmin ? [
       { href: "/dashboard/reportes", icon: "pie", label: "Reportes" },
       { href: "/dashboard/sedes", icon: "settings", label: "Configuración" },
@@ -488,6 +498,20 @@ export default function CierreWorkspace({ today, user }: {
   const recordedPaymentsTotal = report?.totals.collectedAmount ?? report?.totals.recordedPaymentsAmount ?? null;
   const recordedBalanceTotal = report?.totals.balance ?? report?.totals.recordedBalance ?? null;
   const partialRecordedBalance = report?.totals.balance == null && recordedBalanceTotal !== null;
+  const providerSync = report?.providerSync;
+  const partialCoverage = Boolean(report && pending);
+  const metrics = [
+    { label: "Total de créditos", value: count(report?.totals.units ?? null),
+      isText: report?.totals.units == null, partial: partialCoverage },
+    { label: "Valor del cierre", value: pesos(report?.totals.amount ?? null),
+      isText: report?.totals.amount == null, partial: partialCoverage,
+      note: hasCorrections ? "Incluye valores corregidos manualmente" : null },
+    { label: "Recaudado", value: recordedPesos(recordedPaymentsTotal), isText: recordedPaymentsTotal === null,
+      note: report?.totals.collectedAmount == null && recordedPaymentsTotal !== null ? "Total de pagos registrados · hay financieras sin registrar" : null },
+    { label: "Saldo", value: recordedBalanceTotal === null ? "Pendiente" : pesos(recordedBalanceTotal),
+      isText: recordedBalanceTotal === null, partial: partialCoverage && recordedBalanceTotal !== null,
+      note: partialRecordedBalance ? "Saldo parcial · financieras con recaudo registrado" : null },
+  ];
   const initials = user.name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
 
   const paymentsEditor = <section className={styles.paymentsEditor} aria-labelledby="payments-title">
@@ -518,7 +542,7 @@ export default function CierreWorkspace({ today, user }: {
     <DashboardSidebar includeCierre={true} activeHref="/cierre" coverageLabel={report?.scope.label || (user.isAdmin ? "Todas las sedes" : user.sedeName)} items={navigation} />
     <div className={styles.workspace}><main className={styles.main}>
       <header className={styles.header}>
-        <div><nav className={styles.breadcrumb} aria-label="Ruta de navegación"><Link href="/dashboard">Inicio</Link><DashboardIcon name="chevron" className="h-3 w-3 -rotate-90" /><span>CIERRE</span></nav><div className={styles.titleBlock}><span className={styles.titleIcon}><DashboardIcon name="reports" className="h-6 w-6" /></span><div><h1>CIERRE</h1><p>Créditos efectivos por financiera</p></div></div></div>
+        <div><nav className={styles.breadcrumb} aria-label="Ruta de navegación"><Link href="/dashboard">Inicio</Link><DashboardIcon name="chevron" className="h-3 w-3 -rotate-90" /><span aria-current="page">Cierre</span></nav><div className={styles.titleBlock}><span className={styles.titleIcon}><DashboardIcon name="reports" className="h-6 w-6" /></span><div><h1>Cierre</h1><p>Créditos efectivos por financiera</p></div></div></div>
         <div className={styles.headerActions}><div className={styles.identity}><span className={styles.userAvatar} aria-hidden="true">{initials}</span><span>{user.name}</span></div><button type="button" className={styles.exportButton} onClick={exportExcel} disabled={loading || exporting || !report || Boolean(savingAccounting)}><DashboardIcon name="download" className="h-4 w-4" />{exporting ? "Exportando…" : "Exportar Excel"}</button></div>
       </header>
       {exportError && <p className={styles.exportError} role="alert">{exportError}</p>}
@@ -535,55 +559,164 @@ export default function CierreWorkspace({ today, user }: {
           <option value="TODAS">Todas las sedes</option>{options.sedes.map((sede) => <option key={sede.id} value={sede.id}>{sede.nombre}</option>)}
         </select> : <span className={styles.lockedScope}><DashboardIcon name="store" className="h-4 w-4" />{user.sedeName}</span>}</label>
         <button type="submit" className={styles.primaryButton} disabled={loading || invalidRange}><DashboardIcon name="search" className="h-4 w-4" />{loading ? "Consultando…" : "Consultar"}</button>
-        <div className={styles.filterNote}><span><DashboardIcon name="clock" className="h-3 w-3" />Hora de Colombia{filters.mode === "week" ? " · Lunes a domingo" : ""}</span>{unapplied && <span className={styles.unappliedNote}>Filtros sin aplicar · pulsa Consultar</span>}</div>
+        {(filters.mode === "week" || unapplied) && <div className={styles.filterNote}>
+          {filters.mode === "week" && <span><DashboardIcon name="calendar" className="h-3 w-3" />Lunes a domingo</span>}
+          {unapplied && <span className={styles.unappliedNote}>Filtros sin aplicar · pulsa Consultar</span>}
+        </div>}
         {invalidRange && <p id="range-error" className={styles.formError} role="alert">La fecha inicial debe ser anterior o igual a la fecha final.</p>}
       </form>
 
       {error ? <div className={styles.error} role="alert"><div><strong>No fue posible cargar el cierre</strong><p>{error}</p></div><button type="button" className={styles.secondaryButton} onClick={() => loadReport()}>Reintentar</button></div> : <div aria-busy={loading}>
-        <div className={styles.reportContext}>
-          <div><p className={styles.eyebrow}>Resumen del periodo</p><div className={styles.periodHeading}><h2>{report?.period.label || "Consultando periodo…"}</h2>{report && <span className={styles.scopeLabel}><DashboardIcon name="store" className="h-4 w-4" />{report.scope.label}</span>}</div></div>
-          <span className={styles.queryResult} role="status"><DashboardIcon name={loading || refreshing ? "refresh" : "search"} className="h-4 w-4" />{loading ? "Consultando el periodo seleccionado…" : refreshing ? "Actualizando los datos del periodo…" : checkedAt ? <>Consulta finalizada · <time dateTime={checkedAt}>{timeLabel(checkedAt)}</time></> : null}</span>
-        </div>
         {refreshError && <p className={styles.refreshError} role="alert">No se pudo actualizar el cierre. Se conservan los últimos datos y se reintentará automáticamente. <span>{refreshError}</span></p>}
-        <section className={styles.metrics} aria-label="Totales del periodo">
-          <div className={styles.metric}><div className={styles.metricHeading}><span className={styles.metricIcon}><DashboardIcon name="document" className="h-5 w-5" /></span><h3>Total de créditos</h3></div><p className={styles.metricValue}>{loading ? "—" : count(report?.totals.units ?? null)}</p><span className={styles.metricDetail}>{pending ? "Total parcial" : "Créditos efectivos"}</span></div>
-          <div className={styles.metric}><div className={styles.metricHeading}><span className={styles.metricIcon}><DashboardIcon name="wallet" className="h-5 w-5" /></span><h3>Valor total del cierre</h3><span className={styles.currency}>COP</span></div><p className={styles.metricValue}>{loading ? "—" : pesos(report?.totals.amount ?? null)}</p><span className={styles.metricDetail}>{hasCorrections ? "Incluye valores corregidos manualmente" : pending ? "Total parcial" : "Importe real financiado"}</span></div>
-        </section>
-        <section className={styles.accountingTotals} aria-label="Recaudo y saldo del periodo">
-          <div><span>Recaudado</span><strong>{loading ? "—" : recordedPesos(recordedPaymentsTotal)}</strong><small>Total de pagos registrados{report?.totals.collectedAmount == null && recordedPaymentsTotal !== null && " · hay financieras sin registrar"}</small></div>
-          <div><span>Saldo</span><strong>{loading ? "—" : recordedBalanceTotal === null ? "Pendiente" : pesos(recordedBalanceTotal)}</strong><small>{partialRecordedBalance ? "Saldo parcial · financieras con recaudo registrado" : "Valor del cierre − recaudado"}</small></div>
+        <section className={styles.summaryCard} aria-labelledby="period-title">
+          <div className={styles.reportContext}>
+            <div className={styles.periodHeading}>
+              <DashboardIcon name="calendar" className={styles.periodIcon} />
+              <h2 id="period-title">{report ? periodRange(report.period) : "Consultando periodo…"}</h2>
+              {report && <span className={styles.scopeLabel}><DashboardIcon name="store" className="h-4 w-4" />{report.scope.label}</span>}
+            </div>
+            <span className={styles.queryResult} role="status">
+              <DashboardIcon name={loading || refreshing ? "refresh" : "clock"} className="h-4 w-4" />
+              {loading ? "Consultando el periodo seleccionado…" : refreshing ? "Actualizando los datos del periodo…" : checkedAt && <>
+                Consulta finalizada · <time dateTime={checkedAt}>{timeLabel(checkedAt)}</time> · Hora de Colombia
+              </>}
+            </span>
+          </div>
+          <div className={styles.metrics} role="group" aria-label="Totales del periodo">
+            {metrics.map((metric) => <div className={styles.metric} key={metric.label}>
+              <h3>{metric.label}</h3>
+              <p className={`${styles.metricValue}${!loading && metric.isText ? ` ${styles.metricText}` : ""}`}>{loading ? "—" : metric.value}</p>
+              {metric.partial && <Completeness complete={false} />}
+              {metric.note && <span className={styles.metricDetail}>{metric.note}</span>}
+            </div>)}
+          </div>
+          {report && loadingSales && <div className={styles.queryFeedback} role="status">
+            <span>{syncMessage} El cierre se actualiza automáticamente.</span>
+            {noLoadedCredits && <span>Todavía no hay créditos cargados; los totales aparecerán a medida que avance la carga.</span>}
+          </div>}
+          {report && <details className={styles.sources}>
+            <summary>
+              <span className={styles.sourceSummary}>
+                {providerSync && providerSync.total > 0
+                  ? `${count(providerSync.consulted ?? providerSync.reviewed)} de ${count(providerSync.total)} referencias conocidas consultadas`
+                  : report.complete ? "Periodo completo" : providerSync ? providerProgress(providerSync) : "Cobertura sujeta a las fuentes disponibles."}
+              </span>
+              <span className={styles.sourceToggle}><DashboardIcon name="document" className="h-4 w-4" />Fuentes y cobertura<DashboardIcon name="chevron" className="h-4 w-4" /></span>
+            </summary>
+            <div className={styles.sourceDetails}>
+              {providerSync && <ProviderActivity sync={providerSync} compact />}
+              {syncingProviders && <p className={styles.syncNote}>Se actualiza automáticamente.</p>}
+              {!loadingSales && noLoadedCredits && pending && <p>No hay créditos confirmados en las fuentes disponibles para este periodo.</p>}
+              <div className={styles.sourcesList}>{report.financiers.map((financier) => {
+                const sync = financier.providerSync;
+                const progress = sourceReadProgress(financier);
+                const limitation = financier.limitation || sync?.limitation;
+                return <article key={financier.key}>
+                  <div className={styles.sourceHeading}><strong>{financier.name}</strong><span>{sourceCoverage(financier)}</span></div>
+                  <p>{totalSource(financier)}</p>
+                  {progress && <p>{progress}</p>}
+                  {sync && <>
+                    <p>{providerProgress(sync)}</p>
+                    <p>Consultas en cola: {count(sync.queued)} · Con errores: {count(sync.errors)}</p>
+                    <ActivityFacts sync={sync} />
+                    <ProviderReasons sync={sync} />
+                  </>}
+                  {limitation && <p className={styles.sourceLimitation}>{limitation}</p>}
+                </article>;
+              })}</div>
+            </div>
+          </details>}
         </section>
         {accountingNotice && <p className={styles.accountingNotice} role="status">{accountingNotice}</p>}
         {accountingError && !editing && <p className={styles.exportError} role="alert">{accountingError}</p>}
-        {report && <div className={styles.coverageBar}><Completeness complete={report.complete} label={report.coverageLabel} /><div className={styles.queryFeedback} role="status" aria-live="polite" aria-atomic="true">
-          {loadingSales ? <span>{syncMessage} El cierre se actualiza automáticamente.</span> : <span>{pending ? providerProgress(report.providerSync) : "Créditos confirmados en las fuentes disponibles."}{syncingProviders && " Se actualiza automáticamente."}</span>}
-          {noLoadedCredits && pending && <span>{loadingSales ? "Todavía no hay créditos cargados; los totales aparecerán a medida que avance la carga." : "No hay créditos confirmados en las fuentes disponibles para este periodo."}</span>}
-        </div><details className={styles.sources}><summary><DashboardIcon name="database" className="h-4 w-4" />Fuentes y cobertura<DashboardIcon name="chevron" className="h-4 w-4" /></summary><div className={styles.sourceDetails}>{report.financiers.map((financier) => <div key={financier.key}>
-          <div className={styles.sourceHeading}><strong>{financier.name}</strong><span>{sourceCoverage(financier)}</span></div><p>{totalSource(financier)}</p>
-          {sourceReadProgress(financier) && <p>{sourceReadProgress(financier)}</p>}
-          {financier.providerSync && <><p>{providerProgress(financier.providerSync)}</p><ProviderReasons sync={financier.providerSync} /></>}
-          {financier.limitation && <p className={styles.sourceLimitation}>{financier.limitation}</p>}
-        </div>)}</div></details></div>}
-        {report?.providerSync?.enabled && <ProviderActivity sync={report.providerSync} />}
+
         <section className={styles.panel} aria-labelledby="financiers-title">
-          <div className={styles.panelHeader}><div className={styles.panelTitle}><h2 id="financiers-title">Créditos por financiera</h2>{report && <span className={styles.countBadge}>{count(report.financiers.length)}</span>}</div><p>Selecciona una financiera para ver el detalle.</p></div>
-          {report?.options.canEditAccounting && <p className={styles.accountingHint}>Los ajustes y las financieras ocultas se guardan para este periodo y sede. La X excluye la financiera de los totales y del Excel.</p>}
-          <div className={styles.tableScroll} tabIndex={0} role="region" aria-label="Consolidado por financiera">
-            <table className={`${styles.table} ${styles.accountingTable}`}><thead><tr><th scope="col">Financiera</th><th scope="col">Unidades de créditos</th><th scope="col">Valor de los créditos</th><th scope="col">Recaudado</th><th scope="col">Saldo</th>{report?.options.canEditAccounting && <th scope="col">Acciones</th>}</tr></thead><tbody>
-              {loading ? <tr><td colSpan={report?.options.canEditAccounting ? 6 : 5} className={styles.empty} role="status">Cargando créditos registrados…</td></tr> : report?.financiers.length ? report.financiers.map((financier) => <tr key={financier.key}>
-                <th scope="row"><button type="button" className={styles.financierButton} onClick={(event) => openDetail(financier, event.currentTarget)} aria-haspopup="dialog"><span className={styles.financierAvatar} aria-hidden="true">{financier.name.replace(/[^A-Z]/gi, "").slice(0, 2)}</span><span className={styles.financierCopy}><span className={styles.financierName}><strong>{financier.name}</strong><span className={`${styles.rowStatus} ${financier.complete ? styles.rowComplete : styles.rowPending}`}>{sourceCoverage(financier)}</span></span><span className={styles.source}>{totalSource(financier)}</span>
-                  {(financier.reconciliation || financier.providerSync?.enabled) && <span className={styles.source}>{sourceReadProgress(financier)}</span>}
-                </span><DashboardIcon name="chevron" className="h-4 w-4 -rotate-90" /></button></th>
-                <td><strong className={financier.units === null ? styles.unknownValue : styles.unitsValue}>{count(financier.units)}</strong></td>
-                <td><strong className={financier.amount === null ? styles.unknownValue : styles.amountValue}>{pesos(financier.amount)}</strong></td>
-                <td><strong className={financier.collectedAmount == null ? styles.unknownValue : styles.amountValue}>{recordedPesos(financier.collectedAmount)}</strong>{report.options.canEditAccounting && <button type="button" className={styles.paymentsButton} disabled={accountingDisabled} onClick={(event) => openAccounting(financier, event.currentTarget, true)} aria-label={`Pagos recibidos de ${financier.name}`} aria-haspopup="dialog">Pagos recibidos{receivedPayments(financier.accounting).length > 0 && ` (${count(receivedPayments(financier.accounting).length)})`}</button>}</td>
-                <td><strong className={financier.balance == null ? styles.unknownValue : styles.amountValue}>{financier.balance == null ? "Pendiente" : pesos(financier.balance)}</strong></td>
-                {report.options.canEditAccounting && <td><div className={styles.rowActions}><button type="button" className={styles.editButton} disabled={accountingDisabled} onClick={(event) => openAccounting(financier, event.currentTarget)} aria-label={`Editar valores de ${financier.name}`} aria-haspopup="dialog">Editar</button><button type="button" className={styles.hideButton} disabled={accountingDisabled} onClick={() => { void persistAccounting(financier, { hidden: true }); }} aria-label={`Ocultar ${financier.name} de este informe`} title={`Ocultar ${financier.name} de este informe`}><DashboardIcon name="close" className="h-4 w-4" /></button></div></td>}
-              </tr>) : <tr><td colSpan={report?.options.canEditAccounting ? 6 : 5} className={styles.empty}>{hiddenFinanciers.length ? <>Todas las financieras están ocultas para este periodo.{report?.options.canEditAccounting && " Puedes volver a mostrarlas abajo."}</> : <>No hay créditos efectivos registrados para este periodo.{pending && " La cobertura de las fuentes es parcial."}</>}</td></tr>}
-            </tbody>{report && <tfoot><tr><th scope="row">Total visible{pending && <span className={styles.partial}>Cobertura parcial{hasCorrections ? " · incluye ajustes manuales" : " · totales confirmados"}</span>}</th><td>{count(report.totals.units)}</td><td>{pesos(report.totals.amount)}</td><td>{recordedPesos(report.totals.collectedAmount)}</td><td>{report.totals.balance == null ? "Pendiente" : pesos(report.totals.balance)}</td>{report.options.canEditAccounting && <td />}</tr></tfoot>}</table>
+          <div className={styles.panelHeader}>
+            <h2 id="financiers-title">Créditos por financiera</h2>
+            {report?.options.canEditAccounting && <p>Los ajustes se guardan para el periodo y la sede consultados.</p>}
           </div>
-          {hiddenFinanciers.length > 0 && <details className={styles.hiddenFinanciers}><summary>Financieras ocultas ({count(hiddenFinanciers.length)})</summary><p>No se incluyen en este informe ni en sus totales o exportación.</p><ul>{hiddenFinanciers.map((financier) => <li key={financier.key}><span>{financier.name}</span>{report?.options.canEditAccounting && <button type="button" className={styles.secondaryButton} disabled={accountingDisabled} onClick={() => { void persistAccounting(financier, { hidden: false }); }} aria-label={`Mostrar ${financier.name} en este informe`}>Volver a mostrar</button>}</li>)}</ul></details>}
-          <footer className={styles.panelFooter}><span><DashboardIcon name="clock" className="h-4 w-4" />Última actualización: {report?.lastUpdatedAt ? dateTime(report.lastUpdatedAt) : "pendiente"}</span><span><DashboardIcon name="document" className="h-4 w-4" />Créditos efectivos · valores en COP</span></footer>
+          <div className={styles.tableScroll} role="region" aria-label="Consolidado por financiera">
+            <table className={`${styles.table} ${styles.accountingTable}`} role="table">
+              <thead role="rowgroup"><tr role="row">
+                <th scope="col" role="columnheader">Financiera</th>
+                <th scope="col" role="columnheader">Créditos</th>
+                <th scope="col" role="columnheader">Valor de los créditos</th>
+                <th scope="col" role="columnheader">Recaudado</th>
+                <th scope="col" role="columnheader">Saldo</th>
+                {report?.options.canEditAccounting && <th scope="col" role="columnheader">Acciones</th>}
+              </tr></thead>
+              <tbody role="rowgroup">
+                {loading ? <tr role="row"><td colSpan={report?.options.canEditAccounting ? 6 : 5} className={styles.empty} role="cell"><span role="status">Cargando créditos registrados…</span></td></tr>
+                  : report?.financiers.length ? report.financiers.map((financier) => <tr key={financier.key} role="row">
+                    <th scope="row" role="rowheader">
+                      <button type="button" className={styles.financierButton} onClick={(event) => openDetail(financier, event.currentTarget)} aria-haspopup="dialog">
+                        <span className={styles.financierAvatar} aria-hidden="true">{financier.name.replace(/[^A-Z]/gi, "").slice(0, 2)}</span>
+                        <span className={styles.financierCopy}><span className={styles.financierName}>
+                          <strong>{financier.name}</strong>
+                          <span className={`${styles.rowStatus} ${financier.complete ? styles.rowComplete : styles.rowPending}`}>{financier.complete ? "Completo" : "Cobertura parcial"}</span>
+                        </span></span>
+                        <DashboardIcon name="chevron" className="h-4 w-4 -rotate-90" />
+                      </button>
+                    </th>
+                    <td role="cell">
+                      <span className={styles.cellLabel} aria-hidden="true">Créditos</span>
+                      <strong className={financier.units === null ? styles.unknownValue : styles.unitsValue}>{count(financier.units)}</strong>
+                    </td>
+                    <td role="cell">
+                      <span className={styles.cellLabel} aria-hidden="true">Valor de los créditos</span>
+                      <strong className={financier.amount === null ? styles.unknownValue : styles.amountValue}>{pesos(financier.amount)}</strong>
+                    </td>
+                    <td role="cell">
+                      <span className={styles.cellLabel} aria-hidden="true">Recaudado</span>
+                      <strong className={financier.collectedAmount == null ? styles.unknownValue : styles.amountValue}>{recordedPesos(financier.collectedAmount)}</strong>
+                      {report.options.canEditAccounting && <button type="button" className={styles.paymentsButton} disabled={accountingDisabled}
+                        onClick={(event) => openAccounting(financier, event.currentTarget, true)} aria-label={`Pagos recibidos de ${financier.name}`} aria-haspopup="dialog">
+                        Pagos recibidos{receivedPayments(financier.accounting).length > 0 && ` (${count(receivedPayments(financier.accounting).length)})`}
+                      </button>}
+                    </td>
+                    <td role="cell">
+                      <span className={styles.cellLabel} aria-hidden="true">Saldo</span>
+                      <strong className={financier.balance == null ? styles.unknownValue : styles.amountValue}>{financier.balance == null ? "Pendiente" : pesos(financier.balance)}</strong>
+                    </td>
+                    {report.options.canEditAccounting && <td role="cell"><div className={styles.rowActions}>
+                      <button type="button" className={styles.editButton} disabled={accountingDisabled}
+                        onClick={(event) => openAccounting(financier, event.currentTarget)} aria-label={`Editar valores de ${financier.name}`} aria-haspopup="dialog">Editar</button>
+                      <button type="button" className={styles.hideButton} disabled={accountingDisabled}
+                        onClick={() => { void persistAccounting(financier, { hidden: true }); }}
+                        aria-label={`Excluir ${financier.name} del cierre consultado`} title={`Excluir ${financier.name} del cierre consultado`}>
+                        <DashboardIcon name="close" className="h-4 w-4" />
+                      </button>
+                    </div></td>}
+                  </tr>) : <tr role="row">
+                    <td colSpan={report?.options.canEditAccounting ? 6 : 5} className={styles.empty} role="cell">
+                      {hiddenFinanciers.length ? "Todas las financieras están excluidas para este periodo y sede."
+                        : `No hay créditos efectivos registrados para este periodo.${pending ? " La cobertura de las fuentes es parcial." : ""}`}
+                    </td>
+                  </tr>}
+              </tbody>
+              {report && <tfoot role="rowgroup"><tr role="row">
+                <th scope="row" role="rowheader">Total visible{pending && <span className={styles.partial}>Cobertura parcial</span>}</th>
+                <td role="cell"><span className={styles.cellLabel} aria-hidden="true">Créditos</span>{count(report.totals.units)}</td>
+                <td role="cell"><span className={styles.cellLabel} aria-hidden="true">Valor de los créditos</span>{pesos(report.totals.amount)}</td>
+                <td role="cell"><span className={styles.cellLabel} aria-hidden="true">Recaudado</span>{recordedPesos(report.totals.collectedAmount)}</td>
+                <td role="cell"><span className={styles.cellLabel} aria-hidden="true">Saldo</span>{report.totals.balance == null ? "Pendiente" : pesos(report.totals.balance)}</td>
+                {report.options.canEditAccounting && <td role="cell" />}
+              </tr></tfoot>}
+            </table>
+          </div>
+          {hiddenFinanciers.length > 0 && <details className={styles.hiddenFinanciers}>
+            <summary>Financieras excluidas ({count(hiddenFinanciers.length)})</summary>
+            <p>La exclusión se aplica a los totales y al Excel del periodo y sede consultados.</p>
+            <ul>{hiddenFinanciers.map((financier) => <li key={financier.key}>
+              <span>{financier.name}</span>
+              {report?.options.canEditAccounting && <button type="button" className={styles.secondaryButton} disabled={accountingDisabled}
+                onClick={() => { void persistAccounting(financier, { hidden: false }); }} aria-label={`Mostrar ${financier.name} en este informe`}>Volver a incluir</button>}
+            </li>)}</ul>
+          </details>}
+          <footer className={styles.panelFooter}>
+            <span><DashboardIcon name="clock" className="h-4 w-4" />Última actualización: {report?.lastUpdatedAt ? dateTime(report.lastUpdatedAt) : "pendiente"}</span>
+            <span>Valores en COP</span>
+          </footer>
         </section>
       </div>}
     </main></div>
