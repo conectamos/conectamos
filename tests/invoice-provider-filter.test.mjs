@@ -14,7 +14,7 @@ function row(id, providerId, changes = {}) {
     providerNormalized: providerId === 1 ? "PROVEEDOR ALFA ANTERIOR" : catalog.find(item => item.id === providerId).nameNormalized,
     date: date("2026-11-01"), amount: "100.29", paidAmount: "10.10", ...changes });
 }
-function fixture(session = admin) {
+function fixture(session = admin, extraRows = []) {
   const pending = Array.from({ length: 12 }, (_, i) => row(i + 1, 1, {
     number: `DEUDA-${i + 1}`, numberNormalized: `DEUDA-${i + 1}`,
     date: date(i % 2 ? "2025-12-01" : "2026-11-01"),
@@ -31,6 +31,7 @@ function fixture(session = admin) {
     row(302, 3, { deletedAt: date("2026-11-17") }),
     row(303, 3, { deletedAt: date("2026-10-31"), date: date("2026-10-31") }),
     row(105, 1, { deletedAt: date("2026-11-17"), amount: "9999.00", paidAmount: "0.00" }),
+    ...extraRows,
   ] });
   const loader = modules(db.prisma, { session, mocks: { "@/lib/credit-date-utils": { getDateKeyInColombia: () => "2026-11-18" } } });
   const service = loader.load("lib/invoice-payments.ts");
@@ -106,6 +107,53 @@ test("IDs inválidos o duplicados se rechazan antes de consultar facturas o cat�
   for (const query of ["providerId=0", "providerId=-1", "providerId=%2B1", "providerId=1.1", "providerId=1e0", "providerId=%201", "providerId=abc", "providerId=2147483648", "providerId=1&providerId=2", "providerId=&providerId=1"]) {
     await assert.rejects(x.read(`month=2026-11&${query}`), error => error.status === 400, query);
     await assert.rejects(x.service.readDeletedAdministrativeInvoices(new URLSearchParams(`month=2026-11&${query}`), admin), error => error.status === 400, query);
+  }
+  assert.equal(x.db.calls.length, 0);
+});
+
+test("la ruta pagina pendientes, pagadas y eliminadas de 20 o 50 sin cambiar filtros ni totales", async () => {
+  const groups = [
+    { date: date("2025-10-01") },
+    { date: date("2025-10-01"), status: "PAGADA", paidDate: date("2026-11-19"), paidAmount: "100.29" },
+    { deletedAt: date("2026-12-02") },
+  ].map((changes, group) => Array.from({ length: 52 }, (_, index) => {
+    const id = 1000 + group * 100 + index;
+    return row(id, 1, { ...changes, number: `LOTE-${id}`, numberNormalized: `LOTE-${id}`, dueDate: index === 51 ? null : date("2026-12-01") });
+  }));
+  const x = fixture(admin, [...groups.flat(), row(2000, 2, { number: "LOTE-OTRO", numberNormalized: "LOTE-OTRO" })]);
+  const route = x.loader.load("app/api/pago-facturas/route.ts");
+  const filters = "month=2026-11&providerId=1&search=LOTE";
+  const legacy = await x.read(filters);
+  assert.equal(legacy.pending.pageSize, 10);
+  for (const size of [20, 50]) {
+    const activeResponse = await route.GET(new Request(`https://conectamos.test/api/pago-facturas?${filters}&pageSize=${size}&pendingPage=2`));
+    assert.equal(activeResponse.status, 200);
+    const active = await activeResponse.json();
+    assert.deepEqual(active.summary, legacy.summary);
+    assert.equal(active.summary.invoiceCount, 104);
+    const deletedResponse = await route.GET(new Request(`https://conectamos.test/api/pago-facturas?${filters}&pageSize=${size}&deleted=1&page=2`));
+    assert.equal(deletedResponse.status, 200);
+    const deleted = await deletedResponse.json();
+    for (const [index, page] of [active.pending, active.paid, deleted].entries()) {
+      const expectedPage = index === 1 ? 1 : 2;
+      const start = (expectedPage - 1) * size;
+      assert.equal(page.page, expectedPage);
+      assert.equal(page.pageSize, size);
+      assert.equal(page.total, 52);
+      assert.equal(page.pages, Math.ceil(52 / size));
+      assert.deepEqual(page.items.map(item => item.id), groups[index].slice(start, start + size).map(item => item.id));
+    }
+  }
+});
+
+test("tamaños de página inválidos o duplicados se rechazan sin consultar la base", async () => {
+  const x = fixture();
+  const route = x.loader.load("app/api/pago-facturas/route.ts");
+  for (const filter of ["pageSize=", "pageSize=10", "pageSize=21", "pageSize=020", "pageSize=20.0", "pageSize=50%20", "pageSize=20&pageSize=50", "pageSize=20&pageSize=20"]) {
+    for (const group of ["", "&deleted=1"]) {
+      const response = await route.GET(new Request(`https://conectamos.test/api/pago-facturas?month=2026-11&${filter}${group}`));
+      assert.equal(response.status, 400, filter);
+    }
   }
   assert.equal(x.db.calls.length, 0);
 });

@@ -32,10 +32,12 @@ export type InvoicePayment = {
 
 export type InvoiceDetail = InvoiceItem & { payments: InvoicePayment[] };
 
+export type InvoicePageSize = 20 | 50;
+
 export type InvoicePage = {
   items: InvoiceItem[];
   page: number;
-  pageSize: 10;
+  pageSize: 10 | InvoicePageSize;
   total: number;
   pages: number;
   providerOptions?: InvoiceProviderOption[];

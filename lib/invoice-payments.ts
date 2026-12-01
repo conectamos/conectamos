@@ -26,7 +26,8 @@ export type AdministrativeInvoice = {
   dueDate: string | null; paidDate: string | null; dueStatus: InvoiceDueStatus; deletedAt: string | null; deletedBy: string | null;
   balance: number; status: "PENDIENTE" | "PAGADA"; paymentCount: number; version: number;
 };
-const PAGE_SIZE = 10;
+const DEFAULT_PAGE_SIZE = 10;
+const ALERT_ITEM_LIMIT = 10;
 const MAX_CENTS = 99_999_999_999_999;
 
 export function assertInvoicePaymentsAccess(session: InvoiceSession | null | undefined): asserts session is InvoiceSession {
@@ -188,6 +189,12 @@ function invoiceListFilters(params: URLSearchParams) {
   if (!/^\d{4}-\d{2}$/.test(month)) throw new InvoicePaymentsError("Selecciona un mes válido.");
   const from = validDate(`${month}-01`);
   const until = new Date(from); until.setUTCMonth(until.getUTCMonth() + 1);
+  const pageSizes = params.getAll("pageSize");
+  const [requestedSize] = pageSizes;
+  if (pageSizes.length > 1 || (requestedSize !== undefined && requestedSize !== "20" && requestedSize !== "50")) {
+    throw new InvoicePaymentsError("Selecciona 20 o 50 facturas por página.");
+  }
+  const pageSize = requestedSize === undefined ? DEFAULT_PAGE_SIZE : Number(requestedSize);
   const providerValues = params.getAll("providerId");
   if (providerValues.length > 1) throw new InvoicePaymentsError("Selecciona un proveedor válido.");
   const providerValue = providerValues[0] || "";
@@ -203,7 +210,7 @@ function invoiceListFilters(params: URLSearchParams) {
     ...(providerId === null ? {} : { providerId }),
   };
   const where: Prisma.FacturaAdministrativaWhereInput = { date: { gte: from, lt: until }, ...searchWhere };
-  return { today, month, where, searchWhere, from, until };
+  return { today, month, where, searchWhere, from, until, pageSize };
 }
 
 function invoiceProviderOptions(tx: Prisma.TransactionClient) {
@@ -215,7 +222,7 @@ function invoiceProviderOptions(tx: Prisma.TransactionClient) {
 
 export async function readInvoicePayments(params: URLSearchParams, session: InvoiceSession | null) {
   assertInvoicePaymentsAccess(session);
-  const { today, month, searchWhere, from, until } = invoiceListFilters(params);
+  const { today, month, searchWhere, from, until, pageSize } = invoiceListFilters(params);
   const pendingPage = pageNumber(params, "pendingPage");
   const paidPage = pageNumber(params, "paidPage");
   const pendingWhere = { ...searchWhere, deletedAt: null, status: "PENDIENTE" };
@@ -237,12 +244,12 @@ export async function readInvoicePayments(params: URLSearchParams, session: Invo
       tx.facturaAdministrativa.count({ where: { ...searchWhere, deletedAt: null, status: "PAGADA", paidDate: null } }),
     ]);
     async function group(status: "PENDIENTE" | "PAGADA", requested: number, total: number) {
-      const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+      const pages = Math.max(1, Math.ceil(total / pageSize));
       const page = Math.min(requested, pages);
       const rows = await tx.facturaAdministrativa.findMany({ where: status === "PENDIENTE" ? pendingWhere : paidWhere,
-        orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { date: "asc" }, { id: "asc" }], skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE,
+        orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { date: "asc" }, { id: "asc" }], skip: (page - 1) * pageSize, take: pageSize,
         include: { _count: { select: { payments: true } } } });
-      return { items: rows.map((row) => invoiceDto(row, row._count.payments, today)), page, pageSize: PAGE_SIZE, total, pages };
+      return { items: rows.map((row) => invoiceDto(row, row._count.payments, today)), page, pageSize, total, pages };
     }
     const [pending, paid] = await Promise.all([group("PENDIENTE", pendingPage, pendingCount), group("PAGADA", paidPage, paidCount)]);
     // Decimal aggregate strings may exceed the per-invoice limit, so sum values
@@ -287,21 +294,21 @@ export async function readInvoiceAlerts(session: InvoiceSession | null) {
   // A new day or any edit/payment must expose the changed state to the user.
   const fingerprint = digest({ today, invoices: entries.map(({ id, version, dueStatus }) => ({ id, version, dueStatus })) });
   return { today, counts, total: rows.length, balance: Number(balanceCents) / 100,
-    items: entries.slice(0, PAGE_SIZE), more: rows.length > PAGE_SIZE, fingerprint };
+    items: entries.slice(0, ALERT_ITEM_LIMIT), more: rows.length > ALERT_ITEM_LIMIT, fingerprint };
 }
 
 export async function readDeletedAdministrativeInvoices(params: URLSearchParams, session: InvoiceSession | null) {
   assertInvoicePaymentsAccess(session);
-  const { where: monthWhere, today } = invoiceListFilters(params);
+  const { where: monthWhere, today, pageSize } = invoiceListFilters(params);
   const requestedPage = pageNumber(params, "page");
   const where = { ...monthWhere, deletedAt: { not: null } };
   return prisma.$transaction(async (tx) => {
     const [total, providerOptions] = await Promise.all([tx.facturaAdministrativa.count({ where }), invoiceProviderOptions(tx)]);
-    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const pages = Math.max(1, Math.ceil(total / pageSize));
     const page = Math.min(requestedPage, pages);
     const rows = await tx.facturaAdministrativa.findMany({ where, orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { date: "asc" }, { id: "asc" }],
-      skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE, include: { _count: { select: { payments: true } } } });
-    return { items: rows.map((row) => invoiceDto(row, row._count.payments, today)), page, pageSize: PAGE_SIZE, total, pages, providerOptions };
+      skip: (page - 1) * pageSize, take: pageSize, include: { _count: { select: { payments: true } } } });
+    return { items: rows.map((row) => invoiceDto(row, row._count.payments, today)), page, pageSize, total, pages, providerOptions };
   }, { isolationLevel: "RepeatableRead", timeout: 20_000 });
 }
 

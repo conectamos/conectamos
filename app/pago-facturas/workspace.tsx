@@ -6,7 +6,7 @@ import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import { DashboardSidebar, type NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
 import { formatoPesos } from "@/lib/monthly-reports-view";
 import { triggerLiveRefresh } from "@/lib/use-live-refresh";
-import type { InvoiceDetail, InvoiceItem, InvoicePage, InvoicePayment, InvoiceProvider, InvoiceProviderOption, InvoiceReport } from "./types";
+import type { InvoiceDetail, InvoiceItem, InvoicePage, InvoicePageSize, InvoicePayment, InvoiceProvider, InvoiceProviderOption, InvoiceReport } from "./types";
 import InvoiceReminderStatus from "./reminder-status";
 import styles from "./pago-facturas.module.css";
 
@@ -166,6 +166,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   const [filters, setFilters] = useState({ month: today.slice(0, 7), search: "", providerId: "" });
   const [applied, setApplied] = useState(filters);
   const [providerOptions, setProviderOptions] = useState<InvoiceProviderOption[]>([]);
+  const [pageSize, setPageSize] = useState<InvoicePageSize>(20);
   const [pendingPage, setPendingPage] = useState(1);
   const [paidPage, setPaidPage] = useState(1);
   const [report, setReport] = useState<InvoiceReport | null>(null);
@@ -209,10 +210,16 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   const modalInvoiceId = modal && "invoice" in modal ? modal.invoice.id : null;
   const attachingReceipt = modalKind === "history" && attachmentPaymentId !== null;
   const locked = saving || uncertain;
-  const query = new URLSearchParams({ month: applied.month, search: applied.search, pendingPage: String(pendingPage), paidPage: String(paidPage), providerId: applied.providerId }).toString();
+  const query = new URLSearchParams({
+    month: applied.month, search: applied.search, pendingPage: String(pendingPage), paidPage: String(paidPage),
+    providerId: applied.providerId, pageSize: String(pageSize),
+  }).toString();
   const filterByMonth = activeTab !== "pending";
   const unapplied = (filterByMonth && filters.month !== applied.month) || filters.search.trim() !== applied.search || filters.providerId !== applied.providerId;
-  const deletedQuery = new URLSearchParams({ deleted: "1", month: applied.month, search: applied.search, page: String(deletedPage), providerId: applied.providerId }).toString();
+  const deletedQuery = new URLSearchParams({
+    deleted: "1", month: applied.month, search: applied.search, page: String(deletedPage),
+    providerId: applied.providerId, pageSize: String(pageSize),
+  }).toString();
   const needsProviders = modalKind === "create" || modalKind === "edit" || modalKind === "providers";
 
   useEffect(() => {
@@ -283,6 +290,13 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
     }
     if (kind === "pending") setPendingPage(page); else setPaidPage(page);
     setLoading(true); setLoadError("");
+  }
+  function changePageSize(size: InvoicePageSize) {
+    if (size === pageSize) return;
+    setPageSize(size);
+    setPendingPage(1); setPaidPage(1); setDeletedPage(1);
+    setReport(null); setDeletedReport(null);
+    refreshReport();
   }
   function tabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     let nextIndex: number;
@@ -484,6 +498,12 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
               <input type="search" value={filters.search} maxLength={160} placeholder="Número de factura o proveedor" onChange={(event) => setFilters((value) => ({ ...value, search: event.target.value }))} />
             </span>
           </label>
+          <label className={styles.pageSize}>Registros por página
+            <select value={pageSize} onChange={(event) => changePageSize(event.target.value === "50" ? 50 : 20)}>
+              <option value={20}>20</option>
+              <option value={50}>50</option>
+            </select>
+          </label>
           <button type="submit" className={styles.secondaryButton} disabled={loading}>Consultar</button>
           <p className={styles.filterNote}>
             {activeTab === "pending" ? "Pendientes de todos los meses." : activeTab === "paid" ? `Pagadas por fecha de pago en ${paidPeriod}.` : `Eliminadas por fecha de factura en ${monthLabel(applied.month)}.`}
@@ -502,7 +522,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
           <p>{deletedError}{deletedReport && " Se conservan los últimos datos consultados."}</p>
           <button type="button" className={styles.secondaryButton} onClick={refreshReport} disabled={deletedLoading}>Reintentar consulta de eliminadas</button>
         </div>}
-        <InvoiceTable tab={activeTab} page={activePage} loading={activeLoading} failed={Boolean(activeError)}
+        <InvoiceTable tab={activeTab} page={activePage?.pageSize === pageSize ? activePage : undefined} loading={activeLoading} failed={Boolean(activeError)}
           onPage={(page) => changePage(activeTab, page)}
           onDetail={(invoice, trigger) => openInvoice("history", invoice, trigger)}
           onRestore={(invoice, trigger) => openInvoice("restore", invoice, trigger)} />

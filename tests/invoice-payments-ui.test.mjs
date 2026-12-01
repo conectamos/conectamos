@@ -79,7 +79,12 @@ function harness({ invoices = [invoice(1)], providers: seededProviders, postOutc
     const pending = selected.filter((item) => item.balance > 0);
     const paid = selected.filter((item) => item.balance === 0);
     const sum = (key) => selected.reduce((cents, item) => cents + Math.round(item[key] * 100), 0) / 100;
-    function page(items, field) { const pages = Math.max(1, Math.ceil(items.length / 10)); const number = Math.max(1,Math.min(pages, Number(url.searchParams.get(field))||1)); return { items: structuredClone(items.slice((number - 1) * 10, number * 10)), page: number, pageSize: 10, total: items.length, pages }; }
+    const pageSize = Number(url.searchParams.get("pageSize")) || 10;
+    function page(items, field) {
+      const pages = Math.max(1, Math.ceil(items.length / pageSize));
+      const number = Math.max(1, Math.min(pages, Number(url.searchParams.get(field)) || 1));
+      return { items: structuredClone(items.slice((number - 1) * pageSize, number * pageSize)), page: number, pageSize, total: items.length, pages };
+    }
     if(url.searchParams.get("deleted")==="1")return { ...page(selected,"page"), providerOptions };
     return { month, pendingScope: "ALL_MONTHS", paidMonth: month, providerOptions, today: "2026-11-16", summary: { invoiceCount: selected.length, totalAmount: sum("amount"), paidAmount: sum("paidAmount"), balance: sum("balance"), pendingCount: pending.length, paidCount: paid.length,
       overdueCount:pending.filter(r=>r.dueDate&&r.dueDate<"2026-11-16").length,dueSoonCount:pending.filter(r=>r.dueDate&&r.dueDate>="2026-11-16"&&r.dueDate<="2026-11-23").length,
@@ -270,9 +275,9 @@ test("unavailable provider catalog blocks invoice registration and allows a retr
 });
 
 test("invoices are ordered by due date before pagination with undated invoices last",async()=>{
-  const ui=harness({invoices:[invoice(1,{dueDate:null}),...Array.from({length:12},(_,i)=>invoice(i+2,{dueDate:`2026-11-${String(30-i).padStart(2,"0")}`}))]});await ui.settle();
+  const ui=harness({invoices:[invoice(1,{dueDate:null}),...Array.from({length:22},(_,i)=>invoice(i+2,{dueDate:`2026-11-${String(30-i).padStart(2,"0")}`}))]});await ui.settle();
   const rows=()=>invoiceRows(ui).map(textOf);
-  assert.match(rows()[0],/FAC-13/);assert.match(rows()[9],/FAC-4/);
+  assert.match(rows()[0],/FAC-23/);assert.match(rows()[19],/FAC-4/);
   await ui.click(ui.byLabel("Página siguiente de pendientes"));assert.match(rows()[0],/FAC-3/);assert.match(rows().at(-1),/FAC-1(?:\D|$)/);
   ui.unmount();
 });
@@ -308,25 +313,96 @@ test("invoice page restricts central administration before rendering any financi
 });
 
 test("invoice tabs paginate independently while summaries include all filtered invoices", async () => {
-  const invoices = [...Array.from({ length: 12 }, (_, i) => invoice(i + 1)), ...Array.from({ length: 11 }, (_, i) => invoice(i + 13, { paidAmount: 1000, balance: 0, status: "PAGADA", paymentCount: 1 }))];
+  const invoices = [...Array.from({ length: 22 }, (_, i) => invoice(i + 1)), ...Array.from({ length: 21 }, (_, i) => invoice(i + 23, { paidAmount: 1000, balance: 0, status: "PAGADA", paymentCount: 1 }))];
   const ui = harness({ invoices }); await ui.settle();
-  assertCount(ui, "pending", 12); assertCount(ui, "paid", 11); assertCount(ui, "deleted", 0);
-  assertSummary(ui, 23000, 11000, 12000);
-  assert.equal(invoiceRows(ui).length, 10);
+  assertCount(ui, "pending", 22); assertCount(ui, "paid", 21); assertCount(ui, "deleted", 0);
+  assertSummary(ui, 43000, 21000, 22000);
+  assert.equal(invoiceRows(ui).length, 20);
   await ui.click(ui.byLabel("Página siguiente de pendientes"));
   assert.equal(lastReportUrl(ui).searchParams.get("pendingPage"), "2");
   assert.equal(lastReportUrl(ui).searchParams.get("paidPage"), "1");
   assert.equal(invoiceRows(ui).length, 2);
   await ui.selectTab("paid");
-  assertSummary(ui, 23000, 11000, 12000);
-  assert.equal(invoiceRows(ui).length, 10);
+  assertSummary(ui, 43000, 21000, 22000);
+  assert.equal(invoiceRows(ui).length, 20);
   await ui.click(ui.byLabel("Página siguiente de pagadas"));
   assert.equal(lastReportUrl(ui).searchParams.get("pendingPage"), "2");
   assert.equal(lastReportUrl(ui).searchParams.get("paidPage"), "2");
   assert.equal(invoiceRows(ui).length, 1);
   await ui.selectTab("pending");
   assert.equal(invoiceRows(ui).length, 2);
-  assertSummary(ui, 23000, 11000, 12000);
+  assertSummary(ui, 43000, 21000, 22000);
+  ui.unmount();
+});
+
+test("page size switches between 20 and 50, resetting all tabs and retaining the applied filters and totals", async () => {
+  const provider = { providerId: 7, provider: "Proveedor de prueba" };
+  const makeRows = (length, firstId, extra = {}) => Array.from({ length }, (_, index) => {
+    const id = firstId + index;
+    return invoice(id, { ...provider, number: `BUSCA-${id}`, ...extra });
+  });
+  const paid = { status: "PAGADA", balance: 0, paidAmount: 1000, paidDate: "2026-10-14" };
+  const deleted = { date: "2026-10-02", deletedAt: "2026-11-16T18:00:00Z" };
+  const ui = harness({ invoices: [
+    ...makeRows(52, 1), ...makeRows(51, 61, paid), ...makeRows(51, 121, deleted),
+    ...makeRows(1, 181, { ...paid, paidDate: "2026-09-14" }),
+    ...makeRows(1, 182, { ...deleted, date: "2026-11-02" }),
+    ...makeRows(1, 183, { providerId: 9, provider: "Otro proveedor" }),
+    invoice(184, provider),
+  ] });
+  await ui.settle();
+
+  const label = "Registros por página";
+  const lastDeletedUrl = () => new URL(ui.calls.findLast((call) => call.path.includes("deleted=1")).path, "http://localhost");
+  assert.equal(ui.field(label).props.value, 20);
+  const options = nodes(ui.field(label)).filter((node) => node.type === "option").map((node) => Number(node.props.value));
+  assert.deepEqual(options, [20, 50]);
+  assert.equal(lastReportUrl(ui).searchParams.get("pageSize"), "20");
+  assert.equal(lastDeletedUrl().searchParams.get("pageSize"), "20");
+
+  await ui.selectTab("paid");
+  await ui.setControl("Mes de pago", "2026-10");
+  await ui.setControl("Proveedor", "7");
+  await ui.setControl("Buscar factura o proveedor", "BUSCA");
+  await ui.apply();
+  await ui.click(ui.byLabel("Página siguiente de pagadas"));
+  await ui.selectTab("pending");
+  await ui.click(ui.byLabel("Página siguiente de pendientes"));
+  await ui.selectTab("deleted");
+  await ui.click(ui.byLabel("Página siguiente de eliminadas"));
+  assert.equal(lastReportUrl(ui).searchParams.get("pendingPage"), "2");
+  assert.equal(lastReportUrl(ui).searchParams.get("paidPage"), "2");
+  assert.equal(lastDeletedUrl().searchParams.get("page"), "2");
+
+  await ui.setControl(label, "50");
+  assert.equal(ui.tab("deleted").props["aria-selected"], true);
+  assert.equal(ui.field(label).props.value, 50);
+  assert.equal(ui.field("Proveedor").props.value, "7");
+  assert.equal(ui.field("Buscar factura o proveedor").props.value, "BUSCA");
+  assert.equal(ui.field("Mes de factura").props.value, "2026-10");
+  for (const url of [lastReportUrl(ui), lastDeletedUrl()]) {
+    assert.equal(url.searchParams.get("pageSize"), "50");
+    assert.equal(url.searchParams.get("providerId"), "7");
+    assert.equal(url.searchParams.get("search"), "BUSCA");
+    assert.equal(url.searchParams.get("month"), "2026-10");
+  }
+  assert.equal(lastReportUrl(ui).searchParams.get("pendingPage"), "1");
+  assert.equal(lastReportUrl(ui).searchParams.get("paidPage"), "1");
+  assert.equal(lastDeletedUrl().searchParams.get("page"), "1");
+  assertCount(ui, "pending", 52); assertCount(ui, "paid", 51); assertCount(ui, "deleted", 51);
+  assertSummary(ui, 103000, 51000, 52000);
+  assert.equal(invoiceRows(ui).length, 50);
+  assert.match(textOf(invoiceRows(ui)[0]), /BUSCA-121/);
+  for (const tab of ["paid", "pending"]) {
+    await ui.selectTab(tab);
+    assert.equal(invoiceRows(ui).length, 50);
+  }
+  await ui.click(ui.byLabel("Página siguiente de pendientes"));
+  assert.equal(invoiceRows(ui).length, 2);
+  await ui.setControl(label, "20");
+  assert.equal(lastReportUrl(ui).searchParams.get("pendingPage"), "1");
+  assert.equal(invoiceRows(ui).length, 20);
+  assertSummary(ui, 103000, 51000, 52000);
   ui.unmount();
 });
 
@@ -399,9 +475,9 @@ test("detail actions stay unavailable until the current invoice loads and a fail
 test("supplier filters apply on Consultar before pagination and keep inactive suppliers and complete totals", async () => {
   const selected = { providerId: 7, provider: "Proveedor histórico" };
   const invoices = [
-    ...Array.from({ length: 12 }, (_, i) => invoice(i + 1, { ...selected, date: "2020-01-01" })),
-    ...Array.from({ length: 11 }, (_, i) => invoice(i + 20, { ...selected, paidAmount: 1000, balance: 0, status: "PAGADA" })),
-    ...Array.from({ length: 11 }, (_, i) => invoice(i + 40, { ...selected, deletedAt: "2026-11-16T18:00:00Z" })),
+    ...Array.from({ length: 22 }, (_, i) => invoice(i + 1, { ...selected, date: "2020-01-01" })),
+    ...Array.from({ length: 21 }, (_, i) => invoice(i + 30, { ...selected, paidAmount: 1000, balance: 0, status: "PAGADA" })),
+    ...Array.from({ length: 21 }, (_, i) => invoice(i + 60, { ...selected, deletedAt: "2026-11-16T18:00:00Z" })),
     invoice(90, { providerId: 8, provider: "Otro proveedor" }),
   ];
   const ui = harness({ invoices, providers: [{ id: 7, name: "Proveedor renombrado", active: false, version: 2 }, { id: 8, name: "Otro proveedor", active: true, version: 1 }] }); await ui.settle();
@@ -416,13 +492,13 @@ test("supplier filters apply on Consultar before pagination and keep inactive su
   const deletedUrl = new URL(ui.calls.findLast(call => call.path.includes("deleted=1")).path, "http://localhost");
   assert.equal(reportUrl.searchParams.get("providerId"), "7"); assert.equal(deletedUrl.searchParams.get("providerId"), "7");
   assert.equal(reportUrl.searchParams.get("pendingPage"), "1"); assert.equal(reportUrl.searchParams.get("paidPage"), "1"); assert.equal(deletedUrl.searchParams.get("page"), "1");
-  assertCount(ui, "pending", 12); assertCount(ui, "paid", 11); assertCount(ui, "deleted", 11);
+  assertCount(ui, "pending", 22); assertCount(ui, "paid", 21); assertCount(ui, "deleted", 21);
   for (const tab of ["deleted", "paid", "pending"]) {
     await ui.selectTab(tab);
-    assert.equal(invoiceRows(ui).length, 10);
+    assert.equal(invoiceRows(ui).length, 20);
     assert.doesNotMatch(invoiceRowsText(ui), /Otro proveedor/);
     assert.match(invoiceRowsText(ui), /Proveedor histórico/);
-    assertSummary(ui, 23000, 11000, 12000);
+    assertSummary(ui, 43000, 21000, 22000);
   }
   assert.equal(ui.field("Proveedor").props.value, "7");
   await ui.setControl("Buscar factura o proveedor", "FAC-90"); await ui.apply();
@@ -759,14 +835,14 @@ test("paid invoices without a verified date stay out of month totals and display
 });
 
 test("global pending totals and due counts include every page and stay stable when only paid month changes", async () => {
-  const invoices = Array.from({ length: 13 }, (_, i) => invoice(i + 1, { date: `202${i % 6}-01-01`, dueDate: i < 12 ? `2026-10-${String(i + 1).padStart(2, "0")}` : null }));
+  const invoices = Array.from({ length: 23 }, (_, i) => invoice(i + 1, { date: `202${i % 6}-01-01`, dueDate: i < 22 ? `2026-10-${String(i + 1).padStart(2, "0")}` : null }));
   const ui = harness({ invoices }); await ui.settle();
-  assertCount(ui, "pending", 13); assertSummary(ui, 13000, 0, 13000); assert.match(textOf(ui.byLabel("Resumen de vencimientos")), /12 vencidas/);
+  assertCount(ui, "pending", 23); assertSummary(ui, 23000, 0, 23000); assert.match(textOf(ui.byLabel("Resumen de vencimientos")), /22 vencidas/);
   await ui.click(ui.byLabel("Página siguiente de pendientes")); assert.equal(invoiceRows(ui).length, 3);
-  assertSummary(ui, 13000, 0, 13000);
+  assertSummary(ui, 23000, 0, 23000);
   await ui.selectTab("paid"); await ui.setControl("Mes de pago", "2020-01"); await ui.apply();
   await ui.selectTab("pending");
-  assertCount(ui, "pending", 13); assertSummary(ui, 13000, 0, 13000); assert.match(textOf(ui.byLabel("Resumen de vencimientos")), /12 vencidas/); ui.unmount();
+  assertCount(ui, "pending", 23); assertSummary(ui, 23000, 0, 23000); assert.match(textOf(ui.byLabel("Resumen de vencimientos")), /22 vencidas/); ui.unmount();
 });
 
 const pdfFile = (name = "comprobante.pdf", text = "%PDF-1.4\nComprobante sintético QA\n%%EOF") => new File([text], name, { type: "application/pdf", lastModified: 1794924000000 });
