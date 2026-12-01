@@ -492,7 +492,7 @@ export default function CierreWorkspace({ today, user }: {
     try {
       const amount = parsePesos(correctedInput) ?? ("syncedAmount" in editing ? editing.syncedAmount ?? null : editing.amount);
       if (paymentsTouched) editingCollected = parsePaymentInputs(paymentInputs).reduce((cents, payment) => cents + Math.round(payment.amount * 100), 0) / 100;
-      if (amount !== null && editingCollected !== null) editingBalance = (Math.round(amount * 100) - Math.round(editingCollected * 100)) / 100;
+      if (amount !== null) editingBalance = (Math.round(amount * 100) - Math.round((editingCollected ?? 0) * 100)) / 100;
     } catch { paymentsPreviewValid = false; editingCollected = null; /* Never preview a guessed amount. */ }
   }
   const recordedPaymentsTotal = report?.totals.collectedAmount ?? report?.totals.recordedPaymentsAmount ?? null;
@@ -510,7 +510,7 @@ export default function CierreWorkspace({ today, user }: {
       note: report?.totals.collectedAmount == null && recordedPaymentsTotal !== null ? "Total de pagos registrados · hay financieras sin registrar" : null },
     { label: "Saldo", value: recordedBalanceTotal === null ? "Pendiente" : pesos(recordedBalanceTotal),
       isText: recordedBalanceTotal === null, partial: partialCoverage && recordedBalanceTotal !== null,
-      note: partialRecordedBalance ? "Saldo parcial · financieras con recaudo registrado" : null },
+      note: partialRecordedBalance ? "Saldo parcial · financieras con valor conocido" : null },
   ];
   const initials = user.name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
 

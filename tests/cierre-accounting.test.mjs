@@ -27,7 +27,7 @@ test("ajuste conserva el capital sincronizado, deja recaudo desconocido y calcul
   assert.equal(row.amount, 178027733);
   assert.equal(row.amount - row.syncedAmount, 9240000);
   assert.equal(row.collectedAmount, null);
-  assert.equal(row.balance, null);
+  assert.equal(row.balance, 178027733);
   assert.equal(row.complete, false);
   assert.equal(row.units, 180);
   assert.equal(db.tables.cierreCredito.length, 0, "No crea créditos para explicar un ajuste");
@@ -40,6 +40,29 @@ test("ajuste conserva el capital sincronizado, deja recaudo desconocido y calcul
   assert.equal(db.tables.cierreAjusteEvento[1].actorProfileId, 11);
   assert.equal(db.tables.cierreAjusteEvento[1].snapshot.before.collectedAmount, null);
   assert.equal(db.tables.cierreAjusteEvento[1].snapshot.after.collectedAmount, 150000000.29);
+});
+
+test("sin pagos recibidos el saldo conserva todo el capital sin registrar un recaudo ficticio", () => {
+  const { db, accounting } = setup();
+  for (const amount of [182625000, 100.29, 0]) {
+    const row = accounting.applyCierreAccounting({ name: "ADDI", amount });
+    assert.equal(row.balance, amount);
+    assert.equal(row.collectedAmount, null);
+    assert.deepEqual(row.accounting.payments, []);
+    assert.equal(row.accounting.version, 0);
+  }
+  assert.equal(db.tables.cierreAjuste.length, 0);
+  assert.equal(db.tables.cierreAjusteEvento.length, 0);
+});
+
+test("un capital desconocido mantiene el saldo pendiente incluso con pagos registrados", () => {
+  const { accounting } = setup();
+  for (const collectedAmount of [null, 0, 20.25]) {
+    const saved = { ...accounting.emptyCierreAccounting("ADDI"), collectedAmount };
+    const row = accounting.applyCierreAccounting({ name: "ADDI", amount: null }, saved);
+    assert.equal(row.balance, null);
+    assert.equal(row.collectedAmount, collectedAmount);
+  }
 });
 
 test("ocultar y restaurar persiste sin eliminar créditos ni valores; null restaura la fuente", async () => {

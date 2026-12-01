@@ -30,7 +30,7 @@ export async function GET(request: Request) {
       ...((report.totals.collectedAmount === null && report.totals.recordedPaymentsAmount !== null)
         || (report.totals.balance === null && report.totals.recordedBalance !== null)
         ? [["TOTAL REGISTRADO", "", "", "", "", report.totals.recordedPaymentsAmount, report.totals.recordedBalance ?? "Sin calcular"],
-          ["El saldo registrado incluye únicamente financieras con valor y pagos registrados."]] : []),
+          ["El saldo se calcula con los valores disponibles del cierre, descontando los pagos registrados."]] : []),
       [], ["Los ajustes corresponden únicamente al periodo y la sede indicados. El detalle conserva los créditos sincronizados; una corrección manual no acredita cobertura completa."],
       [`Financieras ocultas en este periodo: ${report.hiddenFinanciers.length}. No se incluyen en los totales ni en las hojas de este archivo.`],
     ]);

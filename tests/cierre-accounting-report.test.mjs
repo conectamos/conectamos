@@ -91,7 +91,7 @@ test("cero explícito, recaudo mayor al cierre y retorno al valor sincronizado s
   const { read, save } = setup();
   let row = financier(await read());
   assert.equal(row.collectedAmount, null);
-  assert.equal(row.balance, null);
+  assert.equal(row.balance, 168787733);
   await save({ correctedAmount: 0, collectedAmount: 0, note: "Ajuste a cero" });
   let report = await read(query("&financier=SUMASPAY"), actor, true);
   assert.equal(report.totals.amount, 0);
@@ -106,7 +106,48 @@ test("cero explícito, recaudo mayor al cierre y retorno al valor sincronizado s
   assert.equal(row.amount, 168787733);
   assert.equal(row.correctedAmount, null);
   assert.equal(row.collectedAmount, null);
-  assert.equal(row.balance, null);
+  assert.equal(row.balance, 168787733);
+});
+
+test("sin pagos el detalle y Excel conservan el saldo completo sin guardar un recaudo cero", async () => {
+  const { db, loader, read } = setup();
+  const report = await read(query("&financier=SUMASPAY"), actor, true);
+  const row = financier(report);
+  assert.equal(row.amount, 168787733);
+  assert.equal(row.collectedAmount, null);
+  assert.equal(row.balance, 168787733);
+  assert.equal(report.totals.balance, 168787733);
+  assert.equal(report.totals.recordedBalance, 168787733);
+  assert.deepEqual(row.accounting.payments, []);
+  const book = await exportBook(loader);
+  const exported = sheetRow(book, "Cierre", "SUMASPAY");
+  assert.equal(exported[6], "Sin registrar");
+  assert.equal(exported[7], 168787733);
+  assert.equal(book.getWorksheet("Pagos recibidos").rowCount, 1);
+  assert.equal(db.tables.cierreAjuste.length, 0);
+  assert.equal(db.tables.cierreAjusteEvento.length, 0);
+});
+
+test("el saldo total suma capital sin pagos y resta los pagos de otras financieras con el mismo filtro", async () => {
+  const { loader, read, save } = setup({ cierreCredito: [sumas(1, 1000000), credit(2, { financial: "CELYA", amount: 250000 })] });
+  await save({ payments: [{ id: "abono", date: "2026-11-01", amount: 500000, reference: "Abono de octubre" }] });
+  const partial = await read();
+  assert.equal(partial.totals.balance, null, "No inventa el capital de las financieras sin datos");
+  assert.equal(partial.totals.recordedBalance, 750000);
+  for (const row of partial.financiers.filter((row) => row.amount === null)) {
+    await save({ financial: row.name, hidden: true });
+  }
+  const report = await read();
+  assert.equal(financier(report, "SUMASPAY").balance, 500000);
+  assert.equal(financier(report, "CELYA").collectedAmount, null);
+  assert.equal(financier(report, "CELYA").balance, 250000);
+  assert.equal(report.totals.balance, 750000);
+  assert.equal(report.totals.recordedBalance, 750000);
+  assert.equal(report.totals.collectedAmount, null);
+  assert.equal(report.totals.recordedPaymentsAmount, 500000);
+  const book = await exportBook(loader);
+  assert.equal(sheetRow(book, "Cierre", "TOTAL")[7], 750000);
+  assert.equal(sheetRow(book, "Cierre", "CELYA")[7], 250000);
 });
 
 test("ocultar excluye créditos, fuentes y totales; restaurar recupera el mismo ajuste guardado", async () => {

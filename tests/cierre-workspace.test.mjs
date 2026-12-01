@@ -111,7 +111,7 @@ function harness({ admin = true, delayed = false, reports = [report], detailOver
         const accounting = accountingRecords.get(`${String(url).split("?")[1]}:${row.key}`) || row.accounting || { correctedAmount: null, collectedAmount: null, payments: [], hidden: false, note: null, version: 0, updatedAt: null, updatedBy: null };
         const syncedAmount = row.syncedAmount ?? row.amount;
         const amount = accounting.correctedAmount ?? syncedAmount;
-        return { ...row, syncedAmount, amount, collectedAmount: accounting.collectedAmount, balance: accounting.collectedAmount === null || amount === null ? null : amount - accounting.collectedAmount, hidden: accounting.hidden, accounting };
+        return { ...row, syncedAmount, amount, collectedAmount: accounting.collectedAmount, balance: amount === null ? null : amount - (accounting.collectedAmount ?? 0), hidden: accounting.hidden, accounting };
       });
       const visible = financiers.filter((row) => !row.hidden);
       const total = (key) => visible.some((row) => row[key] === null) ? null : visible.reduce((sum, row) => sum + row[key], 0);
@@ -1067,7 +1067,7 @@ test("failed payment save keeps all payment values and IDs for an explicit retry
   ui.unmount();
 });
 
-test("recorded payments show in the summary without treating another financier's unknown collection as zero", async () => {
+test("recorded payments reduce the summary balance while unpaid financiers keep their full value", async () => {
   const source = { ...accountingSource, financiers: [
     { ...accountingSource.financiers[0], amount: 100, syncedAmount: 100, accounting: { correctedAmount: null, collectedAmount: 20, payments: [{ id: "known", date: "2026-11-05", amount: 20, reference: "Pago" }], hidden: false, version: 1 } },
     { ...financier, amount: 30, syncedAmount: 30 },
@@ -1076,9 +1076,23 @@ test("recorded payments show in the summary without treating another financier's
   await ui.settle();
   const summary = ui.nodes().find((node) => node.props["aria-label"] === "Totales del periodo");
   assert.match(textOf(summary), /Recaudado\$\s*20Total de pagos registrados · hay financieras sin registrar/);
-  assert.match(textOf(summary), /Saldo\$\s*80Cobertura parcialSaldo parcial · financieras con recaudo registrado/);
+  assert.match(textOf(summary), /Saldo\$\s*110Cobertura parcial/);
   const payjoy = ui.nodes().find((node) => node.type === "tr" && textOf(node).includes("PAYJOY"));
-  assert.match(textOf(payjoy), /Sin registrar.*Pendiente/);
+  assert.match(textOf(payjoy), /Sin registrar.*\$\s*30/);
   assert.doesNotMatch(textOf(payjoy), /\$\s*0/);
+  ui.unmount();
+});
+
+test("no registered payments leaves the full balance in the row and correction preview", async () => {
+  const ui = harness({ reports: [accountingSource] });
+  await ui.settle();
+  const row = ui.nodes().find((node) => node.type === "tr" && textOf(node).includes("SUMASPAY"));
+  assert.match(textOf(row), /Sin registrar.*168\.787\.733/);
+  await editAccounting(ui);
+  assert.match(textOf(ui.find("dialog")), /Saldo\$\s*168\.787\.733/);
+  await ui.setControl("Valor corregido (COP)", "178.027.733");
+  assert.match(textOf(ui.find("dialog")), /Saldo\$\s*178\.027\.733/);
+  await addPaymentInput(ui, "1.000.000");
+  assert.match(textOf(ui.find("dialog")), /Saldo\$\s*177\.027\.733/);
   ui.unmount();
 });

@@ -75,8 +75,8 @@ export async function readCierreAccounting(tx: Prisma.TransactionClient, scope: 
 export function applyCierreAccounting<T extends { name: string; amount: number | null }>(row: T, saved?: CierreAccounting) {
   const accounting = saved ?? emptyCierreAccounting(row.name);
   const amount = accounting.correctedAmount ?? row.amount;
-  const balance = amount === null || accounting.collectedAmount === null ? null
-    : (Math.round(amount * 100) - Math.round(accounting.collectedAmount * 100)) / 100;
+  const balance = amount === null ? null
+    : (Math.round(amount * 100) - Math.round((accounting.collectedAmount ?? 0) * 100)) / 100;
   return { ...row, amount, syncedAmount: row.amount, correctedAmount: accounting.correctedAmount,
     collectedAmount: accounting.collectedAmount, balance, hidden: accounting.hidden, accounting };
 }
