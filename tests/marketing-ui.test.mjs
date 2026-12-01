@@ -31,7 +31,7 @@ function probe(file,props,{seeds={},respond=()=>null,exportName="default"}={}) {
   let si=0,ri=0,ei=0;
   const hooks={...React,useState(initial){const id=si++;if(!states.has(id))states.set(id,typeof initial==="function"?initial():initial);return[states.get(id),next=>states.set(id,typeof next==="function"?next(states.get(id)):next)];},useRef(initial){return refs[ri++]??(refs[ri-1]={current:initial});},useEffect(callback){effects[ei++]=callback;},useCallback(callback){return callback;}};
   const imports={react:hooks,"react/jsx-runtime":jsx,"@/lib/marketing-types":constants,"@/app/dashboard/_components/dashboard-icon":noop,"@/app/dashboard/_components/operations-dashboard":{DashboardSidebar:()=>React.createElement("aside")},"./campaign-draft-form":noop,"./access-panel":noop,"next/image":{__esModule:true,default:props=>{const image={...props};delete image.unoptimized;return React.createElement("img",image);}}};
-  const component=compile(ui+file,imports,{fetch:async(url,init={})=>{const request={url,...init};calls.push(request);const result=await respond(request,calls.length);return result instanceof Response?result:Response.json(result);}},file==="workspace.tsx"?"\nexport { Dashboard, Agent };":"")[exportName];
+  const component=compile(ui+file,imports,{fetch:async(url,init={})=>{const request={url,...init};calls.push(request);const result=await respond(request,calls.length);return result instanceof Response?result:Response.json(result);}},file==="workspace.tsx"?"\nexport { Dashboard, Agent, Campaigns };":"")[exportName];
   const tree=()=>{si=0;ri=0;ei=0;return component(props);};
   const p={states,refs,effects,calls,tree,nodes:predicate=>visit(tree(),predicate),html:()=>renderToStaticMarkup(tree()),async flush(){for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));},async click(label){const button=p.nodes(node=>node.type==="button"&&content(node.props.children)===label)[0];assert.ok(button&&!button.props.disabled,`Available button: ${label}`);await button.props.onClick();await p.flush();}};
   return p;
@@ -49,6 +49,34 @@ test("dashboard keeps Meta totals, missing values and CRM attribution distinct",
   overview.snapshot.range.since="2026-10-01";
   const stale=probe("workspace.tsx",{overview},{exportName:"Dashboard"}).html();
   assert.match(stale,/<span>Alcance<\/span><strong>Sin datos<\/strong>/);assert.doesNotMatch(stale,/format=xlsx/);
+});
+
+test("Pausar en Meta opens the verified campaign for a central admin without making a write request", () => {
+  const overview=fixture(), accountId="1908500000012345", campaignId="120250000001234567";
+  overview.integration={...overview.integration,configured:true,status:"ready",accountId};
+  overview.snapshot=snapshot();
+  overview.snapshot.account={...overview.snapshot.account,id:`act_${accountId}`,accountId};
+  const campaign={id:campaignId,name:"Campaña de prueba",level:"campaign",status:"ACTIVE",effectiveStatus:"ACTIVE",dailyBudgetCop:50000};
+  overview.snapshot.objects=[campaign,{...campaign,id:"120250000007777777",status:"ARCHIVED"},{...campaign,id:"120250000009999999",level:"adset"}];
+  const p=probe("workspace.tsx",{overview,locked:false,edit(){},sync(){}},{exportName:"Campaigns"});
+  const links=()=>p.nodes(node=>node.type==="a"&&content(node.props.children)==="Pausar en Meta");
+  assert.equal(links().length,1);
+  const {href,target,rel}=links()[0].props, url=new URL(href);
+  assert.equal(url.origin,"https://adsmanager.facebook.com");
+  assert.equal(url.pathname,"/adsmanager/manage/campaigns");
+  assert.deepEqual(Object.fromEntries(url.searchParams),{act:accountId,selected_campaign_ids:campaignId});
+  assert.equal(target,"_blank");
+  assert.equal(rel,"noopener noreferrer");
+  assert.equal(p.calls.length,0);
+
+  p.states.set(0,"adset");
+  assert.equal(links().length,0);
+  p.states.set(0,"campaign");
+  overview.capabilities.canManageAccess=false;
+  assert.equal(links().length,0);
+  overview.capabilities.canManageAccess=true;
+  overview.integration.accountId="1908500000010000";
+  assert.equal(links().length,0);
 });
 
 for(const failure of ["network","invalid-ack"])test(`draft ${failure} preserves exact UUID/payload and waits for real acknowledgement`,async()=>{
