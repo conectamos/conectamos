@@ -46,6 +46,42 @@ test('administrator-only policy is versioned/idempotent, audited and DB-revalida
   await assert.rejects(change(f,'manual'),{code:'SESSION_EXPIRED'});
 });
 
+test('scheduled automatic mode begins at the configured instant, persists once and keeps later manual changes',async t=>{
+  const f=await fixture(t),startsAt=new Date(f.now().getTime()+1000);
+  await f.db.query(`UPDATE "CrmRoundRobin" SET "updatedAt"=$1 WHERE id=1`,[f.now()]);
+  await f.connect(advisor);await f.connect(other);
+  const scheduled=createCrmStore(adapter(f.db),{now:f.now,scope,automaticAssignmentFrom:startsAt.toISOString().replace('.000','')});
+  const list=()=>scheduled.inbox(admin,{search:'',filter:'all',page:1});
+  const ingest=(contact)=>scheduled.ingest({scope,messages:[f.inbound(contact)],statuses:[],ignored:0});
+
+  f.advance(999);assert.equal((await list()).assignmentPolicy.mode,'manual');
+  await ingest('573010000001');
+  f.advance(1);assert.equal((await list()).assignmentPolicy.mode,'automatic');
+  await ingest('573010000002');await ingest('573010000003');
+  assert.deepEqual((await chats(f)).map(row=>row.assigneeProfileId),[null,10,11]);
+  assert.equal((await f.list()).assignmentPolicy.mode,'automatic');
+  assert.equal((await f.list()).assignmentPolicy.version,2);
+  const audit=(await f.db.query(`SELECT "actorKey",metadata FROM "CrmAudit" WHERE action='ASSIGNMENT_POLICY_CHANGED'`)).rows;
+  assert.deepEqual(audit,[{actorKey:'system',metadata:{previousMode:'manual',mode:'automatic',scheduledFor:startsAt.toISOString()}}]);
+
+  await scheduled.setAssignmentPolicy(admin,{mode:'manual',version:2,requestId:randomUUID()});
+  f.advance(1000);await ingest('573010000004');
+  assert.equal((await list()).assignmentPolicy.mode,'manual');
+  assert.deepEqual((await chats(f)).map(row=>row.assigneeProfileId),[null,10,11,null]);
+});
+
+test('admin can save manual mode after the deadline before any new chat activates scheduled distribution',async t=>{
+  const f=await fixture(t),startsAt=f.now();
+  await f.db.query(`UPDATE "CrmRoundRobin" SET "updatedAt"=$1 WHERE id=1`,[new Date(startsAt.getTime()-1000)]);
+  await f.connect(advisor);
+  const scheduled=createCrmStore(adapter(f.db),{now:f.now,scope,automaticAssignmentFrom:startsAt.toISOString()});
+  const saved=await scheduled.setAssignmentPolicy(admin,{mode:'manual',version:1,requestId:randomUUID()});
+  assert.equal(saved.assignmentPolicy.mode,'manual');
+  assert.equal(saved.assignmentPolicy.version,2);
+  await scheduled.ingest({scope,messages:[f.inbound()],statuses:[],ignored:0});
+  assert.equal((await chats(f))[0].assigneeProfileId,null);
+});
+
 test('automatic round robin rotates evenly, keeps cursor across store recreation and deduplicates simultaneous inbound retries',async t=>{
   const f=await fixture(t);await f.connect(advisor);await f.connect(other);await change(f,'automatic');
   const duplicate=f.inbound('573880000000');await Promise.all([f.ingest([duplicate]),f.ingest([duplicate]),f.ingest([duplicate])]);

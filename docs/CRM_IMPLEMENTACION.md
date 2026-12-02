@@ -12,6 +12,8 @@ Ver [CRM_REVISION_TECNICA.md](CRM_REVISION_TECNICA.md). Se revisaron ambos proye
 
 Se adaptaron transporte Meta, validación de identidad/archivos, plantillas, outbox con leases, protección HTTP, conversión de audio, broker LISTEN/NOTIFY y componentes de interfaz. Persistencia y permisos se ajustaron a los perfiles y sedes reales de CONECTAMOS. El administrador puede elegir el modo de asignación en **Equipo**. Administración y auditoría pueden asignar manualmente en ambos modos.
 
+`CRM_AUTOMATIC_ASSIGNMENT_FROM` permite programar la activación de la asignación automática mediante una fecha ISO 8601 en UTC. A partir de ese instante, el siguiente chat nuevo registra el cambio de modo y sigue el turno vigente. Una elección de modo guardada por administración a partir del instante programado prevalece sobre la programación.
+
 ## Funciones
 
 | Área | Resultado |
