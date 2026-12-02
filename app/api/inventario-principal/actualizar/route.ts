@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
-import { puedeGestionarBodegaPrincipal } from "@/lib/access-control";
+import { esRolAdministrativo, puedeGestionarBodegaPrincipal } from "@/lib/access-control";
 import {
   buscarReferenciaInventarioActiva,
   normalizarReferenciaInventario,
@@ -48,9 +48,16 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "No autorizado" }, { status: 403 });
     }
 
+    const body = (await req.json()) as Record<string, unknown>;
+    if ("costo" in body && !esRolAdministrativo(user.rolNombre)) {
+      return NextResponse.json(
+        { error: "Solo administración puede cambiar el costo de equipos ya ingresados." },
+        { status: 403 }
+      );
+    }
+
     await ensureVendorProfilesSchema();
 
-    const body = (await req.json()) as Record<string, unknown>;
     const ids = parseIds(body.ids ?? body.id);
 
     if (ids.length === 0) {

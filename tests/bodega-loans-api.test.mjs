@@ -182,14 +182,29 @@ test("las alertas BODEGA derivan el destino de la principal real y no de una ses
 test("crear desde principal conserva IMEI de texto y traza logística sin movimientos de caja", async () => {
   for (const endpoint of ["", "crear-desde-inventario"]) {
     const p = probe(endpoint, { destinationMissing: true });
-    const response = await p.route.POST(p.request({ ...loan, inventarioId: 60 }));
+    const response = await p.route.POST(p.request({ ...loan, inventarioId: 60, costo: 900000 }));
     assert.equal(response.status, 200);
     const created = p.writes.find((entry) => entry.model === "prestamoSede" && entry.action === "create");
     assert.equal(created.data.imei, "001234567890123");
     assert.equal(created.data.sedeOrigenId, 99);
     assert.equal(created.data.sedeDestinoId, 2);
+    assert.equal(created.data.costo, inventory.costo);
     assert.ok(p.writes.some((entry) => entry.model === "movimientoInventario"));
     assert.ok(!p.writes.some((entry) => entry.model === "cajaMovimiento"));
+  }
+});
+
+test("BODEGA presta con el costo histórico de origen en cero y ADMIN conserva el costo alternativo", async () => {
+  const admin = { ...userBodega, rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR" };
+  const costoSolicitado = 900000;
+  for (const [user, costoEsperado] of [[userBodega, 0], [admin, costoSolicitado]]) {
+    const p = probe("", { user, inventory: { costo: 0 }, destinationMissing: true });
+    const response = await p.route.POST(p.request({ ...loan, costo: costoSolicitado }));
+    assert.equal(response.status, 200);
+    const prestamo = p.writes.find(({ model, action }) => model === "prestamoSede" && action === "create");
+    assert.equal(prestamo.data.costo, costoEsperado);
+    const origen = p.writes.find(({ model, action }) => model === "inventarioSede" && action === "update");
+    assert.equal("costo" in origen.data, false);
   }
 });
 

@@ -32,7 +32,7 @@ const supervisor = { ...bodega, rolNombre: "SUPERVISOR", sedeId: 2, perfilTipo: 
 const baseItem = { id: 1, imei: "001234567890123", referencia: "EQUIPO QA", tipoProducto: "TELEFONIA", color: "Azul", costo: 500000, distribuidor: "Distribuidor QA", numeroFactura: "00001", estado: "BODEGA", sedeDestinoId: null, estadoCobro: null };
 const clone = value => structuredClone(value);
 function probe({ user = bodega, item = baseItem, ventas = [], records = [], prestamos = [], linked = [] } = {}) {
-  const state = { calls: [], item: clone(item), references: [{ id: 1, nombre: "EQUIPO QA", activo: true, eliminado: false, createdAt: new Date("2026-10-19T15:00:00Z"), updatedAt: new Date("2026-10-19T15:00:00Z") }] };
+  const state = { calls: [], schemaChecks: 0, item: clone(item), references: [{ id: 1, nombre: "EQUIPO QA", activo: true, eliminado: false, createdAt: new Date("2026-10-19T15:00:00Z"), updatedAt: new Date("2026-10-19T15:00:00Z") }] };
   const record = (name, result) => async args => { state.calls.push({ name, args: clone(args) }); return typeof result === "function" ? result(args) : clone(result); };
   const db = {
     $queryRaw: async () => [],
@@ -79,7 +79,7 @@ function probe({ user = bodega, item = baseItem, ventas = [], records = [], pres
     "@/lib/inventory-intake-policy": { consultarPermisoIngresoSede: async () => false },
     "@/lib/product-types": productTypes,
     "@/lib/active-operational-entities": activeEntities,
-    "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: async () => {} },
+    "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: async () => { state.schemaChecks++; } },
     "@/lib/record-catalog-media": { enriquecerRegistrosConCatalogo: async rows => rows.map(row => ({ ...row, catalogoEquipo: null })) },
     "@/lib/prestamos": { NOMBRE_SEDE_BODEGA: "BODEGA PRINCIPAL", PROVEEDOR_FINSER: "Proveedor Finser" },
     "@/lib/sedes": { esSedeVentas: name => name === "VENTAS" },
@@ -122,6 +122,7 @@ test("BODEGA ingresa un lote únicamente en principal conservando factura e IMEI
   assert.deepEqual(intake.args.imeis, intakePayload.imeis);
   const written = p.state.calls.find(call => call.name === "principal.createMany").args.data;
   assert.equal(written[0].numeroFactura, "00001"); assert.equal(written[0].imei, "001234567890123");
+  assert.ok(written.every(item => item.costo === intakePayload.costo));
   assert.equal(p.state.calls.some(call => call.name === "sede-stock.create"), false);
 });
 
@@ -138,14 +139,44 @@ test("BODEGA revisa IMEI en principal pero no puede usar revisión para ingreso 
   for (const sedeId of [1, 2, 999]) assert.equal((await p.invoke("inventario/revisar", "POST", { imeis: intakePayload.imeis, destino: "SEDE", sedeId })).status, 403);
 });
 
-test("BODEGA edita solo inventario principal y sincroniza sus vínculos existentes", async () => {
-  const p = probe(); const result = await p.invoke("inventario-principal/actualizar", "PATCH", { id: 1, referencia: "EQUIPO QA", color: "Negro", costo: 600000, sedeId: 999, estadoCobro: "PAGADO", estado: "PAGO" });
+test("BODEGA edita datos operativos y sincroniza sus vínculos sin cambiar costos", async () => {
+  const p = probe(); const result = await p.invoke("inventario-principal/actualizar", "PATCH", { id: 1, referencia: "EQUIPO QA", color: "Negro", sedeId: 999, estadoCobro: "PAGADO", estado: "PAGO" });
   assert.equal(result.status, 200); assert.equal(result.body.actualizados, 1);
-  assert.equal(p.state.item.color, "Negro"); assert.equal(p.state.item.costo, 600000);
+  assert.equal(p.state.item.color, "Negro"); assert.equal(p.state.item.costo, baseItem.costo);
   assert.equal(p.state.item.estado, "BODEGA"); assert.equal(p.state.item.estadoCobro, null);
-  assert.ok(p.state.calls.some(call => call.name === "history.createMany"));
   const linked = p.state.calls.find(call => call.name === "sede-stock.update");
   assert.deepEqual(linked.args.where, { inventarioPrincipalId: { in: [1] } });
+  for (const name of ["principal.updateMany", "sede-stock.update", "loan.update"]) {
+    assert.deepEqual(p.state.calls.find(call => call.name === name).args.data, { referencia: "EQUIPO QA", color: "Negro" });
+  }
+  assert.equal(p.state.calls.find(call => call.name === "history.createMany").args.data[0].costo, baseItem.costo);
+});
+
+test("BODEGA recibe 403 si intenta enviar un campo de costo, incluso en una edición mixta o masiva", async () => {
+  for (const selection of [{ id: 1 }, { ids: [1, 2] }]) {
+    for (const costo of [600000, baseItem.costo, "", null]) {
+      const p = probe();
+      const result = await p.invoke("inventario-principal/actualizar", "PATCH", { ...selection, costo, color: "Negro" });
+      assert.equal(result.status, 403);
+      assert.match(result.body.error, /costo/i);
+      assert.equal(p.state.schemaChecks, 0);
+      assert.deepEqual(p.state.calls, []);
+      assert.deepEqual(p.state.item, baseItem);
+    }
+  }
+});
+
+test("ADMIN y AUDITOR pueden cambiar el costo y sincronizar el mismo valor en sus vínculos", async () => {
+  for (const [user, selection] of [[admin, { id: 1 }], [auditor, { ids: [1, 2] }]]) {
+    const p = probe({ user });
+    const result = await p.invoke("inventario-principal/actualizar", "PATCH", { ...selection, costo: 600000 });
+    assert.equal(result.status, 200);
+    assert.equal(p.state.item.costo, 600000);
+    for (const name of ["principal.updateMany", "sede-stock.update", "loan.update"]) {
+      assert.deepEqual(p.state.calls.find(call => call.name === name).args.data, { costo: 600000 });
+    }
+    assert.equal(p.state.calls.find(call => call.name === "history.createMany").args.data[0].costo, 600000);
+  }
 });
 
 test("BODEGA envía a una sede con préstamo y trazabilidad originales, sin caja", async () => {
@@ -285,6 +316,21 @@ test("BODEGA no hereda la corrección administrativa de equipos pagados", () => 
   assert.deepEqual(ui.calls, []);
 });
 
+test("la edición en Bodega muestra y envía el campo de costo solo a ADMIN y AUDITOR", async () => {
+  for (const user of [bodega, admin, auditor]) {
+    const ui = uiProbe("app/inventario-principal/page.tsx", {
+      user,
+      state: { items: [baseItem], mostrarModalEdicion: true, idsEdicion: [1], edicionCosto: "640000", edicionColor: "Negro" },
+    });
+    const autorizado = user.rolNombre !== "BODEGA";
+    assert.equal(uiNodes(ui.tree).some(node => node.type === "input" && node.props.placeholder === "Mantener costo"), autorizado);
+    await ui.captured.guardarEdicionMasiva();
+    const patch = ui.calls.find(call => call.url === "/api/inventario-principal/actualizar");
+    assert.equal(patch?.options.method, "PATCH");
+    assert.deepEqual(patch.body, { ids: [1], color: "Negro", ...(autorizado ? { costo: 640000 } : {}) });
+  }
+});
+
 test("formulario BODEGA guarda la pestaña individual o masiva solo en principal", async () => {
   for (const modo of ["individual", "masiva"]) {
     const entries = modo === "individual" ? ["001234567890123"] : intakePayload.imeis;
@@ -297,6 +343,7 @@ test("formulario BODEGA guarda la pestaña individual o masiva solo en principal
     await ui.captured.guardar({ preventDefault() {} });
     assert.equal(ui.calls.length, 1); assert.equal(ui.calls[0].url, "/api/inventario-principal");
     assert.deepEqual(ui.calls[0].body.imeis, entries); assert.equal(ui.calls[0].body.numeroFactura, "00001");
+    assert.equal(ui.calls[0].body.costo, 500000);
     assert.equal(ui.calls[0].body.estadoFinanciero, undefined); assert.equal(ui.calls[0].body.deboA, undefined);
     assert.equal(ui.state.resultado, true);
   }

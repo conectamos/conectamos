@@ -308,6 +308,7 @@ export default function InventarioPrincipalPage() {
   const mostrarDeudor = filtroEstado === "COBRO_PENDIENTE";
   const mostrarResumenDeuda = mostrarDeudor && !sedeDeudaAbierta;
   const puedeEditarReferencias = esRolAdministrativo(user?.rolNombre);
+  const puedeEditarCosto = esRolAdministrativo(user?.rolNombre);
   const puedeCorregirBodega = esAdministradorCentral(user);
 
   const cargarInventarioPrincipal = useCallback(async () => {
@@ -1072,7 +1073,7 @@ export default function InventarioPrincipalPage() {
     if (edicionReferencia) payload.referencia = edicionReferencia;
     if (edicionTipoProducto) payload.tipoProducto = edicionTipoProducto;
     if (edicionColor.trim()) payload.color = edicionColor.trim();
-    if (edicionCosto.trim()) payload.costo = Number(edicionCosto.replace(/\D/g, ""));
+    if (puedeEditarCosto && edicionCosto.trim()) payload.costo = Number(edicionCosto.replace(/\D/g, ""));
     if (edicionFactura.trim()) payload.numeroFactura = edicionFactura.trim();
     if (edicionDistribuidor.trim()) payload.distribuidor = edicionDistribuidor.trim();
 
@@ -1651,19 +1652,23 @@ export default function InventarioPrincipalPage() {
                 />
               </div>
 
-              <div>
-                <label className="mb-2 block text-[12px] font-bold uppercase tracking-[0.14em] text-slate-600">
-                  Costo
-                </label>
-                <input
-                  value={edicionCosto ? formatoPesos(Number(edicionCosto)) : ""}
-                  onChange={(event) =>
-                    setEdicionCosto(event.target.value.replace(/\D/g, ""))
-                  }
-                  placeholder="Mantener costo"
-                  className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3.5 text-sm font-semibold text-slate-900 outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
-                />
-              </div>
+              {puedeEditarCosto && (
+                <div>
+                  <label htmlFor="bodega-editar-costo" className="mb-2 block text-[12px] font-bold uppercase tracking-[0.14em] text-slate-600">
+                    Costo
+                  </label>
+                  <input
+                    id="bodega-editar-costo"
+                    inputMode="numeric"
+                    value={edicionCosto ? formatoPesos(Number(edicionCosto)) : ""}
+                    onChange={(event) =>
+                      setEdicionCosto(event.target.value.replace(/\D/g, ""))
+                    }
+                    placeholder="Mantener costo"
+                    className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3.5 text-sm font-semibold text-slate-900 outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="mb-2 block text-[12px] font-bold uppercase tracking-[0.14em] text-slate-600">

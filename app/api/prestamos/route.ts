@@ -338,8 +338,9 @@ export async function POST(req: Request) {
     }
 
     const esAdminPost = ["ADMIN", "AUDITOR"].includes(String(user.rolNombre || "").toUpperCase());
+    const esBodega = esRolBodega(user.rolNombre);
 
-    if (esRolBodega(user.rolNombre)) {
+    if (esBodega) {
       const principal = await prisma.sede.findFirst({
         where: { nombre: { equals: NOMBRE_SEDE_BODEGA, mode: "insensitive" } },
         select: { id: true },
@@ -476,7 +477,7 @@ export async function POST(req: Request) {
           imei: inventarioOrigen.imei,
           referencia: inventarioOrigen.referencia || referencia,
           color: inventarioOrigen.color || color || null,
-          costo: inventarioOrigen.costo || costo,
+          costo: esBodega ? inventarioOrigen.costo : inventarioOrigen.costo || costo,
           sedeOrigenId,
           sedeDestinoId,
           estado: "PENDIENTE",
