@@ -14,6 +14,7 @@ import { extraerImeisMasivos, normalizarSeparadoresImeisMasivos } from "@/lib/in
 import { triggerLiveRefresh } from "@/lib/use-live-refresh";
 import styles from "./nuevo.module.css";
 import DistributorSelector from "./distributor-selector";
+import ReferenceSelector from "./reference-selector";
 
 const OPCIONES_PROVEEDOR_SEDE = ["Proveedor FINSER", "Proveedor BUNQUER", "Proveedor TECNOSUPER", "Proveedor IPHONE ANGIE", "Proveedor Felipe", "Proveedor SEDE 1", "Proveedor SEDE 2", "Proveedor SEDE 3", "Proveedor SEDE 4", "Proveedor SEDE 5", "Proveedor SEDE 6", "Proveedor SEDE 7", "Proveedor EMOVIL", "Proveedor POLLO", "Proveedor ANDRES", "Proveedor EMMATECH"];
 type SessionUser = {
@@ -213,7 +214,7 @@ export default function NuevoInventarioPage() {
           </section>
           <section className={styles.card} aria-labelledby="datos-title"><h2 id="datos-title">Datos del equipo</h2><p className={styles.sectionNote}>{modo === "masiva" ? "Estos datos se aplican a todo el lote." : "Datos comerciales del equipo."}</p>
             <fieldset className={styles.fields} disabled={ocupado}>
-              <label htmlFor="ingreso-referencia">Referencia{esAdmin ? <select id="ingreso-referencia" value={referencia} onChange={(event) => setReferencia(event.target.value)} required><option value="">Seleccionar referencia</option>{referenciasActivas.map((item) => <option key={item.id} value={item.nombre}>{item.nombre}</option>)}</select> : <input id="ingreso-referencia" value={referencia} onChange={(event) => setReferencia(event.target.value)} placeholder="Referencia del equipo" required />}</label>
+              {esAdmin ? <ReferenceSelector options={referenciasActivas} value={referencia} onChange={setReferencia} disabled={ocupado} /> : <label htmlFor="ingreso-referencia">Referencia<input id="ingreso-referencia" value={referencia} onChange={(event) => setReferencia(event.target.value)} placeholder="Referencia del equipo" required /></label>}
               <label htmlFor="ingreso-tipo">Tipo de producto<select id="ingreso-tipo" value={tipoProducto} onChange={(event) => setTipoProducto(event.target.value)}>{TIPOS_PRODUCTO.map((tipo) => <option key={tipo} value={tipo}>{tipo === "TELEFONIA" ? "TELEFONÍA" : "ELECTRODOMÉSTICO"}</option>)}</select></label>
               <label htmlFor="ingreso-color">Color<input id="ingreso-color" value={color} onChange={(event) => setColor(event.target.value)} placeholder="Color del equipo" /></label>
               <label htmlFor="ingreso-costo">Costo unitario<input id="ingreso-costo" value={costo ? pesos(costo) : ""} onChange={(event) => setCosto(event.target.value.replace(/\D/g, ""))} inputMode="numeric" autoComplete="off" placeholder="$ 0" required /></label>

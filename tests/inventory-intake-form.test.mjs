@@ -39,6 +39,7 @@ function resolve(node) {
 function elements(node) { if (!node || typeof node !== "object") return []; if (Array.isArray(node)) return node.flatMap(elements); return [node, ...elements(node.props?.children)]; }
 function textOf(node) { if (node == null || typeof node === "boolean") return ""; if (Array.isArray(node)) return node.map(textOf).join(" "); return typeof node === "object" ? textOf(node.props?.children) : String(node); }
 function control(tree, id) { const found = elements(tree).find(node => node.props?.id === id); assert.ok(found, `Falta ${id}`); return found; }
+function referenceSelector(tree) { const found = elements(tree).find(node => node.type === "reference-selector"); assert.ok(found, "Falta el selector de referencias"); return found.props; }
 const response = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const event = () => ({ preventDefault() {} });
 const admin = { id: 4, nombre: "Administrador QA", usuario: "adminqa", sedeId: 1, sedeNombre: "BODEGA PRINCIPAL", rolNombre: "ADMIN", puedeIngresarInventario: true };
@@ -73,6 +74,7 @@ function probe({ state: stateInput = {}, fetchImpl, session = admin, storage = n
     "@/lib/use-live-refresh": { triggerLiveRefresh: source => refreshes.push(source) },
     "./nuevo.module.css": { __esModule: true, default: new Proxy({}, { get: (_target, key) => String(key) }) },
     "./distributor-selector": { __esModule: true, default: props => jsx.jsx("select", { id: "ingreso-distribuidor", value: props.value, disabled: props.disabled, onChange: event => props.onChange(event.target.value) }) },
+    "./reference-selector": { __esModule: true, default: props => jsx.jsx("reference-selector", props) },
   };
   const loaded = { exports: {} };
   new Function("require", "module", "exports", "__capture", "crypto", "sessionStorage", "fetch", output)(name => { assert.ok(name in imports, `Import inesperado ${name}`); return imports[name]; }, loaded, loaded.exports, value => { captured = value; }, { randomUUID }, {
@@ -104,7 +106,31 @@ test("carga sesión y catálogo; navegación completa conserva Inventario activo
   assert.ok(elements(tree).some(node => node.type === "a" && node.props.href === "/inventario" && node.props["aria-current"] === "page"));
   assert.ok(elements(tree).some(node => node.type === "a" && node.props.href === "/dashboard/aprobaciones"));
   assert.ok(elements(tree).some(node => node.type === "a" && node.props.href === "/dashboard/sedes"));
-  assert.equal(elements(control(tree, "ingreso-referencia")).filter(node => node.type === "option").length, 2);
+  assert.deepEqual(referenceSelector(tree).options.map(({ id, nombre }) => ({ id, nombre })), [{ id: 1, nombre: "Referencia QA" }]);
+});
+
+test("bodega exige una referencia seleccionada y usa su nombre de catálogo al cambiar de modalidad", async () => {
+  const bodega = { ...admin, rolNombre: "BODEGA" };
+  const instance = probe({ state: { ...initial, user: bodega, imei: valid, imeisMasivos: `${valid}\n${valid2}` } });
+  referenceSelector(instance.render()).onChange("");
+  instance.render();
+  await instance.save();
+  assert.equal(instance.state.notice.text, "Selecciona una referencia activa del catálogo.");
+  assert.deepEqual(instance.calls, []);
+
+  let tree = instance.render();
+  const selector = referenceSelector(tree);
+  selector.onChange(selector.options[0].nombre);
+  tree = instance.render();
+  control(tree, "tab-masiva").props.onClick();
+  tree = instance.render();
+  assert.equal(referenceSelector(tree).value, "Referencia QA");
+
+  await instance.review();
+  await instance.save();
+  const write = instance.calls.at(-1);
+  assert.equal(write.url, "/api/inventario-principal");
+  assert.equal(JSON.parse(write.options.body).referencia, "Referencia QA");
 });
 
 test("alternar pestañas conserva borradores independientes y no repara ni redondea IMEI incorrectos", () => {
