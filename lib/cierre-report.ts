@@ -6,6 +6,7 @@ import { aggregateCierreProviderSync, CIERRE_API_READERS, CIERRE_SOURCE_LIMITATI
 import { readCierrePayJoyReport } from "@/lib/cierre-payjoy-report";
 import { readCierreSumasReport } from "@/lib/cierre-sumas-report";
 import { applyCierreAccounting, canManageCierreAccounting, readCierreAccounting } from "@/lib/cierre-accounting";
+import { ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
 
 type ApiReport = Awaited<ReturnType<typeof readCierrePayJoyReport>> | Awaited<ReturnType<typeof readCierreSumasReport>>;
 
@@ -53,7 +54,7 @@ export async function readCierreReport(params: URLSearchParams, session: Session
   // RepeatableRead keeps totals, page, coverage and export on the same DB snapshot.
   // This module deliberately imports no provider client or synchronization worker.
   return prisma.$transaction(async (tx) => {
-    const sedes = await tx.sede.findMany({ where: canViewGlobalCierre(session) ? {} : { id: sedeId! }, select: { id: true, nombre: true }, orderBy: { nombre: "asc" } });
+    const sedes = await tx.sede.findMany({ where: canViewGlobalCierre(session) ? {} : { id: sedeId! }, select: { id: true, nombre: true }, orderBy: ORDEN_CATALOGO_SEDES });
     if (sedeId !== null && !sedes.some((s) => s.id === sedeId)) throw new CierreRequestError("Sede no encontrada", 404);
     const scopeWhere = sedeId === null ? {} : { sedeId };
     const where = { ...scopeWhere, effectiveAt: { gte: period.start, lt: period.end }, status: "EFECTIVO", amount: { gt: 0 }, ...(financier ? { financial: financier } : {}) };

@@ -1,3 +1,10 @@
+import type { Prisma } from "@/app/generated/prisma/client";
+
+export const ORDEN_CATALOGO_SEDES: Prisma.SedeOrderByWithRelationInput[] = [
+  { orden: { sort: "asc", nulls: "last" } },
+  { id: "asc" },
+];
+
 export const NOMBRE_SEDE_VENTAS = "VENTAS";
 
 function normalizarNombreSede(valor: string | null | undefined) {

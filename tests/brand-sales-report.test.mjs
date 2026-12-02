@@ -126,6 +126,7 @@ function createReportModules(rows = fixtureSales, coverageSedes = sedes) {
     "@/lib/access-control": accessControl,
     "@/lib/dashboard-commercial-summary": commercial,
     "@/lib/prisma": { __esModule: true, default: prisma },
+    "@/lib/sedes": loadTypeScript("lib/sedes.ts"),
   });
   return { ...report, ...commercial, calls };
 }

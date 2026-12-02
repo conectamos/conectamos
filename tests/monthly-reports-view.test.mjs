@@ -31,6 +31,7 @@ const financialSource = loadTypeScript("lib/dashboard-financial-summary.ts", {
   "@/lib/ventas-financieras": financieras,
 });
 const viewHelpers = loadTypeScript("lib/monthly-reports-view.ts");
+const sedeCatalog = loadTypeScript("lib/sedes.ts");
 const session = { nombre: "Ana Martínez", usuario: "ana", rolNombre: "ADMIN" };
 const sedes = [{ id: 1, nombre: "Stand Solutions" }, { id: 2, nombre: "Bogotá" }, { id: 3, nombre: "Sin ventas" }];
 const snapshotTime = "2026-10-01T04:50:31.000Z";
@@ -105,9 +106,17 @@ function createModules({ source = "live", empty = false } = {}) {
     "@/lib/dashboard-commercial-summary": { getMonthlyCommercialSummary },
     "@/lib/dashboard-financial-summary": { ...financialSource, getFinancialDashboardSummaryForMonthlyReport },
     "@/lib/prisma": { __esModule: true, default: { sede: { findMany: listSedes } } },
+    "@/lib/sedes": sedeCatalog,
     "@/lib/ventas-utils": utils,
   });
   return { ...report, dependencies, calls };
+}
+
+function assertReportQueries(current, previous) {
+  const expected = previous.map((call) => call.operation === "sedes"
+    ? { ...call, args: { ...call.args, orderBy: sedeCatalog.ORDEN_CATALOGO_SEDES } }
+    : call);
+  assert.deepEqual(current, expected);
 }
 
 test("preserva todos los importes, rankings y consultas anteriores para cada periodo y cobertura válidos", async () => {
@@ -117,7 +126,7 @@ test("preserva todos los importes, rankings y consultas anteriores para cada per
       const current = createModules();
       const before = await monthlyReportsBefore({ period, sedeId }, previous.dependencies);
       const view = await current.getMonthlyReportsView(session, { period, sedeId });
-      assert.deepEqual(current.calls, previous.calls);
+      assertReportQueries(current.calls, previous.calls);
       assert.deepEqual(view.sedes, before.sedes);
       assert.equal(view.consulta.period, before.resumen.periodo.key);
       assert.equal(view.consulta.periodLabel, before.resumen.periodo.label);
@@ -159,7 +168,7 @@ test("snapshot conserva fuente, captura y todos los valores congelados sin susti
   const current = createModules({ source: "snapshot" });
   const before = await monthlyReportsBefore({ period: "2026-09", sedeId: "2" }, previous.dependencies);
   const view = await current.getMonthlyReportsView(session, { period: "2026-09", sedeId: "2" });
-  assert.deepEqual(current.calls, previous.calls);
+  assertReportQueries(current.calls, previous.calls);
   assert.deepEqual(view.financiero, before.lecturaFinanciera.snapshot.summary);
   assert.deepEqual(view.totales, before.totales);
   assert.deepEqual(view.cierre, { source: "snapshot", fechaCorte: "2026-10-01T05:00:00.000Z", capturedAt: snapshotTime });
@@ -185,7 +194,7 @@ test("cobertura inválida conserva el fallback previo a todas y lo muestra como 
     const current = createModules();
     const before = await monthlyReportsBefore({ period: "2026-09", sedeId }, previous.dependencies);
     const view = await current.getMonthlyReportsView(session, { period: "2026-09", sedeId });
-    assert.deepEqual(current.calls, previous.calls);
+    assertReportQueries(current.calls, previous.calls);
     assert.equal(before.sedeSeleccionadaId, null);
     assert.equal(view.consulta.sedeId, "");
     assert.equal(view.consulta.cobertura, "Todas las sedes");

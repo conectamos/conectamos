@@ -7,6 +7,7 @@ import { esPerfilBodega, esRolAdmin } from "@/lib/access-control";
 import { puedeEliminarEntidadesCentrales } from "@/lib/admin-entity-removal-access";
 import { AdminEntityRemovalError, eliminarPerfilComercial } from "@/lib/admin-entity-removal";
 import { EntidadOperativaInactivaError } from "@/lib/active-operational-entities";
+import { ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
 import {
   actualizarPerfilVendedor,
   crearPerfilVendedor,
@@ -63,9 +64,7 @@ async function cargarRespuestaAdmin() {
         id: true,
         nombre: true,
       },
-      orderBy: {
-        nombre: "asc",
-      },
+      orderBy: ORDEN_CATALOGO_SEDES,
     }),
   ]);
 

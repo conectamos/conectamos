@@ -22,9 +22,11 @@ function load(path, imports = {}) {
   return loadedModule.exports;
 }
 
+const accessControl = load('lib/access-control.ts');
 const centralRemovalAccess = load('lib/admin-entity-removal-access.ts', {
-  '@/lib/access-control': load('lib/access-control.ts'),
+  '@/lib/access-control': accessControl,
 });
+const siteCatalog = load('lib/sedes.ts');
 class AdminEntityRemovalError extends Error {}
 
 function matches(row, where = {}) {
@@ -143,6 +145,8 @@ function probe(user = administrator, { failAt = '', missingUserRole = false, ret
     '@/lib/vendor-profile-schema': { ensureVendorProfilesSchema: async () => { schemaChecks++; failure('schema'); } },
     '@/lib/admin-entity-removal-access': centralRemovalAccess,
     '@/lib/admin-entity-removal': { AdminEntityRemovalError, eliminarSedeAdministrativa: async () => { assert.fail('Estos casos de regresión no deben eliminar sedes'); } },
+    '@/lib/access-control': accessControl,
+    '@/lib/sedes': siteCatalog,
   });
   return { ...api, calls, mutations, hashes, state: () => structuredClone(state), schemaChecks: () => schemaChecks, committedTransactions: () => committedTransactions };
 }

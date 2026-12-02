@@ -43,7 +43,7 @@ import { getVendorEarningsSummary } from "@/lib/vendor-earnings";
 import { getDashboardOperationalSummary } from "@/lib/dashboard-overview";
 import { getSalesRoleActivitySummary } from "@/lib/dashboard-sales-role-summary";
 import { NOMBRE_SEDE_BODEGA } from "@/lib/prestamos";
-import { esSedeStand } from "@/lib/sedes";
+import { esSedeStand, ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
 import OperationsDashboard, {
   type NavigationItem,
 } from "./_components/operations-dashboard";
@@ -785,7 +785,7 @@ export default async function DashboardPage({
     ? await prisma.sede.findMany({
         where: { activa: true },
         select: { id: true, nombre: true },
-        orderBy: { nombre: "asc" },
+        orderBy: ORDEN_CATALOGO_SEDES,
       }).catch((error) => {
         console.error("ERROR CARGANDO SEDES DEL DASHBOARD:", error);
         return [];

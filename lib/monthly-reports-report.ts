@@ -6,6 +6,7 @@ import {
 } from "@/lib/dashboard-financial-summary";
 import type { MonthlyReportsView } from "@/lib/monthly-reports-view";
 import prisma from "@/lib/prisma";
+import { ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
 import { getBogotaMonthRangeFromInput, getCurrentBogotaMonthInput } from "@/lib/ventas-utils";
 
 export class MonthlyReportsAccessError extends Error {
@@ -32,7 +33,7 @@ export async function getMonthlyReportsView(
   const periodoSeleccionado = periodoCorte.key;
   const sedes = await prisma.sede.findMany({
     select: { id: true, nombre: true },
-    orderBy: { id: "asc" },
+    orderBy: ORDEN_CATALOGO_SEDES,
   });
   // ADMIN/AUDITOR ya tenían acceso total: se mantiene el fallback de cobertura original.
   const sedeIdSolicitada = Number(options?.sedeId || 0);

@@ -58,6 +58,8 @@ type SedeAdminItem = {
   } | null;
 };
 
+type DireccionOrden = "subir" | "bajar";
+
 type SedeEdicion = {
   nombre: string;
   codigo: string;
@@ -435,6 +437,10 @@ export default function GestionSedesPage() {
   const [filter, setFilter] = useState("all");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(5);
+  const [ordenando, setOrdenando] = useState(false);
+  const [ordenError, setOrdenError] = useState("");
+  const [ordenMensaje, setOrdenMensaje] = useState("");
+  const [ordenFoco, setOrdenFoco] = useState<{ sedeId: number; direccion: DireccionOrden } | null>(null);
   const [nuevaSedeNombre, setNuevaSedeNombre] = useState("");
   const [nuevaSedeCodigo, setNuevaSedeCodigo] = useState("");
   const [nuevoUsuario, setNuevoUsuario] = useState("");
@@ -451,6 +457,7 @@ export default function GestionSedesPage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const deleteLock = useRef(false);
+  const ordenLock = useRef(false);
   const catalogDialog = useRef<HTMLDialogElement>(null);
   const editorRef = useRef<HTMLElement>(null);
   const editorHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -464,7 +471,9 @@ export default function GestionSedesPage() {
   const canEditStoreInvitations = Boolean(user && user.activo !== false && validProfile && (
     esAdministradorCentral(user) || (esRolAuditor(user.rolNombre) && (!profile || esPerfilAuditor(profile)))
   ));
-  const busy = guardandoNueva || procesandoId !== null || guardandoSiigoMasivo || deleting;
+  const puedeOrdenar = esAdministradorCentral(user);
+  const ordenConFiltros = Boolean(search.trim()) || filter !== "all";
+  const busy = guardandoNueva || procesandoId !== null || guardandoSiigoMasivo || deleting || ordenando;
   const selectedSede = typeof editor === "number" ? sedes.find((sede) => sede.id === editor) : undefined;
   const edicion = selectedSede ? ediciones[selectedSede.id] || crearEdicionDesdeSede(selectedSede) : undefined;
   const puedeEliminarSede = puedeEliminarEntidadesCentrales(user) && selectedSede && selectedSede.id !== user?.sedeId && ![selectedSede.nombre, selectedSede.codigo].some(value => ["BODEGAPRINCIPAL", "PRINCIPAL"].includes(String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "")));
@@ -507,6 +516,19 @@ export default function GestionSedesPage() {
   }, [actualizarSedes]);
 
   useEffect(() => { void cargarTodo(); }, [cargarTodo]);
+
+  useEffect(() => {
+    if (!ordenFoco || document.activeElement !== document.body) return;
+    const { sedeId, direccion } = ordenFoco;
+
+    for (const sentido of [direccion, direccion === "subir" ? "bajar" : "subir"]) {
+      const button = document.getElementById(`orden-sede-${sedeId}-${sentido}`);
+      if (button instanceof HTMLButtonElement && !button.disabled) {
+        button.focus();
+        break;
+      }
+    }
+  }, [ordenFoco]);
 
   useEffect(() => {
     if (editor === null) return;
@@ -757,6 +779,57 @@ export default function GestionSedesPage() {
     } finally { setProcesandoId(null); }
   };
 
+  const moverSede = async (sede: SedeAdminItem, direccion: DireccionOrden) => {
+    if (!puedeOrdenar || ordenConFiltros || busy || ordenLock.current) return;
+    const posicion = sedes.findIndex((item) => item.id === sede.id);
+    const vecina = sedes[posicion + (direccion === "subir" ? -1 : 1)];
+    if (posicion < 0 || !vecina) return;
+
+    ordenLock.current = true;
+    setOrdenando(true);
+    setOrdenError("");
+    setOrdenMensaje("");
+    try {
+      const res = await fetch("/api/sedes/admin", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accion: "reordenar", sedeId: sede.id, direccion, sedeVecinaId: vecina.id }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status !== 409 && (!res.ok || data?.ok !== true || !Array.isArray(data.sedes))) {
+        throw new Error(data?.error || "No se pudo guardar el orden. Intenta nuevamente.");
+      }
+
+      const porId = new Map(sedes.map((item) => [item.id, item]));
+      const ids: { id: number }[] = Array.isArray(data?.sedes) ? data.sedes : [];
+      let ordenadas = ids.map((item) => porId.get(item?.id)).filter((item) => item !== undefined);
+      if (ids.length !== sedes.length || new Set(ordenadas).size !== sedes.length) {
+        const listado = await fetch("/api/sedes/admin", { cache: "no-store" });
+        const actual = await listado.json().catch(() => null);
+        if (!listado.ok || actual?.ok !== true || !Array.isArray(actual.sedes)) {
+          throw new Error("No se pudo cargar el orden actual. Actualiza la página antes de volver a mover una sede.");
+        }
+        ordenadas = actual.sedes;
+        setEdiciones((previous) => Object.fromEntries(ordenadas.map((item) => [
+          item.id, previous[item.id] ?? crearEdicionDesdeSede(item),
+        ])));
+      }
+
+      setSedes(ordenadas);
+      const nuevaPosicion = ordenadas.findIndex((item) => item.id === sede.id);
+      if (nuevaPosicion >= 0) setPage(Math.floor(nuevaPosicion / pageSize) + 1);
+      if (!res.ok || nuevaPosicion < 0) {
+        throw new Error(data?.error || "El listado cambió. Revisa el orden y vuelve a intentarlo.");
+      }
+      setOrdenMensaje(`${sede.nombre} quedó en la posición ${nuevaPosicion + 1}.`);
+    } catch (error) {
+      setOrdenError(error instanceof Error ? error.message : "No se pudo guardar el orden. Intenta nuevamente.");
+    } finally {
+      ordenLock.current = false;
+      setOrdenando(false);
+      setOrdenFoco({ sedeId: sede.id, direccion });
+    }
+  };
+
   const navigationItems: { href: string; icon: DashboardIconName; label: string }[] = [
     { href: "/dashboard", icon: "home", label: "Inicio" },
     { href: "/ventas", icon: "sales", label: "Ventas" },
@@ -824,13 +897,38 @@ export default function GestionSedesPage() {
             <section className={styles.panel} aria-labelledby="sedes-list-title">
               <div className={styles.listHeading}><h2 id="sedes-list-title">Sedes registradas</h2><p>Puedes cambiar nombre, código, usuario de acceso y asignar una nueva clave.</p></div>
               <div className={styles.filters}>
-                <label className={styles.search}><DashboardIcon name="search" /><input type="search" aria-label="Buscar sede o usuario" placeholder="Buscar sede o usuario" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} /></label>
-                <div className={styles.filterButtons}><button type="button" className={filter === "all" ? styles.filterActive : undefined} aria-pressed={filter === "all"} onClick={() => setQueryFilter("all")}>Todas <span>{sedes.length}</span></button><button type="button" className={filter === "active" ? styles.filterActive : undefined} aria-pressed={filter === "active"} onClick={() => setQueryFilter("active")}>Activas <span>{activos}</span></button></div>
-                <select aria-label="Filtrar sedes" value={filter} onChange={(event) => setQueryFilter(event.target.value)}><option value="all">Todos los estados</option><option value="active">Accesos activos</option><option value="inactive">Accesos inactivos</option><option value="noaccess">Sin acceso</option><option value="siigo">Siigo activo</option><option value="credit">Solo por cobrar</option></select>
+                <label className={styles.search}><DashboardIcon name="search" /><input type="search" aria-label="Buscar sede o usuario" placeholder="Buscar sede o usuario" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} disabled={ordenando} /></label>
+                <div className={styles.filterButtons}><button type="button" className={filter === "all" ? styles.filterActive : undefined} aria-pressed={filter === "all"} onClick={() => setQueryFilter("all")} disabled={ordenando}>Todas <span>{sedes.length}</span></button><button type="button" className={filter === "active" ? styles.filterActive : undefined} aria-pressed={filter === "active"} onClick={() => setQueryFilter("active")} disabled={ordenando}>Activas <span>{activos}</span></button></div>
+                <select aria-label="Filtrar sedes" value={filter} onChange={(event) => setQueryFilter(event.target.value)} disabled={ordenando}><option value="all">Todos los estados</option><option value="active">Accesos activos</option><option value="inactive">Accesos inactivos</option><option value="noaccess">Sin acceso</option><option value="siigo">Siigo activo</option><option value="credit">Solo por cobrar</option></select>
               </div>
-              <div className={styles.tableScroll}><table className={styles.table}><thead><tr><th scope="col">Sede y código</th><th scope="col">Usuario</th><th scope="col">Acceso</th><th scope="col">Siigo</th><th scope="col">Acciones</th></tr></thead><tbody>
-                {pageSedes.map((sede) => <tr key={sede.id} className={editor === sede.id ? styles.selectedRow : undefined}>
-                  <td><strong>{sede.nombre}</strong><p className={styles.muted}>Código: {sede.codigo || "Sin código"}</p>{sede.soloInventarioPorCobrar && <span className={styles.creditLabel}>Solo por cobrar</span>}{!sede.activa && <span className={styles.siteInactive}>Sede inactiva</span>}</td>
+              {puedeOrdenar && sedes.length > 1 && <div className={styles.orderFeedback}>
+                <p id="orden-sedes-ayuda">{ordenConFiltros ? "Quita los filtros para cambiar el orden." : "Usa las flechas para cambiar el orden de las sedes en los listados y formularios."}</p>
+                <p className={styles.orderStatus} role="status">{ordenando ? "Guardando orden…" : ordenMensaje}</p>
+                {ordenError && <p className={styles.orderError} role="alert">{ordenError}</p>}
+              </div>}
+              <div className={styles.tableScroll}><table className={styles.table} aria-describedby={puedeOrdenar && sedes.length > 1 ? "orden-sedes-ayuda" : undefined}><thead><tr><th scope="col">Sede y código</th><th scope="col">Usuario</th><th scope="col">Acceso</th><th scope="col">Siigo</th><th scope="col">Acciones</th></tr></thead><tbody>
+                {pageSedes.map((sede, index) => <tr key={sede.id} className={editor === sede.id ? styles.selectedRow : undefined}>
+                  <td>
+                    <div className={styles.siteCell}>
+                      <div>
+                        <strong>{sede.nombre}</strong><p className={styles.muted}>Código: {sede.codigo || "Sin código"}</p>
+                        {sede.soloInventarioPorCobrar && <span className={styles.creditLabel}>Solo por cobrar</span>}
+                        {!sede.activa && <span className={styles.siteInactive}>Sede inactiva</span>}
+                      </div>
+                      {puedeOrdenar && sedes.length > 1 && <div className={styles.orderControls} role="group" aria-label={`Cambiar orden de ${sede.nombre}`}>
+                        <button
+                          type="button" id={`orden-sede-${sede.id}-subir`} aria-label={`Subir ${sede.nombre}`}
+                          title="Subir una posición" disabled={busy || ordenConFiltros || start + index === 0}
+                          onClick={() => void moverSede(sede, "subir")}
+                        ><DashboardIcon name="chevron" /></button>
+                        <button
+                          type="button" id={`orden-sede-${sede.id}-bajar`} aria-label={`Bajar ${sede.nombre}`}
+                          title="Bajar una posición" disabled={busy || ordenConFiltros || start + index === sedes.length - 1}
+                          onClick={() => void moverSede(sede, "bajar")}
+                        ><DashboardIcon name="chevron" /></button>
+                      </div>}
+                    </div>
+                  </td>
                   <td>{sede.acceso?.usuario || <span className={styles.muted}>Sin usuario</span>}</td>
                   <td><span className={`${styles.state} ${sede.acceso?.activo ? styles.active : styles.inactive}`}><i aria-hidden="true" />{sede.acceso ? sede.acceso.activo ? "Activo" : "Inactivo" : "Sin acceso"}</span></td>
                   <td>{sede.siigoEnabled ? <span className={`${styles.state} ${styles.active}`}><i aria-hidden="true" />Activo</span> : <span className={styles.muted}>—</span>}</td>
@@ -844,7 +942,7 @@ export default function GestionSedesPage() {
                 </tr>)}
                 {!pageSedes.length && <tr><td colSpan={5}><div className={styles.empty}><DashboardIcon name="search" /><p>{sedes.length ? "No hay sedes que coincidan con los filtros." : "No hay sedes registradas."}</p>{(search || filter !== "all") && <button type="button" className={styles.button} onClick={() => { setSearch(""); setQueryFilter("all"); }}>Limpiar filtros</button>}</div></td></tr>}
               </tbody></table></div>
-              <footer className={styles.footer}><p>{filteredSedes.length ? `Mostrando ${start + 1}–${Math.min(start + pageSize, filteredSedes.length)} de ${filteredSedes.length.toLocaleString("es-CO")} sedes` : "0 resultados"}</p><label className={styles.rowsPerPage}>Filas por página<select value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}><option value={5}>5</option><option value={10}>10</option><option value={20}>20</option><option value={50}>50</option></select></label><nav className={styles.pagination} aria-label="Páginas de sedes"><button type="button" className={styles.previous} aria-label="Página anterior" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}><DashboardIcon name="chevron" /></button>{pageNumbers.map((number, index) => <span key={number} className={styles.pageSlot}>{index > 0 && number - pageNumbers[index - 1] > 1 && <span aria-hidden="true">…</span>}<button type="button" className={number === currentPage ? styles.currentPage : undefined} aria-current={number === currentPage ? "page" : undefined} aria-label={`Página ${number}`} onClick={() => setPage(number)}>{number}</button></span>)}<button type="button" aria-label="Página siguiente" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)}><DashboardIcon name="chevron" /></button></nav></footer>
+              <footer className={styles.footer}><p>{filteredSedes.length ? `Mostrando ${start + 1}–${Math.min(start + pageSize, filteredSedes.length)} de ${filteredSedes.length.toLocaleString("es-CO")} sedes` : "0 resultados"}</p><label className={styles.rowsPerPage}>Filas por página<select value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }} disabled={ordenando}><option value={5}>5</option><option value={10}>10</option><option value={20}>20</option><option value={50}>50</option></select></label><nav className={styles.pagination} aria-label="Páginas de sedes"><button type="button" className={styles.previous} aria-label="Página anterior" disabled={ordenando || currentPage === 1} onClick={() => setPage(currentPage - 1)}><DashboardIcon name="chevron" /></button>{pageNumbers.map((number, index) => <span key={number} className={styles.pageSlot}>{index > 0 && number - pageNumbers[index - 1] > 1 && <span aria-hidden="true">…</span>}<button type="button" className={number === currentPage ? styles.currentPage : undefined} aria-current={number === currentPage ? "page" : undefined} aria-label={`Página ${number}`} onClick={() => setPage(number)} disabled={ordenando}>{number}</button></span>)}<button type="button" aria-label="Página siguiente" disabled={ordenando || currentPage === totalPages} onClick={() => setPage(currentPage + 1)}><DashboardIcon name="chevron" /></button></nav></footer>
             </section>
             <section className={`${styles.panel} ${styles.catalogCard}`}><span className={styles.catalogIcon}><DashboardIcon name="database" /></span><div><h2>Catálogos Siigo</h2><p>Resoluciones, vendedores, pagos, productos y centros de costo.</p></div><button type="button" className={styles.button} onClick={(event) => abrirCatalogos(event.currentTarget)} disabled={busy}>Consultar <DashboardIcon name="arrow" /></button></section>
           </div>

@@ -352,7 +352,8 @@ test("ADMIN y AUDITOR conservan alcance total, sedes activas y las tres fuentes 
     assert.equal(props.period, "2026-09");
     assert.equal(props.sedeId, null);
     assert.deepEqual(props.sedes, sedes);
-    assert.deepEqual(getCall(result, "sedes"), { where: { activa: true }, select: { id: true, nombre: true }, orderBy: { nombre: "asc" } });
+    const expectedOrder = process.env.OPERATIONS_DASHBOARD_TEST_SOURCE ? { nombre: "asc" } : sedesHelpers.ORDEN_CATALOGO_SEDES;
+    assert.deepEqual(getCall(result, "sedes"), { where: { activa: true }, select: { id: true, nombre: true }, orderBy: expectedOrder });
     assert.deepEqual(getCall(result, "commercial"), { period: "2026-09", sedeId: null });
     const end = new Date("2026-10-01T05:00:00.000Z");
     assert.deepEqual(getCall(result, "financial"), { sedeId: null, fechaCorte: end });

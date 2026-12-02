@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
 
 export async function GET() {
   try {
@@ -19,12 +20,10 @@ export async function GET() {
         nombre: true,
         activa: true,
       },
-      orderBy: {
-        id: "asc",
-      },
+      orderBy: ORDEN_CATALOGO_SEDES,
     });
 
-    return NextResponse.json(sedes);
+    return NextResponse.json(sedes, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("ERROR LISTANDO SEDES:", error);
     return NextResponse.json(

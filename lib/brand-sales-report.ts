@@ -1,6 +1,7 @@
 import { esRolAdministrativo } from "@/lib/access-control";
 import { getMonthlyCommercialSummary } from "@/lib/dashboard-commercial-summary";
 import prisma from "@/lib/prisma";
+import { ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
 
 export class BrandSalesReportError extends Error {
   constructor(
@@ -38,7 +39,7 @@ export async function getBrandSalesReport(
   const sedeId = parseSedeScope(options?.sedeId);
   const coberturas = await prisma.sede.findMany({
     select: { id: true, nombre: true },
-    orderBy: { nombre: "asc" },
+    orderBy: ORDEN_CATALOGO_SEDES,
   });
   const sedeSeleccionada = sedeId === null ? null : coberturas.find((sede) => sede.id === sedeId);
   if (sedeId !== null && !sedeSeleccionada) {

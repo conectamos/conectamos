@@ -70,7 +70,19 @@
 .table th:nth-child(2) { width: 18%; }
 .table th:nth-child(3), .table th:nth-child(4) { width: 16%; }
 .table th:last-child { width: 22%; }
-.table td > strong { font-weight: 700; }
+.siteCell { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.siteCell > div:first-child { flex: 1 1 100px; min-width: 0; }
+.siteCell strong { font-weight: 700; }
+.orderControls { display: inline-flex; gap: 6px; }
+.orderControls button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 1px solid #c4cfdf; border-radius: 8px; background: #fff; color: #263246; }
+.orderControls button:hover:not(:disabled) { background: #f8fafc; border-color: #8596aa; }
+.orderControls svg { width: 20px; height: 20px; }
+.orderControls button:first-child svg { transform: rotate(180deg); }
+.orderFeedback { margin: 0 0 12px; color: #5f7089; font-size: 13px; line-height: 1.5; }
+.orderFeedback p { margin: 0; }
+.orderFeedback .orderStatus:not(:empty), .orderFeedback .orderError { margin-top: 6px; font-weight: 600; }
+.orderStatus { color: #344258; }
+.orderError { color: #ba1524; }
 .table p { margin: 3px 0 0; color: #64748b; font-size: 13px; line-height: 1.5; }
 .table td > .muted { display: block; margin-top: 3px; font-size: 13px; line-height: 1.5; }
 .table tbody tr:hover { background: #fafbfc; }

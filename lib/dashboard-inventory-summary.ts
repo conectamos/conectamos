@@ -1,5 +1,5 @@
 import prisma from "@/lib/prisma";
-import { esSedeRetiradaParaSupervisor } from "@/lib/sedes";
+import { esSedeRetiradaParaSupervisor, ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
 import { MARCAS_VENDIDAS, resolveCommercialProductBrand } from "@/lib/commercial-product-brand";
 
 export type InventoryBrandReferenceSummary = {
@@ -90,6 +90,7 @@ export async function getAdminInventorySummary(options?: {
       where: {
         estadoActual: "BODEGA",
       },
+      orderBy: ORDEN_CATALOGO_SEDES.map((order) => ({ sede: order })),
       select: {
         referencia: true,
         tipoProducto: true,
@@ -158,16 +159,7 @@ export async function getAdminInventorySummary(options?: {
   const marcas = Array.from(brandMap.values())
     .map((marca) => ({
       ...marca,
-      referencias: sortReferences(marca.referencias).map((referencia) => ({
-        ...referencia,
-        sedesDetalle: [...referencia.sedesDetalle].sort((a, b) => {
-          if (b.total !== a.total) {
-            return b.total - a.total;
-          }
-
-          return a.sede.localeCompare(b.sede, "es");
-        }),
-      })),
+      referencias: sortReferences(marca.referencias),
     }))
     .filter((marca) => MARCAS_RADAR.includes(marca.marca) || marca.total > 0)
     .sort((a, b) => {

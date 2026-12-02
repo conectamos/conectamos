@@ -78,18 +78,23 @@ test('supervisor conserva ocultación de puntos retirados sin cambiar la bodega 
   assert.equal(result.marcas.find(brand => brand.marca === 'HONOR').total, 0);
 });
 
-test('detalle de referencia agrupa y ordena cantidades por sede sin perder su total', async () => {
+test('detalle de referencia conserva el orden de catálogo de las sedes y sus cantidades', async () => {
   const branches = [
-    ...Array.from({ length: 3 }, () => ({ referencia: 'IPHONE QA', estadoActual: 'BODEGA', sede: { nombre: 'SEDE B' } })),
     ...Array.from({ length: 2 }, () => ({ referencia: ' iphone   qa ', estadoActual: 'BODEGA', sede: { nombre: 'SEDE A' } })),
+    ...Array.from({ length: 3 }, () => ({ referencia: 'IPHONE QA', estadoActual: 'BODEGA', sede: { nombre: 'SEDE B' } })),
     { referencia: 'IPHONE QA', estadoActual: 'VENDIDO', sede: { nombre: 'SEDE C' } },
   ];
-  const summary = await summaryProbe({ principal: [{ referencia: 'IPHONE QA', estado: 'BODEGA' }], branches }).getAdminInventorySummary();
+  const instance = summaryProbe({ principal: [{ referencia: 'IPHONE QA', estado: 'BODEGA' }], branches });
+  const summary = await instance.getAdminInventorySummary();
+  assert.deepEqual(instance.calls.find(call => call.model === 'sede').orderBy, [
+    { sede: { orden: { sort: 'asc', nulls: 'last' } } },
+    { sede: { id: 'asc' } },
+  ]);
   const { buildRadarView } = viewLibrary();
   const result = buildRadarView(summary, { search: 'QA', location: 'TODAS', brand: 'IPHONE' }, 1);
   assert.equal(result.references.length, 1); const ref = result.references[0];
   assert.equal(ref.bodegaPrincipal, 1); assert.equal(ref.sedes, 5); assert.equal(ref.total, 6);
-  assert.deepEqual(ref.sedesDetalle, [{ sede: 'SEDE B', total: 3 }, { sede: 'SEDE A', total: 2 }]);
+  assert.deepEqual(ref.sedesDetalle, [{ sede: 'SEDE A', total: 2 }, { sede: 'SEDE B', total: 3 }]);
   assert.equal(ref.sedesDetalle.reduce((total, row) => total + row.total, ref.bodegaPrincipal), ref.total);
 });
 

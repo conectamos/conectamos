@@ -189,6 +189,7 @@ function managementProbe(rolNombre, tipoActual = "BODEGA") {
     "next/server": { NextResponse }, "@/lib/auth": { getSessionUser: async () => ({ id: 1, rolNombre }) },
     "@/lib/prisma": { __esModule: true, default: { ...prisma, perfilVendedor: { findUnique: async () => ({ tipo: tipoActual }) } } },
     "@/lib/password": { hashPassword: pin => `hash:${pin}` }, "@/lib/access-control": access,
+    "@/lib/sedes": load("lib/sedes.ts"),
     "@/lib/admin-entity-removal-access": load("lib/admin-entity-removal-access.ts", { "@/lib/access-control": access }),
     "@/lib/admin-entity-removal": {},
     "@/lib/active-operational-entities": load("lib/active-operational-entities.ts"),

@@ -71,6 +71,7 @@ function probe({ user = admin, rows = {}, failAt = '' } = {}) {
   const imports = {
     'next/server': { NextResponse: { json: (body, opts) => Response.json(body, opts) } },
     '@/lib/prisma': { __esModule: true, default: prisma }, '@/lib/access-control': access,
+    '@/lib/sedes': load('lib/sedes.ts'),
     '@/lib/admin-entity-removal-access': removalAccess,
     '@/lib/active-operational-entities': operational,
     '@/lib/vendor-profile-schema': { ensureVendorProfilesSchema: async () => { schemaChecks++; } },

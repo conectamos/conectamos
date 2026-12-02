@@ -170,3 +170,60 @@ test('sedes UI: rechazo por pendientes o fallo de red conserva confirmación, ed
     assert.equal(ui.calls.length, 2); assert.deepEqual(ui.calls[1].body, ui.calls[0].body);
   }
 });
+
+test('sedes UI: reordenar se reserva al administrador central y respeta los límites y los filtros', () => {
+  const ui = probe();
+  let tree = ui.render();
+  assert.equal(button(tree, 'Subir SEDE CENTRAL QA').props.disabled, true);
+  assert.equal(button(tree, 'Bajar OTRA SEDE QA').props.disabled, true);
+  assert.equal(button(tree, 'Bajar SEDE CENTRAL QA').props.disabled, false);
+  ui.state.search = 'CENTRAL';
+  tree = ui.render();
+  assert.equal(button(tree, 'Bajar SEDE CENTRAL QA').props.disabled, true);
+  assert.match(textOf(tree), /Quita los filtros para cambiar el orden/);
+  ui.state.search = '';
+  ui.state.filter = 'active';
+  assert.equal(button(ui.render(), 'Bajar SEDE CENTRAL QA').props.disabled, true);
+  const auditor = { ...administrator, rolNombre: 'AUDITOR', perfilTipo: 'AUDITOR' };
+  const vendedor = { ...administrator, perfilTipo: 'VENDEDOR' };
+  for (const user of [auditor, vendedor]) {
+    assert.equal(elements(probe({ user }).render()).some(node => node.props?.id?.startsWith('orden-sede-')), false);
+  }
+});
+
+test('sedes UI: mover usa la sede vecina de toda la lista y sigue a la fila entre páginas', async () => {
+  const pending = deferred();
+  const ui = probe({ fetchImpl: () => pending.promise });
+  ui.state.sedes.push({ ...sites[3], id: 5, nombre: 'SEDE 5 QA' }, { ...sites[3], id: 6, nombre: 'SEDE 6 QA' });
+  ui.state.page = 2;
+  const mover = button(ui.render(), 'Subir SEDE 6 QA').props.onClick;
+  mover();
+  mover();
+  assert.equal(ui.calls.length, 1);
+  assert.equal(ui.calls[0].url, '/api/sedes/admin');
+  assert.equal(ui.calls[0].options.method, 'PATCH');
+  assert.deepEqual(ui.calls[0].body, { accion: 'reordenar', sedeId: 6, direccion: 'subir', sedeVecinaId: 5 });
+  assert.equal(button(ui.render(), 'Subir SEDE 6 QA').props.disabled, true);
+  assert.deepEqual(ui.state.sedes.map(sede => sede.id), [1, 2, 3, 4, 5, 6]);
+
+  pending.resolve(response({ ok: true, sedes: [1, 2, 3, 4, 6, 5].map(id => ({ id })) }));
+  await settle();
+  assert.deepEqual(ui.state.sedes.map(sede => sede.id), [1, 2, 3, 4, 6, 5]);
+  assert.equal(ui.state.page, 1);
+  assert.equal(ui.state.ediciones[2].nombre, 'BORRADOR SIN GUARDAR QA');
+  assert.match(textOf(ui.render()), /SEDE 6 QA quedó en la posición 5/);
+});
+
+test('sedes UI: ante un conflicto recupera el orden y mantiene la edición abierta', async () => {
+  const ui = probe({ fetchImpl: async () => response({
+    error: 'El orden de las sedes cambió. Revisa la lista y vuelve a intentar.',
+    sedes: [1, 3, 2, 4].map(id => ({ id })),
+  }, 409) });
+  button(ui.render(), 'Subir SEDE PARA RETIRAR QA').props.onClick();
+  await settle();
+  assert.deepEqual(ui.state.sedes.map(sede => sede.id), [1, 3, 2, 4]);
+  assert.match(textOf(ui.render()), /El orden de las sedes cambió/);
+  assert.equal(ui.state.ordenMensaje, '');
+  assert.equal(ui.state.ediciones[2].nombre, 'BORRADOR SIN GUARDAR QA');
+  assert.equal(button(ui.render(), 'Subir SEDE PARA RETIRAR QA').props.disabled, false);
+});

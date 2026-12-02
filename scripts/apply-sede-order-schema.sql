@@ -1,0 +1,6 @@
+BEGIN;
+
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE "Sede" ADD COLUMN IF NOT EXISTS "orden" INTEGER;
+
+COMMIT;

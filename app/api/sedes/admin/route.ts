@@ -5,6 +5,8 @@ import { hashPassword } from "@/lib/password";
 import { ensureVendorProfilesSchema } from "@/lib/vendor-profile-schema";
 import { puedeEliminarEntidadesCentrales } from "@/lib/admin-entity-removal-access";
 import { AdminEntityRemovalError, eliminarSedeAdministrativa } from "@/lib/admin-entity-removal";
+import { esAdministradorCentral } from "@/lib/access-control";
+import { ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
 
 function esAdmin(rolNombre: string) {
   return ["ADMIN", "AUDITOR"].includes(String(rolNombre || "").trim().toUpperCase());
@@ -175,9 +177,7 @@ async function obtenerSedesAdmin() {
         },
       },
     },
-    orderBy: {
-      id: "asc",
-    },
+    orderBy: ORDEN_CATALOGO_SEDES,
   });
 
   return sedes.map((sede) => {
@@ -373,6 +373,45 @@ export async function POST(req: Request) {
   }
 }
 
+async function reordenarSede(body: Record<string, unknown>) {
+  const { sedeId, sedeVecinaId, direccion } = body;
+  if (
+    typeof sedeId !== "number" || !Number.isSafeInteger(sedeId) || sedeId <= 0 ||
+    typeof sedeVecinaId !== "number" || !Number.isSafeInteger(sedeVecinaId) || sedeVecinaId <= 0 ||
+    (direccion !== "subir" && direccion !== "bajar")
+  ) {
+    return NextResponse.json({ error: "El movimiento de sede no es válido." }, { status: 400 });
+  }
+
+  return prisma.$transaction(async (tx) => {
+    // Use the same lock as sede removal so neighbors come from a consistent catalog.
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended('admin-entity-removal', 0))::text`;
+    const sedes = await tx.sede.findMany({
+      where: { eliminadoEn: null },
+      select: { id: true },
+      orderBy: ORDEN_CATALOGO_SEDES,
+    });
+    const index = sedes.findIndex(({ id }) => id === sedeId);
+    const neighborIndex = index + (direccion === "subir" ? -1 : 1);
+    if (index < 0 || sedes[neighborIndex]?.id !== sedeVecinaId) {
+      return NextResponse.json({
+        error: "El orden de las sedes cambió. Revisa la lista y vuelve a intentar.",
+        sedes: sedes.map(({ id }) => ({ id })),
+      }, { status: 409 });
+    }
+
+    [sedes[index], sedes[neighborIndex]] = [sedes[neighborIndex], sedes[index]];
+    const posiciones = sedes.map(({ id }, index) => ({ id, orden: index + 1 }));
+    // Preserve updatedAt because financial access sessions are bound to it.
+    await tx.$executeRaw`
+      UPDATE "Sede" AS sede SET "orden" = posicion.orden
+      FROM jsonb_to_recordset(${JSON.stringify(posiciones)}::jsonb) AS posicion(id integer, orden integer)
+      WHERE sede.id = posicion.id AND sede."orden" IS DISTINCT FROM posicion.orden
+    `;
+    return NextResponse.json({ ok: true, sedes });
+  });
+}
+
 export async function PATCH(req: Request) {
   try {
     const session = await requireAdmin();
@@ -381,9 +420,16 @@ export async function PATCH(req: Request) {
       return session.response;
     }
 
+    const body = (await req.json()) as Record<string, unknown>;
+    if (body?.accion === "reordenar") {
+      if (!esAdministradorCentral(session.user)) {
+        return NextResponse.json({ error: "Solo el administrador central puede reordenar las sedes." }, { status: 403 });
+      }
+      return await reordenarSede(body);
+    }
+
     await ensureVendorProfilesSchema();
 
-    const body = (await req.json()) as Record<string, unknown>;
     const sedeId = Number(body.sedeId || 0);
     const nombre = normalizarNombreSede(body.nombre);
     const codigo = normalizarCodigoSede(body.codigo);

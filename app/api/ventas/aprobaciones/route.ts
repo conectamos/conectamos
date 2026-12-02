@@ -8,6 +8,7 @@ import {
   esRolAdministrativo,
 } from "@/lib/access-control";
 import { ensureVendorProfilesSchema } from "@/lib/vendor-profile-schema";
+import { ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
 
 async function requireSalesApprovalAccess() {
   const session = await getSessionUser();
@@ -246,8 +247,16 @@ export async function GET(req: Request) {
         }
       }
 
+      const sedeIds = [...new Set(abiertosAutorizados.flatMap(({ sedeId }) => sedeId == null ? [] : [sedeId]))];
+      const sedesCatalogo = sedeIds.length ? await prisma.sede.findMany({
+        where: { id: { in: sedeIds } },
+        select: { id: true },
+        orderBy: ORDEN_CATALOGO_SEDES,
+      }) : [];
+      const posiciones = new Map(sedesCatalogo.map((sede, index) => [`id:${sede.id}`, index]));
+      const posicion = (clave: string) => posiciones.get(clave) ?? sedesCatalogo.length;
       const sedes = Array.from(opcionesSede, ([value, label]) => ({ value, label }))
-        .sort((primera, segunda) => primera.label.localeCompare(segunda.label, "es"));
+        .sort((primera, segunda) => posicion(primera.value) - posicion(segunda.value) || primera.label.localeCompare(segunda.label, "es"));
       const sedeSolicitada = String(requestUrl.searchParams.get("sede") || "").trim();
       const registrosCobertura = sedeSolicitada
         ? abiertosAutorizados.filter((registro) => claveSede(registro) === sedeSolicitada)

@@ -8,6 +8,7 @@ import {
 } from "@/lib/access-control";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import prisma from "@/lib/prisma";
+import { ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
 import { getSessionCookieOptions } from "@/lib/session";
 
 export const FINANCIAL_ACCESS_COOKIE_NAME = "financial_access";
@@ -27,12 +28,6 @@ type FinancialSedeRecord = {
   updatedAt: Date;
   clavePanelFinancieroHash: string | null;
 };
-type FinancialSedeListRecord = {
-  id: number;
-  nombre: string;
-  clavePanelFinancieroHash: string | null;
-};
-
 function getFinancialAccessSecret() {
   const secret =
     process.env.SESSION_SECRET ??
@@ -151,14 +146,10 @@ export async function getFinancialSedeById(sedeId: number) {
 }
 
 export async function listFinancialSedes() {
-  return prisma.$queryRaw<FinancialSedeListRecord[]>`
-    SELECT
-      id,
-      nombre,
-      "clavePanelFinancieroHash"
-    FROM "Sede"
-    ORDER BY id ASC
-  `;
+  return prisma.sede.findMany({
+    select: { id: true, nombre: true, clavePanelFinancieroHash: true },
+    orderBy: ORDEN_CATALOGO_SEDES,
+  });
 }
 
 export async function updateFinancialSedePassword(

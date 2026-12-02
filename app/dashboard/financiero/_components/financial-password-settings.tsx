@@ -8,6 +8,14 @@ type SedeConfig = {
   nombre: string;
 };
 
+function sedePredeterminada(sedes: SedeConfig[]) {
+  const primera = sedes.reduce<SedeConfig | undefined>(
+    (menor, sede) => !menor || sede.id < menor.id ? sede : menor,
+    undefined
+  );
+  return primera ? String(primera.id) : "";
+}
+
 async function obtenerConfiguracion() {
   const res = await fetch("/api/financiero/acceso", {
     cache: "no-store",
@@ -43,7 +51,7 @@ export default function FinancialPasswordSettings() {
         setSedes(Array.isArray(data.sedes) ? data.sedes : []);
 
         if (Array.isArray(data.sedes) && data.sedes.length > 0) {
-          setSedeId((current) => current || String(data.sedes[0].id));
+          setSedeId((current) => current || sedePredeterminada(data.sedes));
         }
       } catch {
         setEsAdmin(false);
@@ -93,7 +101,7 @@ export default function FinancialPasswordSettings() {
         setSedes(Array.isArray(config.data.sedes) ? config.data.sedes : []);
 
         if (Array.isArray(config.data.sedes) && config.data.sedes.length > 0) {
-          setSedeId((current) => current || String(config.data.sedes[0].id));
+          setSedeId((current) => current || sedePredeterminada(config.data.sedes));
         }
       }
     } catch {

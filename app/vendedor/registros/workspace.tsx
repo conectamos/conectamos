@@ -1339,21 +1339,26 @@ export default function VendedorRegistroWorkspace({
           setSedes(sedesData);
           const puntosVentaPermitidos = (sedesData as SedeOption[])
             .filter((sede) => sede.activa !== false)
-            .map((item) => String(item?.nombre || "").trim())
+            .map(({ id, nombre }) => ({ id, nombre: String(nombre || "").trim() }))
             .filter(
-              (nombre) =>
+              ({ nombre }) =>
                 nombre.length > 0 &&
                 !PUNTOS_VENTA_EXCLUIDOS.has(nombre.toUpperCase())
             );
+          // The display order is configurable. Keep the existing fallback for unassigned sales.
+          const sedePredeterminada = puntosVentaPermitidos.reduce<SedeOption | null>(
+            (primera, sede) => !primera || sede.id < primera.id ? sede : primera,
+            null
+          );
 
           setForm((current) => ({
             ...current,
             puntoVenta:
               current.puntoVenta &&
-              (edicionDesdeRuta || puntosVentaPermitidos.includes(current.puntoVenta)) &&
+              (edicionDesdeRuta || puntosVentaPermitidos.some(({ nombre }) => nombre === current.puntoVenta)) &&
               !PUNTOS_VENTA_EXCLUIDOS.has(current.puntoVenta.toUpperCase())
                 ? current.puntoVenta
-                : puntosVentaPermitidos[0] || "",
+                : sedePredeterminada?.nombre || "",
           }));
         }
 
@@ -3624,8 +3629,8 @@ export default function VendedorRegistroWorkspace({
   const puntosVenta = Array.from(
     new Map(
       [
-        ...(sedes.some((sede) => sede.nombre === session.sedeNombre && sede.activa === false) ? [] : [session.sedeNombre]),
         ...sedes.filter((sede) => sede.activa !== false).map((item) => item.nombre),
+        ...(sedes.some((sede) => sede.nombre === session.sedeNombre && sede.activa === false) ? [] : [session.sedeNombre]),
         ...(registroEditando?.puntoVenta ? [registroEditando.puntoVenta] : []),
       ]
         .map((nombre) => String(nombre || "").trim())

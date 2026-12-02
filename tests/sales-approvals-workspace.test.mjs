@@ -33,17 +33,18 @@ function load(path, imports = {}, injected = {}, transform = value => value) {
   const output = ts.transpileModule(transform(readFileSync(join(ROOT, path), 'utf8')), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
-  const module = { exports: {} };
+  const testModule = { exports: {} };
   new Function('require', 'module', 'exports', 'console', ...Object.keys(injected), output)(name => {
     if (name === 'react/jsx-runtime') return jsx;
     if (name.endsWith('.module.css')) return css;
     assert.ok(name in imports, `Dependencia inesperada: ${name}`);
     return imports[name];
-  }, module, module.exports, { error() {}, warn() {} }, ...Object.values(injected));
-  return module.exports;
+  }, testModule, testModule.exports, { error() {}, warn() {} }, ...Object.values(injected));
+  return testModule.exports;
 }
 
 const access = load('lib/access-control.ts');
+const sedeCatalog = load('lib/sedes.ts');
 function matches(row, where = {}) {
   return Object.entries(where).every(([key, value]) => {
     if (key === 'AND') return (Array.isArray(value) ? value : [value]).every(part => matches(row, part));
@@ -92,7 +93,7 @@ function expectedOpen(user) {
     .filter(row => global || row.sedeId === user.sedeId || String(row.puntoVenta || '').toLowerCase() === user.sedeNombre.toLowerCase());
 }
 function apiProbe(user = apiSession, { fail = false, rows = dataset } = {}) {
-  const calls = []; let schemaCalls = 0;
+  const calls = []; const sedeCalls = []; let schemaCalls = 0;
   const query = async args => {
     calls.push(args);
     if (fail) throw Error('Fallo de datos QA');
@@ -104,10 +105,17 @@ function apiProbe(user = apiSession, { fail = false, rows = dataset } = {}) {
   const route = load(apiPath, {
     'next/server': { NextResponse: { json: (body, options) => new Response(JSON.stringify(body), { status: options?.status ?? 200 }) } },
     '@/lib/auth': { getSessionUser: async () => user }, '@/lib/access-control': access,
-    '@/lib/prisma': { __esModule: true, default: { registroVendedorVenta: { findMany: query, findFirst: async args => (await query(args))[0] || null } } },
+    '@/lib/prisma': { __esModule: true, default: {
+      registroVendedorVenta: { findMany: query, findFirst: async args => (await query(args))[0] || null },
+      sede: { findMany: async args => {
+        sedeCalls.push(args);
+        return [{ id: 2 }, { id: 1 }].filter(({ id }) => args.where.id.in.includes(id));
+      } },
+    } },
+    '@/lib/sedes': sedeCatalog,
     '@/lib/vendor-profile-schema': { ensureVendorProfilesSchema: async () => { schemaCalls++; } },
   });
-  return { ...route, calls, get schemaCalls() { return schemaCalls; } };
+  return { ...route, calls, sedeCalls, get schemaCalls() { return schemaCalls; } };
 }
 async function get(probe, params = '') {
   const response = await probe.GET(new Request(`http://qa.local/api/ventas/aprobaciones${params ? `?${params}` : ''}`));
@@ -140,6 +148,16 @@ test('ADMIN, AUDITOR y perfil administrativo conservan el alcance global real', 
     assert.equal(response.status, 200); assert.equal(body.total, expectedOpen(user).length);
     assert.ok(body.sedes.some(sede => sede.value === 'id:2')); assert.ok(body.sedes.some(sede => sede.value === 'none'));
   }
+});
+test('las opciones de aprobación conservan el orden del catálogo y limitan la consulta a sedes visibles', async () => {
+  const admin = apiProbe({ ...apiSession, rolNombre: 'ADMIN', perfilTipo: 'ADMINISTRADOR' });
+  const { body } = await get(admin, 'paginated=1');
+  assert.deepEqual(body.sedes.slice(0, 2).map(option => option.value), ['id:2', 'id:1']);
+  assert.deepEqual(admin.sedeCalls[0].orderBy, sedeCatalog.ORDEN_CATALOGO_SEDES);
+
+  const supervisor = apiProbe();
+  await get(supervisor, 'paginated=1');
+  assert.deepEqual(supervisor.sedeCalls[0].where.id.in, [1]);
 });
 test('búsqueda servidor encuentra cliente, documento textual, IMEI y referencia fuera de las primeras cien filas', async () => {
   for (const [q, expected] of [[' cliente qa 127 ', [127]], ['001110444117', null], ['0035642010001001', null], ['referencia exclusiva', [127]]]) {
