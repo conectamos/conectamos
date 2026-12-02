@@ -21,18 +21,21 @@ export function monthlyObligationRoutes(db, { session, today } = {}) {
     "@/lib/credit-date-utils": { ...modules(db).load("lib/credit-date-utils.ts"), getDateKeyInColombia: () => today },
   } : {};
   const loader = modules(db, { session, mocks });
+  const { obligationCategories, obligationConceptLabel } = loader.load("lib/monthly-obligation-types.ts");
   return {
     month: loader.load("app/api/obligaciones/route.ts"),
     catalogue: loader.load("app/api/obligaciones/conceptos/route.ts"),
     support: loader.load("app/api/obligaciones/[id]/support/route.ts"),
-    categories: loader.load("lib/monthly-obligation-types.ts").obligationCategories,
+    categories: obligationCategories,
+    obligationConceptLabel,
   };
 }
 
-export async function monthlyObligationFixture(options) {
+export async function monthlyObligationFixture(options, beforeMigration) {
   const migration = readFileSync(new URL("../../scripts/apply-obligaciones-schema.sql", import.meta.url), "utf8");
   const pg = new PGlite();
   try {
+    await beforeMigration?.(pg, migration);
     await pg.exec(migration);
     return { ...monthlyObligationRoutes(adapter(pg), options), pg, applySchemaAgain: () => pg.exec(migration) };
   } catch (error) {

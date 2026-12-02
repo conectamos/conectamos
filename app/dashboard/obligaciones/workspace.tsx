@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import { obligationsNavigation } from "@/app/dashboard/_components/obligations-navigation";
 import { DashboardSidebar, type NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
-import type { MonthlyObligation, MonthlyObligationCategory } from "@/lib/monthly-obligation-types";
+import { obligationConceptLabel, type MonthlyObligation, type MonthlyObligationCategory } from "@/lib/monthly-obligation-types";
 import { formatoPesos } from "@/lib/monthly-reports-view";
 import styles from "./workspace.module.css";
 
@@ -28,17 +28,26 @@ const dateFormatter = new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogo
 const monthName = (month: string) => monthFormatter.format(new Date(`${month}-01T12:00:00Z`));
 const dateName = (date: string) => dateFormatter.format(new Date(`${date}T12:00:00Z`));
 const maxReceiptSize = 5 * 1024 * 1024;
+const newConceptOption = "nuevo";
 
 type View = "mensual" | "soportes";
 type PaymentForm = { kind: "create"; requestId: string } | { kind: "support"; requestId: string; item: MonthlyObligation };
-type OpenForm = PaymentForm | { kind: "rename" };
+type OpenForm = PaymentForm | { kind: "catalogue"; requestId: string };
 type MonthData = { items: MonthlyObligation[]; categories: MonthlyObligationCategory[] };
 type MonthlyReport = { month: string } & (MonthData | { error: string });
-type WriteIntent = { endpoint: string; request: RequestInit };
+type ConceptAction = "add" | "rename" | "retire" | "restore";
+type WriteIntent = { endpoint: string; request: RequestInit; concept?: { action: ConceptAction; id?: string } };
 
 const isPaid = (item: MonthlyObligation) => Boolean(item.receipt && item.paidOn);
 const isOverdue = (item: MonthlyObligation, today: string) => !isPaid(item) && !!item.dueDate && item.dueDate < today;
 const supportUrl = (id: string) => `/api/obligaciones/${encodeURIComponent(id)}/support`;
+const conceptOptionLabel = (entry: MonthlyObligationCategory) => entry.active ? entry.label : `${entry.label} (retirado)`;
+const conceptConfirmation: Record<ConceptAction, string> = {
+  add: "se agregó al catálogo.",
+  rename: "tiene el nombre actualizado.",
+  retire: "se retiró del desplegable.",
+  restore: "volvió al desplegable.",
+};
 
 function parseAmount(value: string) {
   const text = value.trim().replace(/[\s$]/g, "");
@@ -63,8 +72,9 @@ async function readMonth(month: string, signal?: AbortSignal): Promise<MonthData
   return data;
 }
 
-function ObligationRow({ item, today, busy, onAttach }: {
+function ObligationRow({ item, concept, today, busy, onAttach }: {
   item: MonthlyObligation;
+  concept: string;
   today: string;
   busy: boolean;
   onAttach: (item: MonthlyObligation, opener: HTMLButtonElement) => void;
@@ -75,7 +85,7 @@ function ObligationRow({ item, today, busy, onAttach }: {
     <li className={styles.row}>
       <div className={styles.rowTitle}>
         <span className={styles.rowIcon}><DashboardIcon name={paid ? "check" : "document"} /></span>
-        <h3>{item.concept}</h3>
+        <h3>{concept}</h3>
       </div>
       <dl className={styles.rowFacts}>
         <div><dt>Valor</dt><dd className={styles.money}>{formatoPesos(item.amount)}</dd></div>
@@ -87,11 +97,11 @@ function ObligationRow({ item, today, busy, onAttach }: {
           {paid ? "Pagada" : overdue ? "Vencida" : "Pendiente"}
         </span>
         {item.receipt ? (
-          <a className={styles.secondary} href={supportUrl(item.id)} aria-label={`Descargar PDF de ${item.concept}`} title={item.receipt.filename}>
+          <a className={styles.secondary} href={supportUrl(item.id)} aria-label={`Descargar PDF de ${concept}`} title={item.receipt.filename}>
             <DashboardIcon name="download" />Descargar PDF
           </a>
         ) : (
-          <button type="button" className={styles.secondary} disabled={busy} onClick={(event) => onAttach(item, event.currentTarget)} aria-label={`Adjuntar soporte para ${item.concept}`}>
+          <button type="button" className={styles.secondary} disabled={busy} onClick={(event) => onAttach(item, event.currentTarget)} aria-label={`Adjuntar soporte para ${concept}`}>
             <DashboardIcon name="document-add" />Adjuntar soporte
           </button>
         )}
@@ -143,9 +153,14 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
   const reportReady = current && "items" in current ? current : null;
   const items = reportReady?.items ?? [];
   const categories = reportReady?.categories ?? [];
-  const canRename = !!categories.length;
-  const visible = supports && categoryFilter
-    ? items.filter((item) => categoryFilter === "otro" ? item.category === null : item.category === categoryFilter)
+  const activeCategories = categories.filter((entry) => entry.active);
+  const historicalCategories = new Set(items.map((item) => item.category));
+  const filterCategories = categories.filter((entry) => entry.active || historicalCategories.has(entry.id));
+  const selectedFilter = categoryFilter === "otro" || filterCategories.some((entry) => entry.id === categoryFilter) ? categoryFilter : "";
+  const selectedConcept = categories.find((entry) => entry.id === category);
+  const addingConcept = category === newConceptOption;
+  const visible = supports && selectedFilter
+    ? items.filter((item) => item.category === (selectedFilter === "otro" ? null : selectedFilter))
     : items;
   const paid = items.filter(isPaid);
   const overdue = items.filter((item) => isOverdue(item, today)).length;
@@ -158,19 +173,25 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
     opener.current = trigger;
     setNotice("");
     setFormError("");
-    setCategory(supports && categoryFilter ? categoryFilter : "");
+    setCategory("");
     const requestId = crypto.randomUUID();
     setForm(item ? { kind: "support", item, requestId } : { kind: "create", requestId });
   }
 
   function openConceptEditor(trigger: HTMLButtonElement) {
-    if (form || writeLock.current || !canRename) return;
+    if (form || writeLock.current || !reportReady) return;
     opener.current = trigger;
     setCategory("");
     setNewLabel("");
     setNotice("");
     setFormError("");
-    setForm({ kind: "rename" });
+    setForm({ kind: "catalogue", requestId: crypto.randomUUID() });
+  }
+
+  function selectConcept(id: string) {
+    setCategory(id);
+    setNewLabel(categories.find((entry) => entry.id === id)?.label ?? "");
+    setFormError("");
   }
 
   function closeForm() {
@@ -204,7 +225,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
     if (form.kind === "create") {
       const concept = String(values.get("concept") || "").trim();
       const amount = parseAmount(String(values.get("amount") || ""));
-      if (category !== "otro" && !categories.some((entry) => entry.id === category)) {
+      if (category !== "otro" && !activeCategories.some((entry) => entry.id === category)) {
         setFormError("Selecciona un concepto.");
         return null;
       }
@@ -241,7 +262,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
 
   async function saveForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!form || form.kind === "rename" || writeLock.current) return;
+    if (!form || form.kind === "catalogue" || writeLock.current) return;
     const intent = pendingIntent ?? prepareWrite(form, new FormData(event.currentTarget));
     if (!intent) return;
     writeLock.current = true;
@@ -250,6 +271,17 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
     let response: Response | undefined;
     try {
       response = await fetch(intent.endpoint, intent.request);
+      if (form.kind === "create" && response.status === 409) {
+        const error = await response.clone().json().catch(() => null);
+        if (error?.code === "CATEGORY_INACTIVE") {
+          const data = await readMonth(month).catch(() => null);
+          if (data) setReport({ month, ...data });
+          setCategory("");
+          setPendingIntent(null);
+          setFormError("Ese concepto fue retirado. Selecciona otro para registrar la obligación.");
+          return;
+        }
+      }
       const { item } = await readResponse<{ item: MonthlyObligation }>(response, "No pudimos guardar el registro. Intenta de nuevo.");
       if (!item || item.month !== month || (form.kind === "support" && (item.id !== form.item.id || !isPaid(item)))) {
         throw new Error("La respuesta no confirmó el registro.");
@@ -281,43 +313,71 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
     }
   }
 
-  async function saveConcept(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (form?.kind !== "rename" || writeLock.current) return;
-    const selected = categories.find((entry) => entry.id === category);
+  function prepareConceptWrite(requestId: string, change: "label" | "availability"): WriteIntent | null {
     const label = newLabel.normalize("NFC").trim().replace(/\s+/g, " ");
-    if (!selected || !label || label.length > 160) {
-      setFormError("Selecciona un concepto y escribe un nombre de 1 a 160 caracteres.");
-      return;
+    if (change === "label" && (!label || label.length > 160)) {
+      setFormError("Escribe un nombre de 1 a 160 caracteres.");
+      return null;
     }
+    const endpoint = "/api/obligaciones/conceptos";
+    const headers = { "Content-Type": "application/json" };
+    if (addingConcept && change === "label") {
+      return { endpoint, request: { method: "POST", headers, body: JSON.stringify({ label, requestId }) }, concept: { action: "add" } };
+    }
+    if (!selectedConcept) {
+      setFormError("Selecciona un concepto.");
+      return null;
+    }
+    const { id, version, active } = selectedConcept;
+    const changes = change === "label" ? { label } : { active: !active };
+    const action = change === "label" ? "rename" : active ? "retire" : "restore";
+    return { endpoint, request: { method: "PATCH", headers, body: JSON.stringify({ id, version, ...changes }) }, concept: { id, action } };
+  }
 
+  async function saveConcept(change: "label" | "availability") {
+    if (form?.kind !== "catalogue" || writeLock.current) return;
+    const intent = pendingIntent ?? prepareConceptWrite(form.requestId, change);
+    if (!intent?.concept) return;
+    const { id, action } = intent.concept;
     writeLock.current = true;
     setSaving(true);
     setFormError("");
+    let response: Response | undefined;
     try {
-      const response = await fetch("/api/obligaciones/conceptos", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: selected.id, label, version: selected.version }),
-      });
+      response = await fetch(intent.endpoint, intent.request);
       if (response.status === 409) {
         const error = await response.clone().json().catch(() => null);
         if (error?.code === "STALE_VERSION") {
+          setPendingIntent(null);
           const data = await readMonth(month);
           setReport({ month, ...data });
-          setFormError("El concepto cambió mientras lo editabas. Revisa el nombre actual y guarda de nuevo si quieres cambiarlo.");
+          setFormError("El concepto cambió mientras lo editabas. Revisa su nombre y estado antes de volver a guardar.");
           return;
         }
       }
-      const { category: updated } = await readResponse<{ category: MonthlyObligationCategory }>(response, "No pudimos guardar el nombre. Intenta de nuevo.");
-      if (!updated || updated.id !== selected.id) throw new Error("La respuesta no confirmó el nombre. Intenta de nuevo.");
-      setReport((previous) => previous && "items" in previous && previous.month === month
-        ? { ...previous, categories: previous.categories.map((entry) => entry.id === updated.id ? updated : entry) }
-        : previous);
-      setNotice(`Nombre guardado. El catálogo ahora muestra «${updated.label}».`);
+      const { category: updated } = await readResponse<{ category: MonthlyObligationCategory }>(response, "No pudimos guardar el concepto. Intenta de nuevo.");
+      if (!updated || !updated.id || (id && updated.id !== id)) throw new Error("La respuesta no confirmó el cambio.");
+      setReport((previous) => {
+        if (!previous || !("items" in previous) || previous.month !== month) return previous;
+        const existing = previous.categories;
+        const categories = existing.some((entry) => entry.id === updated.id)
+          ? existing.map((entry) => entry.id === updated.id ? updated : entry)
+          : [...existing, updated];
+        return { ...previous, categories };
+      });
+      setNotice(`«${updated.label}» ${conceptConfirmation[action]}`);
       closeForm();
     } catch (error) {
-      setFormError(error instanceof Error ? error.message : "No pudimos guardar el nombre.");
+      const ambiguous = !response || response.ok || response.status === 408 || response.status >= 500;
+      if (ambiguous || (pendingIntent && response?.status === 401)) {
+        setPendingIntent(intent);
+        setFormError(response?.status === 401
+          ? "Tu sesión terminó. Inicia sesión en otra pestaña y reintenta el guardado."
+          : "No pudimos confirmar el cambio. Reintenta el mismo guardado.");
+      } else {
+        setPendingIntent(null);
+        setFormError(error instanceof Error ? error.message : "No pudimos guardar el concepto.");
+      }
     } finally {
       writeLock.current = false;
       setSaving(false);
@@ -354,7 +414,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
           <div className={styles.panelHeader}>
             <div><h2 id="obligations-list-heading">{supports ? "Soporte de pagos" : "Obligaciones del mes"}</h2><p className={styles.period}>{monthText}</p></div>
             <div className={styles.panelActions}>
-              <button type="button" className={styles.secondary} onClick={(event) => openConceptEditor(event.currentTarget)} disabled={!canRename || !!form} aria-expanded={form?.kind === "rename"}>
+              <button type="button" className={styles.secondary} onClick={(event) => openConceptEditor(event.currentTarget)} disabled={!reportReady || !!form} aria-expanded={form?.kind === "catalogue"}>
                 Editar conceptos
               </button>
               {!supports && <button type="button" className={styles.primary} onClick={(event) => openForm(null, event.currentTarget)} disabled={!reportReady || !!form}>
@@ -368,9 +428,9 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
               <label>Mes de la obligación<input type="month" required min="1900-01" max="2100-12" value={monthInput} onChange={(event) => setMonthInput(event.target.value)} disabled={!!form} /></label>
               <button className={styles.secondary} disabled={!!form} type="submit">Consultar</button>
             </form>
-            {supports && <label className={styles.conceptFilter}>Concepto<select value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)} disabled={!reportReady || !!form}>
+            {supports && <label className={styles.conceptFilter}>Concepto<select value={selectedFilter} onChange={(event) => setCategoryFilter(event.target.value)} disabled={!reportReady || !!form}>
               <option value="">Todos los conceptos</option>
-              {categories.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+              {filterCategories.map((entry) => <option key={entry.id} value={entry.id}>{conceptOptionLabel(entry)}</option>)}
               <option value="otro">Otros conceptos</option>
             </select></label>}
           </div>
@@ -382,38 +442,43 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
             <div><dt>Obligaciones vencidas</dt><dd>{overdue.toLocaleString("es-CO")}</dd></div>
           </dl>}
 
-          {form?.kind === "rename" && <form className={styles.editor} aria-labelledby="obligation-rename-title" onSubmit={saveConcept}>
-            <h3 id="obligation-rename-title" ref={formHeading} tabIndex={-1}>Editar conceptos</h3>
-            <p>El nuevo nombre aparece en el catálogo y se usa al crear obligaciones. El historial muestra el nombre con el que se registró cada obligación.</p>
-            <fieldset disabled={saving}>
-              <label>Concepto actual<select value={category} onChange={(event) => {
-                const id = event.target.value;
-                setCategory(id);
-                setNewLabel(categories.find((entry) => entry.id === id)?.label ?? "");
-                setFormError("");
-              }} required>
+          {form?.kind === "catalogue" && <form className={styles.editor} aria-labelledby="obligation-catalogue-title" onSubmit={(event) => { event.preventDefault(); void saveConcept("label"); }}>
+            <div className={styles.editorHeader}>
+              <h3 id="obligation-catalogue-title" ref={formHeading} tabIndex={-1}>{addingConcept ? "Agregar concepto" : "Editar conceptos"}</h3>
+              <button type="button" className={styles.secondary} disabled={locked} onClick={() => selectConcept(addingConcept ? "" : newConceptOption)}>
+                {!addingConcept && <DashboardIcon name="plus" />}{addingConcept ? "Editar un concepto existente" : "Agregar concepto"}
+              </button>
+            </div>
+            {!addingConcept && <p>Los nombres nuevos se muestran también en las obligaciones registradas. Al retirar un concepto del desplegable, sus pagos y comprobantes siguen en el historial.</p>}
+            <fieldset disabled={locked}>
+              {!addingConcept && <label>Concepto actual<select value={category} onChange={(event) => selectConcept(event.target.value)} required>
                 <option value="">Selecciona un concepto</option>
-                {categories.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
-              </select></label>
-              <label>Nuevo nombre<input value={newLabel} onChange={(event) => setNewLabel(event.target.value)} maxLength={160} required disabled={!category} /></label>
+                {categories.map((entry) => <option key={entry.id} value={entry.id}>{conceptOptionLabel(entry)}</option>)}
+              </select></label>}
+              <label>{addingConcept ? "Nombre del concepto" : "Nuevo nombre"}<input value={newLabel} onChange={(event) => setNewLabel(event.target.value)} maxLength={160} required disabled={!category} /></label>
             </fieldset>
             {formError && <p className={styles.error} role="alert">{formError}</p>}
             <div className={styles.formActions}>
-              <button type="button" className={styles.secondary} onClick={closeForm} disabled={saving}>Cancelar</button>
-              <button type="submit" className={styles.primary} disabled={saving || !category || !newLabel.trim()}>{saving ? "Guardando…" : "Guardar nombre"}</button>
+              {selectedConcept && <button type="button" className={styles.secondary} onClick={() => void saveConcept("availability")} disabled={locked}>
+                {selectedConcept.active ? "Retirar del desplegable" : "Restaurar en el desplegable"}
+              </button>}
+              <button type="button" className={styles.secondary} onClick={closeForm} disabled={locked}>Cancelar</button>
+              <button type="submit" className={styles.primary} disabled={saving || (!pendingIntent && (!category || !newLabel.trim()))}>
+                {saving ? "Guardando…" : pendingIntent ? "Reintentar guardado" : addingConcept ? "Guardar concepto" : "Guardar nombre"}
+              </button>
             </div>
           </form>}
 
-          {form && form.kind !== "rename" && <form className={styles.editor} onSubmit={saveForm}>
+          {form && form.kind !== "catalogue" && <form className={styles.editor} onSubmit={saveForm}>
             <h3 ref={formHeading} tabIndex={-1}>{form.kind === "create" ? "Nueva obligación" : "Adjuntar soporte de pago"}</h3>
             <p>{form.kind === "create"
               ? `Registra el valor previsto para ${monthText}.`
-              : `${form.item.concept} · ${formatoPesos(form.item.amount)}. Al guardar el archivo, la obligación quedará pagada.`}</p>
+              : `${obligationConceptLabel(form.item, categories)} · ${formatoPesos(form.item.amount)}. Al guardar el archivo, la obligación quedará pagada.`}</p>
             <fieldset disabled={locked}>
               {form.kind === "create" ? <>
                 <label>Concepto<select name="category" value={category} onChange={(event) => setCategory(event.target.value)} required>
                   <option value="">Selecciona un concepto</option>
-                  {categories.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+                  {activeCategories.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
                   <option value="otro">Otro concepto</option>
                 </select></label>
                 {category === "otro" && <label>Nombre de la obligación<input name="concept" maxLength={160} required /></label>}
@@ -438,10 +503,10 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
           {current && "error" in current && <div className={styles.error} role="alert"><p>{current.error}</p><button type="button" className={styles.secondary} onClick={() => { setReport(null); setRefresh((value) => value + 1); }}>Reintentar</button></div>}
           {reportReady && (visible.length ? (
             <ul className={styles.entries}>
-              {visible.map((item) => <ObligationRow key={item.id} item={item} today={today} busy={!!form} onAttach={openForm} />)}
+              {visible.map((item) => <ObligationRow key={item.id} item={item} concept={obligationConceptLabel(item, categories)} today={today} busy={!!form} onAttach={openForm} />)}
             </ul>
           ) : <div className={styles.empty}><DashboardIcon name={supports ? "document-search" : "calendar"} />
-            <p>{supports && categoryFilter ? "No hay obligaciones para este concepto en el mes seleccionado." : "Todavía no hay obligaciones registradas para este mes."}</p>
+            <p>{supports && selectedFilter ? "No hay obligaciones para este concepto en el mes seleccionado." : "Todavía no hay obligaciones registradas para este mes."}</p>
             {supports && <Link href={`${path}?mes=${month}`}>Ir a obligaciones del mes</Link>}
           </div>)}
         </section>

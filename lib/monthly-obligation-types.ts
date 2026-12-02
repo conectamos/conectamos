@@ -23,6 +23,7 @@ export type MonthlyObligationCategory = {
   id: string;
   label: string;
   version: number;
+  active: boolean;
 };
 
 export type MonthlyObligation = {
@@ -35,3 +36,10 @@ export type MonthlyObligation = {
   paidOn: string | null;
   receipt: { filename: string; size: number } | null;
 };
+
+export function obligationConceptLabel(
+  item: Pick<MonthlyObligation, "category" | "concept">,
+  categories: readonly Pick<MonthlyObligationCategory, "id" | "label">[],
+) {
+  return categories.find((category) => category.id === item.category)?.label ?? item.concept;
+}

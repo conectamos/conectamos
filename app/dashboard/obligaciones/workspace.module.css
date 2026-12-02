@@ -123,6 +123,7 @@
   background: #f8fafc;
 }
 .editor h3 { margin: 0; font-size: 18px; font-weight: 800; }
+.editorHeader { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
 .editor p { margin-top: 6px; color: #475569; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
 .editor fieldset {
   display: grid;

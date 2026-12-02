@@ -29,8 +29,6 @@ type StoredObligation = ObligationRow & {
   supportRequestHash: string | null;
 };
 
-type DefaultObligationCategory = (typeof obligationCategories)[number];
-
 export function assertMonthlyObligationsAccess(session: Session | null | undefined): asserts session is Session {
   if (!session) throw new InvoicePaymentsError("No autenticado.", 401, "UNAUTHENTICATED");
   if (!esAdministradorCentral(session) || !Number.isSafeInteger(session.id) || session.id <= 0) {
@@ -57,52 +55,96 @@ function conceptName(value: unknown) {
   return name;
 }
 
-async function categoryWithOverride(entry: DefaultObligationCategory): Promise<MonthlyObligationCategory> {
+function defaultCategory(entry: (typeof obligationCategories)[number]): MonthlyObligationCategory {
+  return { ...entry, version: 0, active: true };
+}
+
+async function categoryById(id: string): Promise<MonthlyObligationCategory | undefined> {
   const [name] = await prisma.$queryRaw<MonthlyObligationCategory[]>`
-    SELECT "id", "label", "version" FROM "MonthlyObligationCategoryName" WHERE "id" = ${entry.id}
+    SELECT "id", "label", "version", "active" FROM "MonthlyObligationCategoryName" WHERE "id" = ${id}
   `;
-  return name ?? { ...entry, version: 0 };
+  if (name) return name;
+  const entry = obligationCategories.find((option) => option.id === id);
+  return entry && defaultCategory(entry);
 }
 
 export async function listMonthlyObligationCategories(session: Session | null) {
   assertMonthlyObligationsAccess(session);
   const names = await prisma.$queryRaw<MonthlyObligationCategory[]>`
-    SELECT "id", "label", "version" FROM "MonthlyObligationCategoryName"
+    SELECT "id", "label", "version", "active" FROM "MonthlyObligationCategoryName"
+    ORDER BY "label", "id"
   `;
-  const byId = new Map(names.map((name) => [name.id, name]));
-  return obligationCategories.map((entry) => byId.get(entry.id) ?? { ...entry, version: 0 });
+  const byId = new Map<string, MonthlyObligationCategory>(
+    obligationCategories.map((entry) => [entry.id, defaultCategory(entry)]),
+  );
+  for (const name of names) byId.set(name.id, name);
+  return [...byId.values()];
 }
 
-export async function renameMonthlyObligationCategory(value: unknown, session: Session | null) {
+export async function createMonthlyObligationCategory(value: unknown, session: Session | null) {
   assertMonthlyObligationsAccess(session);
-  const input = record(value, ["id", "label", "version"]);
-  const entry = obligationCategories.find((option) => option.id === input.id);
-  if (!entry) throw new InvoicePaymentsError("Selecciona un concepto del catálogo.");
+  const input = record(value, ["label", "requestId"]);
   const label = conceptName(input.label);
+  const requestId = requestKey(input.requestId);
+  const [created] = await prisma.$queryRaw<MonthlyObligationCategory[]>`
+    INSERT INTO "MonthlyObligationCategoryName" ("id", "label", "version", "updatedById", "createRequestId", "createLabel")
+    VALUES (${randomUUID()}, ${label}, 1, ${session.id}, ${requestId}, ${label})
+    ON CONFLICT ("createRequestId") DO NOTHING
+    RETURNING "id", "label", "version", "active"
+  `;
+  if (created) return { category: created, replayed: false };
+
+  const [previous] = await prisma.$queryRaw<(MonthlyObligationCategory & { createLabel: string })[]>`
+    SELECT "id", "label", "version", "active", "createLabel"
+    FROM "MonthlyObligationCategoryName" WHERE "createRequestId" = ${requestId}
+  `;
+  if (!previous) throw new InvoicePaymentsError("No fue posible verificar el nuevo concepto.", 503, "UNAVAILABLE");
+  const { createLabel, ...category } = previous;
+  if (createLabel !== label) {
+    throw new InvoicePaymentsError("El intento ya se usó para guardar otro concepto.", 409, "IDEMPOTENCY_CONFLICT");
+  }
+  return { category, replayed: true };
+}
+
+export async function updateMonthlyObligationCategory(value: unknown, session: Session | null) {
+  assertMonthlyObligationsAccess(session);
+  const input = record(value, ["id", "label", "version", "active"]);
+  const changeLabel = Object.hasOwn(input, "label");
+  const changeActive = Object.hasOwn(input, "active");
+  if (changeLabel === changeActive || (changeActive && typeof input.active !== "boolean")) {
+    throw new InvoicePaymentsError("Indica el nombre nuevo o el estado del concepto.");
+  }
+  if (typeof input.id !== "string" || !input.id || input.id.length > 160) {
+    throw new InvoicePaymentsError("Selecciona un concepto del catálogo.");
+  }
+  const label = changeLabel ? conceptName(input.label) : null;
+  const active = typeof input.active === "boolean" ? input.active : null;
   const version = input.version;
   if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 0 || version > 2_147_483_647) {
     throw new InvoicePaymentsError("Actualiza el catálogo antes de guardar el nombre.");
   }
 
-  const current = await categoryWithOverride(entry);
-  if (current.label === label) return current;
+  const current = await categoryById(input.id);
+  if (!current) throw new InvoicePaymentsError("Selecciona un concepto del catálogo.");
+  const matches = (category: MonthlyObligationCategory) => label === null ? category.active === active : category.label === label;
+  if (matches(current)) return current;
 
   if (current.version === version) {
     const [updated] = await prisma.$queryRaw<MonthlyObligationCategory[]>`
-      INSERT INTO "MonthlyObligationCategoryName" ("id", "label", "version", "updatedById")
-      VALUES (${entry.id}, ${label}, 1, ${session.id})
+      INSERT INTO "MonthlyObligationCategoryName" ("id", "label", "version", "active", "updatedById")
+      VALUES (${current.id}, ${label ?? current.label}, 1, ${active ?? current.active}, ${session.id})
       ON CONFLICT ("id") DO UPDATE SET
         "label" = EXCLUDED."label", "version" = "MonthlyObligationCategoryName"."version" + 1,
-        "updatedById" = EXCLUDED."updatedById", "updatedAt" = NOW()
+        "active" = EXCLUDED."active", "updatedById" = EXCLUDED."updatedById", "updatedAt" = NOW()
       WHERE "MonthlyObligationCategoryName"."version" = ${version}
-      RETURNING "id", "label", "version"
+      RETURNING "id", "label", "version", "active"
     `;
     if (updated) return updated;
-    const latest = await categoryWithOverride(entry);
-    if (latest.label === label) return latest;
+    const latest = await categoryById(current.id);
+    if (latest && matches(latest)) return latest;
   }
 
-  throw new InvoicePaymentsError("El concepto cambió. Actualiza el catálogo y revisa el nombre antes de guardar.", 409, "STALE_VERSION");
+  throw new InvoicePaymentsError("El concepto cambió. Actualiza el catálogo y revisa los cambios antes de guardar.", 409, "STALE_VERSION");
 }
 
 function requestKey(value: unknown) {
@@ -142,14 +184,17 @@ async function parseCreation(value: unknown) {
   const requestId = requestKey(input.requestId);
   const month = monthKey(input.month);
   const category = input.category ?? null;
-  const entry = obligationCategories.find((option) => option.id === category);
-  if (category !== null && !entry) throw new InvoicePaymentsError("Selecciona un concepto del catálogo.");
+  if (category !== null && (typeof category !== "string" || !category || category.length > 160)) {
+    throw new InvoicePaymentsError("Selecciona un concepto del catálogo.");
+  }
   const amountCents = typeof input.amount === "number" ? decimalProveedorACentavos(input.amount) : null;
   if (!amountCents || amountCents <= 0) {
     throw new InvoicePaymentsError("Ingresa un valor positivo de máximo 999.999.999.999,99 con hasta dos decimales.");
   }
   const dueDate = input.dueDate == null ? null : dateKey(input.dueDate, "La fecha de vencimiento");
-  const concept = entry ? (await categoryWithOverride(entry)).label : conceptName(input.concept);
+  const entry = category === null ? null : await categoryById(category);
+  if (category !== null && !entry) throw new InvoicePaymentsError("Selecciona un concepto del catálogo.");
+  const concept = entry?.label ?? conceptName(input.concept);
   return { requestId, month, category: entry?.id ?? null, concept, amountCents, dueDate };
 }
 
@@ -197,13 +242,22 @@ export async function createMonthlyObligation(value: unknown, session: Session |
     INSERT INTO "MonthlyObligation" (
       "id", "month", "category", "concept", "amountCents", "dueDate",
       "createRequestId", "createRequestHash", "createdById", "createdByProfileId", "createdBy"
-    ) VALUES (
+    )
+    SELECT
       ${randomUUID()}::uuid, ${data.month}, ${data.category}, ${data.concept}, ${BigInt(data.amountCents)}, ${data.dueDate}::date,
       ${requestId}, ${requestHash}, ${session.id}, ${session.perfilId ?? null}, ${actorName(session)}
-    ) ON CONFLICT ("createRequestId") DO NOTHING RETURNING "id"::text
+    WHERE COALESCE((
+      SELECT "active" FROM "MonthlyObligationCategoryName" WHERE "id" = ${data.category}
+    ), TRUE)
+    ON CONFLICT ("createRequestId") DO NOTHING RETURNING "id"::text
   `;
   const stored = await findObligation({ requestId });
-  if (!stored) throw new InvoicePaymentsError("No fue posible verificar el registro.", 503, "UNAVAILABLE");
+  if (!stored) {
+    if (data.category) {
+      throw new InvoicePaymentsError("El concepto está retirado del catálogo. Selecciona otro concepto.", 409, "CATEGORY_INACTIVE");
+    }
+    throw new InvoicePaymentsError("No fue posible verificar el registro.", 503, "UNAVAILABLE");
+  }
   // A replay of an existing catalog obligation keeps the name it saved originally.
   const replayHash = data.category ? digest({ ...data, concept: stored.concept }) : requestHash;
   if (stored.createRequestHash !== replayHash) {

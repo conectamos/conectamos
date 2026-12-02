@@ -50,4 +50,12 @@ CREATE TABLE IF NOT EXISTS "MonthlyObligationCategoryName" (
   "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE "MonthlyObligationCategoryName"
+  ADD COLUMN IF NOT EXISTS "active" BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS "createRequestId" VARCHAR(160),
+  ADD COLUMN IF NOT EXISTS "createLabel" VARCHAR(160);
+
+CREATE UNIQUE INDEX IF NOT EXISTS "MonthlyObligationCategoryName_createRequestId_key"
+  ON "MonthlyObligationCategoryName" ("createRequestId");
+
 COMMIT;
