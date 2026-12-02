@@ -14,6 +14,10 @@ Se adaptaron transporte Meta, validación de identidad/archivos, plantillas, out
 
 `CRM_AUTOMATIC_ASSIGNMENT_FROM` permite programar la activación de la asignación automática mediante una fecha ISO 8601 en UTC. A partir de ese instante, el siguiente chat nuevo registra el cambio de modo y sigue el turno vigente. Una elección de modo guardada por administración a partir del instante programado prevalece sobre la programación.
 
+`CRM_AUTOMATIC_ASSIGNMENT_AD_IDS` limita el reparto automático a chats nuevos cuyo primer mensaje incluye una referencia publicitaria de Meta con un ID de anuncio de la lista, separados por comas. Los chats de otros orígenes siguen entrando a la bandeja y admiten asignación manual. Una lista configurada sin IDs válidos deja los chats pendientes de asignación.
+
+`CRM_AUTOMATIC_ASSIGNMENT_EXCLUDED_PROFILE_IDS` admite los identificadores de perfil separados por comas para excluirlos del reparto automático en ambos grupos de disponibilidad. Estos perfiles conservan su acceso al CRM, sus conversaciones y la opción de asignación manual.
+
 ## Funciones
 
 | Área | Resultado |

@@ -82,6 +82,20 @@ test('admin can save manual mode after the deadline before any new chat activate
   assert.equal((await chats(f))[0].assigneeProfileId,null);
 });
 
+test('a configured ad list assigns only new chats with a matching Meta ad referral',async t=>{
+  const f=await fixture(t),approvedAd='350004400000011',otherAd='350004400000022';
+  await f.connect(advisor);await change(f,'automatic');
+  const makeStore=automaticAssignmentAdIds=>createCrmStore(adapter(f.db),{now:f.now,scope,automaticAssignmentAdIds});
+  const ingest=(store,messages)=>store.ingest({scope,messages,statuses:[],ignored:0});
+  const restricted=makeStore(` ${approvedAd},invalid `),contact=index=>`57388011110${index}`;
+  const referred=(index,adId,sourceType='ad')=>({...f.inbound(contact(index)),referral:{sourceType,adId}});
+  await ingest(restricted,[f.inbound(contact(1)),referred(2,otherAd),referred(3,approvedAd,'post'),referred(4,approvedAd)]);
+  await ingest(restricted,[referred(1,approvedAd),referred(4,otherAd)]);
+  await ingest(makeStore('invalid'),[referred(5,approvedAd)]);
+  assert.deepEqual((await chats(f)).map(row=>row.assigneeProfileId),[null,null,null,advisor.profileId,null]);
+  assert.equal((await f.db.query(`SELECT count(*)::integer n FROM "CrmAudit" WHERE action='ROUND_ROBIN_ASSIGNED'`)).rows[0].n,1);
+});
+
 test('automatic round robin rotates evenly, keeps cursor across store recreation and deduplicates simultaneous inbound retries',async t=>{
   const f=await fixture(t);await f.connect(advisor);await f.connect(other);await change(f,'automatic');
   const duplicate=f.inbound('573880000000');await Promise.all([f.ingest([duplicate]),f.ingest([duplicate]),f.ingest([duplicate])]);
@@ -125,6 +139,44 @@ test('automatic assignment can fall back after expiry or revocation of presence'
   assert.deepEqual((await chats(f)).map(row=>row.assigneeProfileId),[10,10]);
   const assigned=(await f.db.query(`SELECT count(*)::integer n FROM "CrmAudit" WHERE action='ROUND_ROBIN_ASSIGNED'`)).rows[0];
   assert.equal(assigned.n,2);
+});
+
+test('configured profile exclusions apply to automatic assignments online and offline',async t=>{
+  const f=await fixture(t);
+  await f.connect(advisor);
+  await f.store.setAdvisor(admin,{profileId:other.profileId,enabled:true});
+  await change(f,'automatic');
+  const existing=f.inbound('573890000001');
+  await f.ingest([existing]);
+  assert.equal((await chats(f))[0].assigneeProfileId,advisor.profileId);
+
+  const envKey='CRM_AUTOMATIC_ASSIGNMENT_EXCLUDED_PROFILE_IDS',before=process.env[envKey];
+  t.after(()=>{if(before===undefined)delete process.env[envKey];else process.env[envKey]=before;});
+  process.env[envKey]=' 10,10,invalid,0,-11,+11,0x0B,1.1e1,2147483648 ';
+  const store=createCrmStore(adapter(f.db),{now:f.now,scope});
+  const inbox=()=>store.inbox(admin,{search:'',filter:'all',page:1});
+  const ingest=(contact)=>store.ingest({scope,messages:[f.inbound(contact)],statuses:[],ignored:0});
+  const member=(await inbox()).team.find(row=>row.profileId===advisor.profileId);
+  assert.equal(member?.enabled,true);
+  assert.equal(member?.online,true);
+  assert.equal(member?.available,true);
+
+  await ingest('573890000002');
+  f.advance(90_000);
+  await ingest('573890000003');
+  await ingest(existing.from);
+  const rows=await chats(f);
+  assert.deepEqual(rows.map(row=>row.assigneeProfileId),[advisor.profileId,other.profileId,other.profileId]);
+
+  await store.mutate(admin,rows[2].id,{action:'assign',profileId:advisor.profileId,version:rows[2].version,requestId:randomUUID()});
+  assert.equal((await chats(f))[2].assigneeProfileId,advisor.profileId);
+
+  process.env[envKey]='10,11';
+  const allExcluded=createCrmStore(adapter(f.db),{now:f.now,scope});
+  await allExcluded.ingest({scope,messages:[f.inbound('573890000004')],statuses:[],ignored:0});
+  const pending=(await chats(f))[3];
+  assert.equal(pending.status,'pending');
+  assert.equal(pending.assigneeProfileId,null);
 });
 
 test('automatic assignment excludes connected unavailable, inactive, retired and invalid-sede members and never later drains pending',async t=>{
