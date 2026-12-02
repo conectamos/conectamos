@@ -16,6 +16,8 @@ Se adaptaron transporte Meta, validación de identidad/archivos, plantillas, out
 
 `CRM_AUTOMATIC_ASSIGNMENT_AD_IDS` limita el reparto automático a chats nuevos cuyo primer mensaje incluye una referencia publicitaria de Meta con un ID de anuncio de la lista, separados por comas. Los chats de otros orígenes siguen entrando a la bandeja y admiten asignación manual. Una lista configurada sin IDs válidos deja los chats pendientes de asignación.
 
+`CRM_AUTOMATIC_ASSIGNMENT_ACTIVE_CAMPAIGNS_ONLY=true` da prioridad a la consulta del estado de las campañas sobre la lista fija de anuncios. El CRM comprueba la referencia del mensaje y el estado de la campaña en la cuenta publicitaria configurada en Marketing IA. Si Meta no confirma el origen y el estado, el chat queda pendiente. Administración y auditoría pueden usar **Repartir pendientes de campañas** en **Equipo** para procesar los chats pendientes con una referencia publicitaria guardada. El reparto conserva la prioridad de asesores conectados y las exclusiones configuradas.
+
 `CRM_AUTOMATIC_ASSIGNMENT_EXCLUDED_PROFILE_IDS` admite los identificadores de perfil separados por comas para excluirlos del reparto automático en ambos grupos de disponibilidad. Estos perfiles conservan su acceso al CRM, sus conversaciones y la opción de asignación manual.
 
 ## Funciones

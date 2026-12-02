@@ -379,6 +379,28 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
     } catch (failure) { if (mounted.current) { handleAccess(failure); if (failure instanceof ApiError && failure.status === 409) await loadInbox(true); } throw failure; }
     finally { locked.current = false; if (mounted.current) setBusy(false); }
   }
+  async function assignPendingCampaigns() {
+    if (!currentActor.canManageAdvisors || locked.current || accessBlocked.current) return;
+    locked.current = true; setBusy(true); setError(""); setNotice("");
+    try {
+      const result = await operation(signal => api<{ assigned: number; considered: number }>("/api/crm/campaign-assignment", { method: "POST", body: "{}", signal }), 45_000);
+      if (!result || !Number.isSafeInteger(result.assigned) || !Number.isSafeInteger(result.considered) || result.assigned < 0 || result.assigned > result.considered) {
+        throw new Error("El servidor no confirmó el reparto. Actualiza la bandeja antes de volver a intentarlo.");
+      }
+      if (!mounted.current) return;
+      const assigned = result.assigned === 1 ? "Se asignó 1 chat de campaña." : `Se asignaron ${result.assigned} chats de campañas.`;
+      const pending = result.considered - result.assigned;
+      const remaining = pending === 1 ? "Quedó 1 chat pendiente." : `Quedaron ${pending} chats pendientes.`;
+      if (result.considered === 0) setNotice("No hay chats pendientes con origen confirmado en campañas activas.");
+      else if (pending && !result.assigned) setNotice(`${remaining} Revisa si hay asesores disponibles para el reparto.`);
+      else setNotice(pending ? `${assigned} ${remaining}` : assigned);
+      await loadInbox(true);
+    } catch (failure) {
+      if (mounted.current && !handleAccess(failure)) setError(errorText(failure));
+    } finally {
+      locked.current = false; if (mounted.current) setBusy(false);
+    }
+  }
   function receiveFiles(files: File[], photoFromQr = false) {
     const id = selectedRef.current, current = currentDetail.current;
     if (!id || current?.conversation.id !== id || !current.permissions.canSend || locked.current || draft.locked || !canReply) return "El envío no está disponible en esta conversación.";
@@ -493,7 +515,7 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
       {inbox?.integration && (!inbox.integration.configured || !inbox.integration.canSend) && <p className={styles.integration}><DashboardIcon name="shield" />{inbox.integration.message}</p>}
       {inbox && !inbox.schemaReady && <p className={styles.setup} role="status">El CRM necesita instalar sus tablas antes de recibir conversaciones. No hay datos de demostración.</p>}
       {!currentActor.central && inbox && !me?.enabled && <p className={styles.setup}>Tu perfil no forma parte del equipo del CRM. Administración o auditoría puede agregarlo en Equipo.</p>}
-      {view === "groups" ? <GroupsWorkspace key={actor.key} actorKey={actor.key} enabled={Boolean(inbox?.schemaReady && (currentActor.central || me?.active && me.enabled)) && !accessBlocked.current} revision={groupsRevision} connected={live === "connected"} recovery={groupRecovery} photoSessions={photoSessions.current} /> : view === "board" ? <CommercialBoard actorKey={actor.key} central={currentActor.central} canMove={Boolean(currentActor.central || me?.enabled)} enabled={Boolean(inbox?.schemaReady) && !accessBlocked.current} team={inbox?.team || []} refreshToken={inbox} openChat={(id, status) => { navigate(status === "closed" ? "closed" : "inbox"); select(id); }} changed={refresh} denied={handleBoardDenied} /> : view === "team" && currentActor.central ? <TeamPanel team={inbox?.team || []} candidates={inbox?.advisorCandidates || []} canManage={currentActor.canManageAdvisors} assignmentPolicy={inbox?.assignmentPolicy} canManagePolicy={currentActor.role === "admin"} saveAssignmentPolicy={saveAssignmentPolicy} busy={busy} ready={Boolean(inbox?.schemaReady)} loading={loading && !inbox} setMembership={updateTeamMembership} openInbox={profileId => { navigate("inbox"); setAdvisor(String(profileId)); setFilter("all"); setPage(1); }}>{currentActor.canManageQuickReplies && <QuickReplies items={inbox?.quickReplies || []} disabled={busy || !inbox?.schemaReady} saved={() => void loadInbox(true)} denied={message => clearAccess(message, true)} />}</TeamPanel> : <section className={`${styles.workspace} ${selected ? styles.hasSelection : ""} ${showContact ? styles.showContact : ""}`} aria-label={view === "closed" ? "Conversaciones cerradas" : "Bandeja de conversaciones"}>
+      {view === "groups" ? <GroupsWorkspace key={actor.key} actorKey={actor.key} enabled={Boolean(inbox?.schemaReady && (currentActor.central || me?.active && me.enabled)) && !accessBlocked.current} revision={groupsRevision} connected={live === "connected"} recovery={groupRecovery} photoSessions={photoSessions.current} /> : view === "board" ? <CommercialBoard actorKey={actor.key} central={currentActor.central} canMove={Boolean(currentActor.central || me?.enabled)} enabled={Boolean(inbox?.schemaReady) && !accessBlocked.current} team={inbox?.team || []} refreshToken={inbox} openChat={(id, status) => { navigate(status === "closed" ? "closed" : "inbox"); select(id); }} changed={refresh} denied={handleBoardDenied} /> : view === "team" && currentActor.central ? <TeamPanel team={inbox?.team || []} candidates={inbox?.advisorCandidates || []} canManage={currentActor.canManageAdvisors} assignmentPolicy={inbox?.assignmentPolicy} canManagePolicy={currentActor.role === "admin"} saveAssignmentPolicy={saveAssignmentPolicy} assignPendingCampaigns={assignPendingCampaigns} busy={busy} ready={Boolean(inbox?.schemaReady)} loading={loading && !inbox} setMembership={updateTeamMembership} openInbox={profileId => { navigate("inbox"); setAdvisor(String(profileId)); setFilter("all"); setPage(1); }}>{currentActor.canManageQuickReplies && <QuickReplies items={inbox?.quickReplies || []} disabled={busy || !inbox?.schemaReady} saved={() => void loadInbox(true)} denied={message => clearAccess(message, true)} />}</TeamPanel> : <section className={`${styles.workspace} ${selected ? styles.hasSelection : ""} ${showContact ? styles.showContact : ""}`} aria-label={view === "closed" ? "Conversaciones cerradas" : "Bandeja de conversaciones"}>
         <aside className={styles.inbox} aria-label="Conversaciones">
           <div className={styles.inboxTitle}><div><p>{view === "closed" ? "Historial" : "WhatsApp"}</p><h2>{view === "closed" ? "Conversaciones cerradas" : currentActor.central ? "Conversaciones" : "Mi bandeja"}</h2></div><span aria-label={`${results?.total ?? "—"} conversaciones`}>{results?.total ?? "—"}</span></div>
           <div className={styles.inboxUtilities}>{overviewActions}<details className={styles.summaryPanel}><summary><DashboardIcon name="reports" /><span>Resumen</span></summary><div className={styles.summaryBody}><h2>Resumen de conversaciones</h2><p>{currentActor.central ? "Supervisa las conversaciones y la gestión de tu equipo." : "Tus conversaciones y el seguimiento de tus clientes."}</p>{overviewMetrics}{currentActor.central && <Link className={styles.dailyReportLink} href="/dashboard/crm/informe-diario"><DashboardIcon name="reports" />Informe diario</Link>}</div></details></div>

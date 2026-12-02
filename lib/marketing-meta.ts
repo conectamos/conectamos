@@ -155,6 +155,55 @@ export function createMarketingMetaAdapter(options:Options={}){
   const deadline=()=>Date.now()+180000;
   return {
     async verifyAccount(){const selected=config();return verify(selected,deadline());},
+    async activeCampaignAdIds(adIds: readonly string[], requireComplete = false): Promise<Set<string>> {
+      const ids = [...new Set(adIds.filter(numericId))];
+      const active = new Set<string>();
+      if (!ids.length) return active;
+
+      const selected = config();
+      const expires = Date.now() + 3000;
+      const read = async <T>(request: () => Promise<T>): Promise<T> => {
+        try {
+          return await request();
+        } catch (error) {
+          if (!(error instanceof MarketingMetaError) || !error.retryable || error.code === "META_RATE_LIMIT" ||
+              error.retryAfterMs || Date.now() >= expires) throw error;
+          return request();
+        }
+      };
+
+      await read(() => verify(selected, expires));
+      const at = now();
+      const fields = "id,account_id,campaign_id,campaign{id,account_id,effective_status,start_time,stop_time}";
+      for (let offset = 0; offset < ids.length; offset += 8) {
+        if (Date.now() >= expires) {
+          if (requireComplete) throw new MarketingMetaError("META_TIMEOUT", "La consulta a Meta tardó demasiado.", 503, true);
+          break;
+        }
+        const batch = ids.slice(offset, offset + 8);
+        const results = await Promise.allSettled(batch.map(async id => {
+          const ad = await read(() => get(selected, id, { fields }, expires));
+          const campaign = object(ad.campaign);
+          if (ad.id !== id || ad.account_id !== selected.adAccountId || !numericId(ad.campaign_id) ||
+              campaign.id !== ad.campaign_id || campaign.account_id !== selected.adAccountId ||
+              campaign.effective_status !== "ACTIVE") return false;
+
+          const start = campaign.start_time;
+          const stop = campaign.stop_time;
+          return (start == null || typeof start === "string" && Date.parse(start) <= at) &&
+            (stop == null || typeof stop === "string" && at < Date.parse(stop));
+        }));
+        results.forEach((result, index) => {
+          if (result.status === "fulfilled" && result.value) active.add(batch[index]);
+          if (requireComplete && result.status === "rejected" &&
+              (!(result.reason instanceof MarketingMetaError) || result.reason.retryable || result.reason.code !== "META_READ_FAILED")) {
+            throw result.reason;
+          }
+        });
+      }
+      stillCurrent(selected);
+      return active;
+    },
     async campaigns(){const selected=config(),expires=deadline();await verify(selected,expires);return objects(selected,"campaign",expires);},
     async adSets(){const selected=config(),expires=deadline();await verify(selected,expires);return objects(selected,"adset",expires);},
     async ads(){const selected=config(),expires=deadline();await verify(selected,expires);return objects(selected,"ad",expires);},

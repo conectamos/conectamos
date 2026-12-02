@@ -66,6 +66,23 @@ test("cross-origin writes fail before store mutations even with administrator se
  assert.equal(response.status,403);assert.equal(f.calls.presence.length,0);
 });
 
+test("campaign backlog assignment is an explicit, same-origin action for administrators and auditors",async()=>{
+ const path="/api/crm/campaign-assignment",calls=[];
+ const changes={store:{async assignPendingCampaignConversations(actor){calls.push(actor);return {assigned:1,considered:2};}}};
+ for(const session of [null,seller,admin,auditor]){
+  const f=setup(session,changes),route=f.loader.load("app/api/crm/campaign-assignment/route.ts");
+  assert.equal((await route.POST(post(path,{},"https://foreign.test"))).status,403);
+  assert.equal((await route.POST(post(path,{profileId:22}))).status,!session?401:session===seller?403:400);
+  const result=await route.POST(post(path));
+  assert.equal(result.status,!session?401:session===seller?403:200);
+  if(session===admin||session===auditor){
+   assert.deepEqual(await result.json(),{assigned:1,considered:2});
+   assert.match(result.headers.get("cache-control"),/private, no-store/);
+  }
+ }
+ assert.deepEqual(calls.map(actor=>actor.profileId),[admin.perfilId,auditor.perfilId]);
+});
+
 test("rename PATCH uses the authenticated actor and normalized versioned input without returning the customer name",async()=>{
  for(const session of [seller,admin,auditor]){
   const f=setup(session),route=f.loader.load("app/api/crm/[id]/route.ts"),body={action:'rename',name:' Cliente\nRenombrado ',version:4,requestId};

@@ -5,16 +5,19 @@ import type { CrmAccessRole } from "./crm-core";
 import { CRM_STAGES } from "./crm-types";
 import type { CrmActor, CrmAdvisor, CrmAdvisorCandidate, CrmAssignmentPolicy, CrmAssignmentPolicyInput, CrmBoard, CrmBoardColumn, CrmStage, CrmConversation, CrmDeleteInput, CrmDetail, CrmFilters, CrmInbox, CrmMessage, CrmMutation, CrmQuickReply, CrmReply, CrmReplyAttachment, CrmReplyInput, CrmTagOption } from "./crm-types";
 import type { MetaScope, MetaWebhookEvents, MetaDeliveryStatus, MetaInboundMessage } from "./crm-meta";
+import { getMetaAttentionScope } from "./crm-meta";
 import { isMetaRecipient, isMetaBusinessUserId, metaRecipientPhone } from "./crm-meta-identity";
 import { compileMetaTemplate } from "./crm-meta-templates";
 import { crmSignatureName, crmSignedText, crmSignatureRequestId } from "./crm-signature";
 import { CRM_ADVISOR_WELCOME_TEXT, renderCrmQuickReply } from "./crm-quick-replies";
+import { createMarketingMetaAdapter } from "./marketing-meta";
 
 // Ported from FINSERPAY Attention: explicit SQL scopes, transaction revalidation,
 // append-only audit, request ledger and leased provider outbox. No financial joins.
 export interface CrmDb { $queryRawUnsafe<T = unknown>(sql: string, ...values: unknown[]): Promise<T> }
 export interface CrmDatabase extends CrmDb { $transaction<T>(fn: (tx: CrmDb) => Promise<T>, options?: {isolationLevel:"ReadCommitted";timeout:number;maxWait:number}): Promise<T> }
-type Options = { now?: () => Date; scope?: MetaScope; advisorWelcomeRequired?: boolean; automaticAssignmentFrom?: string; automaticAssignmentAdIds?: string };
+type CampaignLookup = (adIds: readonly string[], requireComplete?: boolean) => Promise<ReadonlySet<string>>;
+type Options = { now?: () => Date; scope?: MetaScope; advisorWelcomeRequired?: boolean; automaticAssignmentFrom?: string; automaticAssignmentAdIds?: string; activeCampaignAdIds?: CampaignLookup };
 type AssignmentPolicyRow = { mode: CrmAssignmentPolicy['mode']; version: number; updatedAt: Date|string; lastProfileId: number };
 type ConversationRow = Omit<CrmConversation,"channel"|"createdAt"|"updatedAt"|"lastInboundAt"|"waitingSince"|"lastContactAt"|"preview"> & {
   scope:string;phoneNumberId:string;wabaId:string;createdAt:Date|string;updatedAt:Date|string;closedAt:Date|string|null;
@@ -190,9 +193,8 @@ async function offlineAdvisors(tx:CrmDb,now:Date):Promise<AssignmentAdvisor[]> {
       AND p."activeSessionLastSeenAt">$2::timestamptz) IS NOT TRUE
     ORDER BY a."profileId" FOR SHARE OF a,p`,new Date(now.getTime()-advisorPresenceWindowMs),new Date(now.getTime()-advisorSessionWindowMs));
 }
-/** Only called for a chat created by this authenticated inbound transaction.
- * Existing pending chats, manual overrides, presence and mode changes never drain. */
-async function assignNewConversation(tx:CrmDb,id:string,at:Date,startsAt:Date|null,excludedProfileIds:ReadonlySet<number>) {
+/** Called under the team lock after the caller checks the conversation's eligibility. */
+async function assignPendingConversation(tx:CrmDb,id:string,at:Date,startsAt:Date|null,excludedProfileIds:ReadonlySet<number>,initiatedBy:CrmActor|'system'='system',expectedVersion?:number) {
   const row=await assignmentPolicyRow(tx,true),policy=effectiveAssignmentPolicy(row,at,startsAt);
   if(policy.mode!=='automatic')return;
   if(row.mode!==policy.mode){
@@ -200,8 +202,8 @@ async function assignNewConversation(tx:CrmDb,id:string,at:Date,startsAt:Date|nu
     await audit(tx,'system','ASSIGNMENT_POLICY_CHANGED',null,{previousMode:row.mode,mode:policy.mode,scheduledFor:policy.updatedAt},at);
     await tx.$queryRawUnsafe(`SELECT pg_notify('conectamos_crm_changes','{"kind":"team"}')::text AS notified`);
   }
-  const [chat]=await tx.$queryRawUnsafe<{status:string;assigneeProfileId:number|null}[]>(`SELECT status,"assigneeProfileId" FROM "CrmConversation" WHERE id=$1::uuid AND "deletedAt" IS NULL FOR UPDATE`,id);
-  if(!chat||chat.status!=='pending'||chat.assigneeProfileId!==null)return;
+  const [chat]=await tx.$queryRawUnsafe<{status:string;assigneeProfileId:number|null;version:number}[]>(`SELECT status,"assigneeProfileId",version FROM "CrmConversation" WHERE id=$1::uuid AND "deletedAt" IS NULL FOR UPDATE`,id);
+  if(!chat||chat.status!=='pending'||chat.assigneeProfileId!==null||expectedVersion!==undefined&&chat.version!==expectedVersion)return;
   const included=(advisor:AssignmentAdvisor)=>!excludedProfileIds.has(advisor.profileId);
   const online=(await eligibleAdvisors(tx,at)).filter(included);
   const eligible=online.length?online:(await offlineAdvisors(tx,at)).filter(included);
@@ -209,7 +211,8 @@ async function assignNewConversation(tx:CrmDb,id:string,at:Date,startsAt:Date|nu
   if(!selected)return;
   await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "assigneeProfileId"=$2,"assigneeName"=$3,"sedeId"=$4,status='open',version=version+1,"updatedAt"=$5::timestamptz WHERE id=$1::uuid RETURNING id`,id,selected.profileId,selected.name,selected.sedeId,at);
   await tx.$queryRawUnsafe(`UPDATE "CrmRoundRobin" SET "lastProfileId"=$1 WHERE id=1 RETURNING id`,selected.profileId);
-  await audit(tx,'system','ROUND_ROBIN_ASSIGNED',id,{profileId:selected.profileId,sedeId:selected.sedeId},at);
+  await audit(tx,initiatedBy,'ROUND_ROBIN_ASSIGNED',id,{profileId:selected.profileId,sedeId:selected.sedeId},at);
+  return selected.profileId;
 }
 type CrmPerformance = {profileId:number;attended:number;sales:number;conversion:number};
 /** Only attributed sale events recorded by this version are evidence. We do not
@@ -234,8 +237,7 @@ async function performance(tx:CrmDb,profileIds:number[],now:Date):Promise<Map<nu
     return [profileId,{profileId,attended,sales,conversion:attended?Math.round(sales/attended*10000)/100:0}];}));
 }
 async function team(tx:CrmDb,actor:CrmActor,now:Date):Promise<CrmAdvisor[]> {
-  // Presence determines eligibility only for future chats in automatic mode;
-  // it never assigns historical pending conversations or adds members.
+  // Presence informs eligibility during assignment without changing chats or membership.
   const online=new Set((await eligibleAdvisors(tx,now,false)).map(a=>a.profileId));
   const rows=await tx.$queryRawUnsafe<(Omit<CrmAdvisor,'attended'|'sales'|'conversion'>&{lastSeenAt:Date|string|null;sessionKey:string|null;profileSession:string|null;validSession:boolean})[]>(`SELECT p.id AS "profileId",'profile:'||p.id::text AS key,p.nombre AS name,(p.activo AND p."eliminadoEn" IS NULL) AS active,
     COALESCE(a.enabled,false) AS enabled,COALESCE(a.available,false) AS available,a."lastSeenAt",a."sessionKey",p."activeSessionKey" AS "profileSession",
@@ -364,11 +366,17 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
   const automaticAssignmentFrom=scheduledAssignmentStart(options.automaticAssignmentFrom??process.env.CRM_AUTOMATIC_ASSIGNMENT_FROM);
   const configuredAdIds=options.automaticAssignmentAdIds??process.env.CRM_AUTOMATIC_ASSIGNMENT_AD_IDS;
   const assignmentAdIds=configuredAdIds===undefined?null:new Set(configuredAdIds.split(',').map(id=>id.trim()).filter(id=>/^[1-9]\d{0,29}$/.test(id)));
+  const activeCampaignAdIds=options.activeCampaignAdIds??(process.env.CRM_AUTOMATIC_ASSIGNMENT_ACTIVE_CAMPAIGNS_ONLY==='true'
+    ?createMarketingMetaAdapter().activeCampaignAdIds:null);
   const excludedProfileIds=new Set((process.env.CRM_AUTOMATIC_ASSIGNMENT_EXCLUDED_PROFILE_IDS??'').split(',')
     .map(value=>value.trim()).filter(value=>/^[1-9]\d{0,9}$/.test(value))
     .map(Number).filter(profileId=>profileId<=2147483647));
   const welcomeEnabled=()=>options.advisorWelcomeRequired??process.env.CRM_ADVISOR_WELCOME_REQUIRED==='true';
   const userTransaction=<T>(actor:CrmActor,fn:(tx:CrmDb,role:CrmAccessRole)=>Promise<T>,membershipWrite=false)=>transact(async tx=>{await requireSchema(tx);const role=await currentActor(tx,actor,now(),membershipWrite);return fn(tx,role);});
+  async function checkAutomaticMode(tx:CrmDb) {
+    if(effectiveAssignmentPolicy(await assignmentPolicyRow(tx),now(),automaticAssignmentFrom).mode!=='automatic')
+      throw new CrmError("Activa la asignación automática para repartir los pendientes de campañas.",409,"CRM_ASSIGNMENT_MANUAL");
+  }
   async function loadReply(tx:CrmDb,actor:CrmActor,conversationId:string,requestId:string,lock=false):Promise<ReplyRow> {
     await loadConversation(tx,actor,conversationId,lock);
     const [row]=await tx.$queryRawUnsafe<ReplyRow[]>(`SELECT * FROM "CrmReply" WHERE "conversationId"=$1::uuid AND "actorKey"=$2 AND "requestId"=$3::uuid ${lock?'FOR UPDATE':''}`,crmUuid(conversationId),actor.key,crmUuid(requestId));
@@ -542,6 +550,46 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       }
       return {ok:true,assignmentPolicy:effectiveAssignmentPolicy(await assignmentPolicyRow(tx),at,automaticAssignmentFrom)};
     });},
+    async assignPendingCampaignConversations(actor:CrmActor) {
+      assertManager(actor);
+      const line=options.scope??getMetaAttentionScope(),lookup=activeCampaignAdIds;
+      if(!line||!lookup)throw new CrmError("El reparto de campañas activas todavía no está configurado.",503,"CRM_CAMPAIGN_ASSIGNMENT_UNAVAILABLE");
+      const candidates=await userTransaction(actor,async(tx,role)=>{
+        assertTeamRole(role);
+        await checkAutomaticMode(tx);
+        if(!await referralsInstalled(tx))throw new CrmError("El registro de orígenes publicitarios no está disponible.",503,"CRM_REFERRALS_UNAVAILABLE");
+        return tx.$queryRawUnsafe<{id:string;version:number;adIds:string[]}[]>(`SELECT c.id,c.version,array_agg(DISTINCT r."adId") AS "adIds"
+          FROM "CrmConversation" c JOIN "CrmMessage" m ON m."conversationId"=c.id AND m.scope=c.scope AND m.direction='inbound'
+          JOIN "MarketingCrmReferral" r ON r."messageId"=m.id
+          WHERE c.scope=$1 AND c.status='pending' AND c."assigneeProfileId" IS NULL AND c."deletedAt" IS NULL
+          GROUP BY c.id,c.version,c."createdAt" ORDER BY c."createdAt",c.id`,scopeKey(line));
+      });
+      if(!candidates.length)return {assigned:0,considered:0};
+      const adIds=[...new Set(candidates.flatMap(chat=>chat.adIds))];
+      const activeIds=new Set<string>();
+      try{
+        for(let offset=0;offset<adIds.length;offset+=20){
+          for(const id of await lookup(adIds.slice(offset,offset+20),true))activeIds.add(id);
+        }
+      }catch{
+        throw new CrmError("No se pudo verificar el estado de las campañas en Meta. Intenta nuevamente.",503,"CRM_CAMPAIGNS_UNAVAILABLE");
+      }
+      const eligible=candidates.filter(chat=>chat.adIds.some(id=>activeIds.has(id)));
+      let assigned=0;
+      for(let offset=0;offset<eligible.length;offset+=25){
+        assigned+=await userTransaction(actor,async(tx,role)=>{
+          assertTeamRole(role);
+          await teamLock(tx);
+          await checkAutomaticMode(tx);
+          let batchAssigned=0;
+          for(const chat of eligible.slice(offset,offset+25)){
+            if(await assignPendingConversation(tx,chat.id,now(),automaticAssignmentFrom,excludedProfileIds,actor,chat.version))batchAssigned++;
+          }
+          return batchAssigned;
+        });
+      }
+      return {assigned,considered:eligible.length};
+    },
     async presence(actor:CrmActor,input:{available:boolean}) {if(typeof input.available!=="boolean")throw new CrmError("Disponibilidad inválida.");return userTransaction(actor,async tx=>{
       if(actor.central||!actor.profileId)throw new CrmError("La disponibilidad corresponde a los asesores.",403,"FORBIDDEN");
       if(!await isTeamMember(tx,actor)){if(input.available)await assertTeamMember(tx,actor);return {team:[]};}
@@ -677,7 +725,18 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       await tx.$queryRawUnsafe(`UPDATE "CrmMessage" SET "deliveryStatus"='failed',"errorCode"='USER_CANCELLED' WHERE id=$1::uuid RETURNING id`,row.messageId);
       await audit(tx,actor,'REPLY_CANCELLED',conversationId,{replyId:row.id},now());return serializeReply(updated);
     });},
-    async ingest(events:MetaWebhookEvents) {return transact(async tx=>{await requireSchema(tx);const s=events.scope;if(!s||!/^\d{5,30}$/.test(s.phoneNumberId)||!/^\d{5,30}$/.test(s.wabaId)||options.scope&&(s.phoneNumberId!==options.scope.phoneNumberId||s.wabaId!==options.scope.wabaId))throw new CrmError("Canal CRM no autorizado.",403,"SCOPE_MISMATCH");
+    async ingest(events:MetaWebhookEvents) {
+      const s=events.scope;
+      if(!s||!/^\d{5,30}$/.test(s.phoneNumberId)||!/^\d{5,30}$/.test(s.wabaId)||options.scope&&(s.phoneNumberId!==options.scope.phoneNumberId||s.wabaId!==options.scope.wabaId))throw new CrmError("Canal CRM no autorizado.",403,"SCOPE_MISMATCH");
+      let activeAds:ReadonlySet<string>=new Set();
+      if(activeCampaignAdIds){
+        const adIds=[...new Set(events.messages.flatMap(({referral})=>referral?.sourceType==='ad'&&/^[1-9]\d{0,29}$/.test(referral.adId)?[referral.adId]:[]))];
+        if(adIds.length){
+          try{activeAds=await activeCampaignAdIds(adIds);}
+          catch{console.warn("[CRM] No se pudo verificar en Meta el estado de las campañas entrantes.");}
+        }
+      }
+      return transact(async tx=>{await requireSchema(tx);
       await teamLock(tx);const scope=scopeKey(s);let received=0,echoed=0,statuses=0;
       const wasDeleted=async(wamid:string)=>{strictWamid(wamid);const [row]=await tx.$queryRawUnsafe<{fingerprint:string}[]>(`SELECT fingerprint FROM "CrmDeletedEvent" WHERE fingerprint=$1`,deletedEventFingerprint(scope,wamid));return Boolean(row);};
       async function contact(message:MetaInboundMessage) {
@@ -710,8 +769,13 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
           "waitingSince"=CASE WHEN $6::boolean THEN NULL WHEN status='closed' AND $4::timestamptz<="closedAt" THEN "waitingSince" WHEN $4::timestamptz>COALESCE((SELECT max(m."sentAt") FROM "CrmMessage" m WHERE m."conversationId"=$1::uuid AND m.direction='outbound' AND m."deliveryStatus" IN ('accepted','sent','delivered','read') AND ${substantiveReplySql('m')}),'-infinity'::timestamptz) THEN LEAST(COALESCE("waitingSince",$4::timestamptz),$4::timestamptz) ELSE "waitingSince" END,
           status=CASE WHEN $6::boolean THEN 'closed' WHEN status='closed' AND $4::timestamptz<="closedAt" THEN 'closed' WHEN "assigneeProfileId" IS NULL THEN 'pending' ELSE 'open' END,"closedAt"=CASE WHEN $6::boolean THEN GREATEST(COALESCE("closedAt",'-infinity'::timestamptz),$4::timestamptz) WHEN status='closed' AND $4::timestamptz<="closedAt" THEN "closedAt" ELSE NULL END,version=version+1,"updatedAt"=$5::timestamptz WHERE id=$1::uuid RETURNING id`,id,message.name?crmText(message.name,160):'',message.phone,at,now(),Boolean(rejection));
         if(rejection){await cancelUnsent(tx,id,now(),'TEMPLATE_REJECTED');await audit(tx,'system','CONVERSATION_TEMPLATE_REJECTED',id,{reason:'TEMPLATE_REJECTED',templateName:'retomar_conversacion_conectamos',language:'es_CO',originReplyId:rejection.replyId,originMessageId:rejection.messageId,inboundMessageId:inbound.id,buttonIndex:rejection.buttonIndex},now());}
-        else if(isNew&&(assignmentAdIds===null||message.referral?.sourceType==='ad'&&assignmentAdIds.has(message.referral.adId)))
-          await assignNewConversation(tx,id,now(),automaticAssignmentFrom,excludedProfileIds);
+        else if(activeCampaignAdIds&&message.referral?.sourceType==='ad'&&activeAds.has(message.referral.adId)&&!staysClosed&&prior.assigneeProfileId===null){
+          const [previousAssignment]=isNew?[]:await tx.$queryRawUnsafe<{found:number}[]>(`SELECT 1 AS found FROM "CrmAudit"
+            WHERE "conversationId"=$1::uuid AND action IN ('CONVERSATION_ASSIGN','ROUND_ROBIN_ASSIGNED','INVALID_ADVISOR_UNASSIGNED') LIMIT 1`,id);
+          if(!previousAssignment)await assignPendingConversation(tx,id,now(),automaticAssignmentFrom,excludedProfileIds);
+        }else if(!activeCampaignAdIds&&isNew&&(assignmentAdIds===null||message.referral?.sourceType==='ad'&&assignmentAdIds.has(message.referral.adId))){
+          await assignPendingConversation(tx,id,now(),automaticAssignmentFrom,excludedProfileIds);
+        }
         received++;
       }
       for(const echo of events.echoes||[]){if(await wasDeleted(echo.id))continue;const [existing]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmMessage" WHERE scope=$1 AND wamid=$2`,scope,echo.id);if(existing)continue;

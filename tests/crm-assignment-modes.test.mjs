@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {fixture,admin,advisor,other,auditor,directAuditor,core,migration,createCrmStore,adapter,scope} from './crm-test-helpers.mjs';
 import {verifyCrmSchema} from '../scripts/verify-crm-schema.mjs';
 import {modules} from './invoice-payments-test-helpers.mjs';
@@ -94,6 +95,66 @@ test('a configured ad list assigns only new chats with a matching Meta ad referr
   await ingest(makeStore('invalid'),[referred(5,approvedAd)]);
   assert.deepEqual((await chats(f)).map(row=>row.assigneeProfileId),[null,null,null,advisor.profileId,null]);
   assert.equal((await f.db.query(`SELECT count(*)::integer n FROM "CrmAudit" WHERE action='ROUND_ROBIN_ASSIGNED'`)).rows[0].n,1);
+});
+
+test('active campaign mode supersedes a static ad list, requires a fresh referral and preserves manual ownership',async t=>{
+  const f=await fixture(t),first='350004400000011',second='350004400000022',paused='350004400000033';
+  await f.db.exec(readFileSync(new URL('../scripts/apply-marketing-referrals.sql',import.meta.url),'utf8'));
+  await f.connect(advisor);await f.connect(other);await change(f,'automatic');
+  const checked=[],store=createCrmStore(adapter(f.db),{scope,now:f.now,automaticAssignmentAdIds:paused,
+    activeCampaignAdIds:async ids=>{checked.push(ids);return new Set(ids.filter(id=>id===first||id===second));}});
+  const ingest=messages=>store.ingest({scope,messages,statuses:[],ignored:0});
+  const contact=index=>`57388011110${index}`;
+  const referred=(index,adId,sourceType='ad')=>({...f.inbound(contact(index)),referral:{sourceType,adId}});
+  const original=referred(2,first);
+  await ingest([f.inbound(contact(1)),original,referred(3,second),referred(4,paused),referred(5,first,'post')]);
+  assert.deepEqual(checked,[[first,second,paused]]);
+  assert.deepEqual((await chats(f)).map(row=>row.assigneeProfileId),[null,10,11,null,null]);
+  await ingest([original,referred(1,first)]);
+  assert.equal((await chats(f))[0].assigneeProfileId,10);
+  const previouslyAssigned=(await chats(f))[1];
+  await f.act(admin,previouslyAssigned.id,'assign',{profileId:null});
+  await ingest([referred(2,first),referred(3,first)]);
+  assert.deepEqual((await chats(f)).map(row=>row.assigneeProfileId),[10,null,11,null,null]);
+});
+
+test('campaign backlog only distributes attributed pending chats, using current status and exclusions',async t=>{
+  const f=await fixture(t),active='350004400000011',paused='350004400000033';
+  await f.db.exec(readFileSync(new URL('../scripts/apply-marketing-referrals.sql',import.meta.url),'utf8'));
+  await f.connect(advisor);await f.connect(other);
+  const contact=index=>`57388011110${index}`;
+  const referred=(index,adId=active)=>({...f.inbound(contact(index)),referral:{sourceType:'ad',adId}});
+  const envKey='CRM_AUTOMATIC_ASSIGNMENT_EXCLUDED_PROFILE_IDS',before=process.env[envKey];
+  t.after(()=>{if(before===undefined)delete process.env[envKey];else process.env[envKey]=before;});
+  process.env[envKey]=String(advisor.profileId);
+  let unavailable=true,lookups=0;
+  const store=createCrmStore(adapter(f.db),{scope,now:f.now,activeCampaignAdIds:async ids=>{
+    lookups++;
+    if(unavailable)throw new Error('Meta unavailable');
+    return new Set(ids.filter(id=>id===active));
+  }});
+  const originalWarn=console.warn;
+  try{
+    console.warn=()=>{};
+    await store.ingest({scope,messages:[referred(1)],statuses:[],ignored:0});
+  }finally{console.warn=originalWarn;}
+  assert.equal((await f.db.query(`SELECT count(*)::integer n FROM "MarketingCrmReferral"`)).rows[0].n,1);
+  await f.ingest([f.inbound(contact(2)),referred(3,paused),referred(4),referred(5),referred(6)]);
+  const rows=await chats(f);
+  await f.act(admin,rows[3].id,'status',{status:'closed'});
+  await f.act(admin,rows[4].id,'assign',{profileId:advisor.profileId});
+  await createCrmStore(adapter(f.db),{now:f.now}).ingest({scope:{phoneNumberId:'22000000000002',wabaId:scope.wabaId},messages:[referred(7)],statuses:[],ignored:0});
+  await assert.rejects(store.assignPendingCampaignConversations(auditor),{code:'CRM_ASSIGNMENT_MANUAL'});
+  assert.equal(lookups,1);
+  await change(f,'automatic');
+  await assert.rejects(store.assignPendingCampaignConversations(advisor),{status:403});
+  await assert.rejects(store.assignPendingCampaignConversations(auditor),{code:'CRM_CAMPAIGNS_UNAVAILABLE'});
+  unavailable=false;
+  assert.deepEqual(await store.assignPendingCampaignConversations(auditor),{assigned:2,considered:2});
+  assert.deepEqual((await chats(f)).map(row=>row.assigneeProfileId),[11,null,null,null,10,11,null]);
+  assert.deepEqual(await store.assignPendingCampaignConversations(admin),{assigned:0,considered:0});
+  const audit=(await f.db.query(`SELECT "actorKey" FROM "CrmAudit" WHERE action='ROUND_ROBIN_ASSIGNED'`)).rows;
+  assert.deepEqual(audit,[{actorKey:auditor.key},{actorKey:auditor.key}]);
 });
 
 test('automatic round robin rotates evenly, keeps cursor across store recreation and deduplicates simultaneous inbound retries',async t=>{

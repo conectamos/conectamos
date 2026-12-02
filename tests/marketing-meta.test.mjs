@@ -39,6 +39,83 @@ test('the exact account and owning business, COP and real timezone are verified 
   const w=wire();assert.deepEqual(await w.adapter.verifyAccount(),{id:account().id,accountId:env.MARKETING_META_AD_ACCOUNT_ID,businessId:env.MARKETING_META_BUSINESS_ID,name:account().name,currency:'COP',timezoneName:'America/Bogota',accountStatus:1});
 });
 
+test('WhatsApp ad referrals are checked against their verified active campaign and schedule', async () => {
+  const adAccount = env.MARKETING_META_AD_ACCOUNT_ID;
+  const otherAccount = '66000000000999';
+  const activeCampaign = {id:campaign, account_id:adAccount, effective_status:'ACTIVE',
+    start_time:'2026-11-28T09:00:00-0500', stop_time:'2026-12-01T23:59:59-0500'};
+  const adId = index => String(BigInt(ad) + BigInt(index));
+  const ads = [
+    {effective_status:'PAUSED'},
+    {campaign:{...activeCampaign, effective_status:'PAUSED'}},
+    {campaign:{...activeCampaign, start_time:'2026-11-29T00:00:00-0500'}},
+    {campaign:{...activeCampaign, stop_time:'2026-11-28T09:00:00-0500'}},
+    {campaign:{...activeCampaign, stop_time:'unknown'}},
+    {account_id:otherAccount},
+    {campaign:{...activeCampaign, account_id:otherAccount}},
+    {campaign_id:'77000000000999'},
+    {id:adId(99)},
+    {campaign:null},
+    {campaign:{id:campaign,account_id:adAccount,effective_status:'ACTIVE'}},
+  ];
+  const w = wire(({url}) => {
+    const id = url.pathname.split('/').at(-1);
+    if (id.startsWith('act_')) return undefined;
+    const index = Number(BigInt(id) - BigInt(ad));
+    assert.match(url.searchParams.get('fields'), /campaign\{id,account_id,effective_status,start_time,stop_time\}/);
+    return {id, account_id:adAccount, campaign_id:campaign, campaign:activeCampaign, ...ads[index]};
+  });
+  const result = await w.adapter.activeCampaignAdIds([...ads.map((_, index) => adId(index)), ad, '../invalid']);
+  assert.deepEqual(result, new Set([ad, adId(10)]));
+  assert.equal(w.calls.length, ads.length + 1);
+  assert.match(w.calls[0].url.pathname, /\/act_/);
+});
+
+test('ad lookups isolate per-ad failures, retry transient reads and surface a broken account', async () => {
+  const retryAd = '99000000000002', unavailableAd = '99000000000003', noAccessAd = '99000000000004';
+  const adAccount = env.MARKETING_META_AD_ACCOUNT_ID;
+  const response = id => ({id, account_id:adAccount, campaign_id:campaign,
+    campaign:{id:campaign, account_id:adAccount, effective_status:'ACTIVE'}});
+  const attempts = new Map();
+  const w = wire(({url}) => {
+    const id = url.pathname.split('/').at(-1);
+    const attempt = (attempts.get(id) ?? 0) + 1;
+    attempts.set(id, attempt);
+    if (id === `act_${adAccount}` && attempt > 1) return undefined;
+    if (id === noAccessAd) return Response.json({error:{code:100}}, {status:400});
+    if (id === unavailableAd || attempt === 1) return Response.json({error:{code:2}}, {status:503});
+    return response(id);
+  });
+  const active = await w.adapter.activeCampaignAdIds([retryAd, unavailableAd, noAccessAd]);
+  assert.deepEqual(active, new Set([retryAd]));
+  assert.equal(attempts.get(`act_${adAccount}`), 2);
+  assert.equal(attempts.get(retryAd), 2);
+  assert.equal(attempts.get(unavailableAd), 2);
+  assert.equal(attempts.get(noAccessAd), 1);
+  await assert.rejects(w.adapter.activeCampaignAdIds([retryAd, unavailableAd], true), {code:'META_READ_FAILED'});
+
+  const wrongAccount = wire(() => ({...account(), account_id:'66000000000999'}));
+  await assert.rejects(wrongAccount.adapter.activeCampaignAdIds([ad]), {code:'META_ACCOUNT_SCOPE_MISMATCH'});
+  assert.equal(wrongAccount.calls.length, 1);
+
+  const unconfigured = createMarketingMetaAdapter({env:{}});
+  assert.deepEqual(await unconfigured.activeCampaignAdIds([]), new Set());
+  await assert.rejects(unconfigured.activeCampaignAdIds([ad]), {code:'MARKETING_META_NOT_CONFIGURED'});
+});
+
+test('a stalled ad lookup does not discard another verified active campaign', async () => {
+  const stalledAd = '99000000000002';
+  const nativeFetch = wire(({url}) => {
+    if (url.pathname.endsWith(`/${stalledAd}`)) return new Promise(() => {});
+    if (url.pathname.endsWith(`/${ad}`)) {
+      const account_id = env.MARKETING_META_AD_ACCOUNT_ID;
+      return {id:ad, account_id, campaign_id:campaign, campaign:{id:campaign, account_id, effective_status:'ACTIVE'}};
+    }
+  }).fetch;
+  const adapter = createMarketingMetaAdapter({env, fetch:nativeFetch, timeoutMs:30});
+  assert.deepEqual(await adapter.activeCampaignAdIds([ad, stalledAd]), new Set([ad]));
+});
+
 const verifiedScope=`${env.MARKETING_META_BUSINESS_ID}:${env.MARKETING_META_AD_ACCOUNT_ID}`;
 function accountWithoutBusiness(){const row=account();delete row.business;return row;}
 
