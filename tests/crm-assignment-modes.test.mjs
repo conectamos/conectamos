@@ -97,15 +97,46 @@ test('automatic round robin rotates evenly, keeps cursor across store recreation
   await assert.rejects(f.store.detail(other,rows.find(row=>row.assigneeProfileId===10).id),{status:404});
 });
 
-test('automatic assignment excludes unavailable, stale, inactive, revoked-session and invalid-sede profiles and never later drains pending',async t=>{
+test('automatic assignment prioritizes available online advisors, then rotates among disconnected members',async t=>{
+  const f=await fixture(t);
+  await f.connect(advisor);
+  await f.store.setAdvisor(admin,{profileId:other.profileId,enabled:true});
+  await change(f,'automatic');
+  async function assignSequence(contacts){
+    await f.ingest(contacts.map(contact=>f.inbound(contact)));
+    return (await chats(f)).filter(row=>contacts.includes(row.contactId)).map(row=>[row.assigneeProfileId,row.sedeId]);
+  }
+  assert.deepEqual(await assignSequence(['573890000001','573890000002']),[[10,1],[10,1]]);
+  await f.store.presence(advisor,{available:false});
+  assert.deepEqual(await assignSequence(['573890000003']),[[11,1]]);
+  await f.connect(other);await f.store.presence(other,{available:false});
+  assert.deepEqual(await assignSequence(['573890000004']),[[null,null]]);
+  f.advance(90_000);
+  assert.deepEqual(await assignSequence(['573890000005','573890000006','573890000007']),[[10,1],[11,1],[10,1]]);
+  assert.equal((await chats(f)).find(row=>row.contactId==='573890000004').assigneeProfileId,null);
+});
+
+test('automatic assignment can fall back after expiry or revocation of presence',async t=>{
+  const f=await fixture(t);await f.connect(advisor);await change(f,'automatic');
+  await f.db.query(`UPDATE "PerfilVendedor" SET "activeSessionKey"='replaced' WHERE id=10`);
+  await f.ingest([f.inbound('573890000001')]);
+  await f.db.query(`UPDATE "PerfilVendedor" SET "activeSessionKey"=$1,"activeSessionLastSeenAt"=$2 WHERE id=10`,[advisor.sessionKey,new Date(f.now().getTime()-3_600_000)]);
+  await f.ingest([f.inbound('573890000002')]);
+  assert.deepEqual((await chats(f)).map(row=>row.assigneeProfileId),[10,10]);
+  const assigned=(await f.db.query(`SELECT count(*)::integer n FROM "CrmAudit" WHERE action='ROUND_ROBIN_ASSIGNED'`)).rows[0];
+  assert.equal(assigned.n,2);
+});
+
+test('automatic assignment excludes connected unavailable, inactive, retired and invalid-sede members and never later drains pending',async t=>{
   const f=await fixture(t);await f.connect(advisor);await change(f,'automatic');let sequence=0;
   async function expectPending(){const message=f.inbound(`57389000${String(++sequence).padStart(4,'0')}`);await f.ingest([message]);const row=(await f.db.query(`SELECT status,"assigneeProfileId" FROM "CrmConversation" WHERE "contactId"=$1`,[message.from])).rows[0];assert.equal(row.status,'pending');assert.equal(row.assigneeProfileId,null);}
   await f.store.presence(advisor,{available:false});await expectPending();await f.store.presence(advisor,{available:true});
-  await f.db.query(`UPDATE "CrmAdvisor" SET "lastSeenAt"=$1 WHERE "profileId"=10`,[new Date(f.now().getTime()-90000)]);await expectPending();await f.store.presence(advisor,{available:true});
+  f.advance(90_000);
   await f.db.query(`UPDATE "PerfilVendedor" SET activo=false WHERE id=10`);await expectPending();await f.db.query(`UPDATE "PerfilVendedor" SET activo=true WHERE id=10`);
-  await f.db.query(`UPDATE "PerfilVendedor" SET "activeSessionKey"='revoked' WHERE id=10`);await expectPending();await f.db.query(`UPDATE "PerfilVendedor" SET "activeSessionKey"=$1 WHERE id=10`,[advisor.sessionKey]);
-  await f.db.query(`UPDATE "PerfilVendedor" SET "activeSessionLastSeenAt"=$1 WHERE id=10`,[new Date(f.now().getTime()-3600000)]);await expectPending();await f.refreshSessions();
+  await f.db.query(`UPDATE "Usuario" SET activo=false WHERE id=2`);await expectPending();await f.db.query(`UPDATE "Usuario" SET activo=true,"rolId"=2 WHERE id=2`);
+  await expectPending();await f.db.query(`UPDATE "Usuario" SET "rolId"=1 WHERE id=2`);
   await f.db.query(`UPDATE "CrmAdvisor" SET "sedeId"=2 WHERE "profileId"=10`);await expectPending();await f.store.presence(advisor,{available:true});
+  f.advance(90_000);
   await f.db.query(`DELETE FROM "PerfilVendedorSede" WHERE "perfilVendedorId"=10`);await expectPending();await f.db.query(`INSERT INTO "PerfilVendedorSede"("perfilVendedorId","sedeId") VALUES(10,1)`);
   await f.store.setAdvisor(admin,{profileId:10,enabled:false});await expectPending();await f.connect(advisor);
   assert.ok((await chats(f)).every(row=>row.assigneeProfileId===null));
@@ -127,15 +158,18 @@ test('manual overrides and valid owners survive automatic mode, offline returns,
   assert.equal(closed.stage,(await chats(f))[0].stage);
 });
 
-test('automatic assignment uses the advisor authenticated presence sede and does not substitute their first configured sede',async t=>{
+test('automatic assignment preserves the authenticated presence sede when an advisor goes offline',async t=>{
   const f=await fixture(t);
   await f.db.query(`INSERT INTO "Usuario" VALUES(4,'Acceso otra sede',true,2,1,'other-base-session',$1::timestamptz)`,[f.now()]);
   await f.db.query(`INSERT INTO "PerfilVendedorSede"("perfilVendedorId","sedeId") VALUES(11,2)`);
   const branchAdvisor={...other,userId:4,sedeId:2};await f.connect(branchAdvisor);await change(f,'automatic');
   await f.ingest([f.inbound('573899999991')]);const c=(await chats(f))[0];assert.equal(c.assigneeProfileId,11);assert.equal(c.sedeId,2);
   assert.equal((await f.store.detail(branchAdvisor,c.id)).conversation.id,c.id);await assert.rejects(f.store.detail(advisor,c.id),{status:404});
-  await f.db.query(`UPDATE "Sede" SET activa=false WHERE id=2`);await f.ingest([f.inbound('573899999992')]);
-  assert.equal((await chats(f)).find(row=>row.contactId==='573899999992').assigneeProfileId,null);
+  f.advance(90_000);await f.ingest([f.inbound('573899999992')]);
+  const offline=(await chats(f)).find(row=>row.contactId==='573899999992');
+  assert.equal(offline.assigneeProfileId,11);assert.equal(offline.sedeId,2);
+  await f.db.query(`UPDATE "Sede" SET activa=false WHERE id=2`);await f.ingest([f.inbound('573899999993')]);
+  assert.equal((await chats(f)).find(row=>row.contactId==='573899999993').assigneeProfileId,null);
 });
 
 test('mode parser and route enforce exact body, origin and selected administrator profile before invoking the store',async()=>{

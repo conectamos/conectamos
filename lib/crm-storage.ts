@@ -163,7 +163,10 @@ function assertManager(actor:CrmActor) {if(!actor.central)throw new CrmError("So
 function assertAdmin(role:CrmAccessRole) {if(role!=='admin')throw new CrmError("Solo el administrador puede realizar esta operación.",403,"FORBIDDEN");}
 function assertTeamRole(role:CrmAccessRole) {if(!['admin','auditor'].includes(role))throw new CrmError("Solo administración o auditoría pueden gestionar el equipo CRM.",403,"FORBIDDEN");}
 async function teamLock(tx:CrmDb) {await tx.$queryRawUnsafe(`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended('conectamos:crm:team',0::bigint))`);}
-async function eligibleAdvisors(tx:CrmDb,now:Date,lock=true):Promise<{profileId:number;name:string;sedeId:number}[]> {
+type AssignmentAdvisor = {profileId:number;name:string;sedeId:number};
+const advisorPresenceWindowMs=90_000;
+const advisorSessionWindowMs=3_600_000;
+async function eligibleAdvisors(tx:CrmDb,now:Date,lock=true):Promise<AssignmentAdvisor[]> {
   return tx.$queryRawUnsafe(`SELECT a."profileId",p.nombre AS name,a."sedeId" FROM "CrmAdvisor" a
     JOIN "PerfilVendedor" p ON p.id=a."profileId" JOIN "Usuario" u ON u.id=a."userId" JOIN "Sede" s ON s.id=a."sedeId"
     JOIN "Rol" r ON r.id=u."rolId" JOIN "PerfilVendedorSede" ps ON ps."perfilVendedorId"=p.id AND ps."sedeId"=a."sedeId"
@@ -171,7 +174,21 @@ async function eligibleAdvisors(tx:CrmDb,now:Date,lock=true):Promise<{profileId:
     AND p.activo=true AND p."eliminadoEn" IS NULL AND p.tipo::text='VENDEDOR' AND p."activeSessionKey"=a."sessionKey"
     AND p."activeSessionLastSeenAt">$2::timestamptz AND u.activo=true AND u."sedeId"=a."sedeId"
     AND upper(trim(r.nombre)) NOT IN ('BODEGA','FACTURADOR') AND s.activa=true AND s."eliminadoEn" IS NULL
-    ORDER BY a."profileId" ${lock?'FOR SHARE OF a,p,u,s,r,ps':''}`,new Date(now.getTime()-90000),new Date(now.getTime()-3600000));
+    ORDER BY a."profileId" ${lock?'FOR SHARE OF a,p,u,s,r,ps':''}`,new Date(now.getTime()-advisorPresenceWindowMs),new Date(now.getTime()-advisorSessionWindowMs));
+}
+async function offlineAdvisors(tx:CrmDb,now:Date):Promise<AssignmentAdvisor[]> {
+  return tx.$queryRawUnsafe(`SELECT a."profileId",p.nombre AS name,site."sedeId" FROM "CrmAdvisor" a
+    JOIN "PerfilVendedor" p ON p.id=a."profileId"
+    JOIN LATERAL(SELECT ps."sedeId" FROM "PerfilVendedorSede" ps JOIN "Sede" s ON s.id=ps."sedeId"
+      WHERE ps."perfilVendedorId"=p.id AND (a."sedeId" IS NULL OR ps."sedeId"=a."sedeId")
+      AND s.activa=true AND s."eliminadoEn" IS NULL ORDER BY ps."sedeId" LIMIT 1 FOR SHARE OF ps,s) site ON true
+    WHERE a.enabled=true AND p.activo=true AND p."eliminadoEn" IS NULL AND p.tipo::text='VENDEDOR'
+    AND (a."userId" IS NULL OR EXISTS(SELECT 1 FROM "Usuario" u JOIN "Rol" r ON r.id=u."rolId"
+      WHERE u.id=a."userId" AND u.activo=true AND u."sedeId"=site."sedeId"
+      AND upper(trim(r.nombre)) NOT IN ('BODEGA','FACTURADOR') FOR SHARE OF u,r))
+    AND (a."lastSeenAt">$1::timestamptz AND p."activeSessionKey"=a."sessionKey"
+      AND p."activeSessionLastSeenAt">$2::timestamptz) IS NOT TRUE
+    ORDER BY a."profileId" FOR SHARE OF a,p`,new Date(now.getTime()-advisorPresenceWindowMs),new Date(now.getTime()-advisorSessionWindowMs));
 }
 /** Only called for a chat created by this authenticated inbound transaction.
  * Existing pending chats, manual overrides, presence and mode changes never drain. */
@@ -185,7 +202,9 @@ async function assignNewConversation(tx:CrmDb,id:string,at:Date,startsAt:Date|nu
   }
   const [chat]=await tx.$queryRawUnsafe<{status:string;assigneeProfileId:number|null}[]>(`SELECT status,"assigneeProfileId" FROM "CrmConversation" WHERE id=$1::uuid AND "deletedAt" IS NULL FOR UPDATE`,id);
   if(!chat||chat.status!=='pending'||chat.assigneeProfileId!==null)return;
-  const eligible=await eligibleAdvisors(tx,at),selected=eligible.find(candidate=>candidate.profileId>row.lastProfileId)??eligible[0];
+  const online=await eligibleAdvisors(tx,at);
+  const eligible=online.length?online:await offlineAdvisors(tx,at);
+  const selected=eligible.find(candidate=>candidate.profileId>row.lastProfileId)??eligible[0];
   if(!selected)return;
   await tx.$queryRawUnsafe(`UPDATE "CrmConversation" SET "assigneeProfileId"=$2,"assigneeName"=$3,"sedeId"=$4,status='open',version=version+1,"updatedAt"=$5::timestamptz WHERE id=$1::uuid RETURNING id`,id,selected.profileId,selected.name,selected.sedeId,at);
   await tx.$queryRawUnsafe(`UPDATE "CrmRoundRobin" SET "lastProfileId"=$1 WHERE id=1 RETURNING id`,selected.profileId);
@@ -228,10 +247,10 @@ async function team(tx:CrmDb,actor:CrmActor,now:Date):Promise<CrmAdvisor[]> {
       count(*) FILTER(WHERE c.status<>'closed')::integer AS "activeAssigned",
       count(*) FILTER(WHERE c.status<>'closed' AND c."waitingSince" IS NOT NULL)::integer AS "unansweredAssigned"
       FROM "CrmConversation" c WHERE c."assigneeProfileId"=p.id AND c."deletedAt" IS NULL) counts
-    WHERE p.tipo::text='VENDEDOR' AND a.enabled=true AND ($1::boolean OR p.id=$2::integer) ORDER BY p.nombre,p.id`,actor.central,actor.profileId,new Date(now.getTime()-3600000));
+    WHERE p.tipo::text='VENDEDOR' AND a.enabled=true AND ($1::boolean OR p.id=$2::integer) ORDER BY p.nombre,p.id`,actor.central,actor.profileId,new Date(now.getTime()-advisorSessionWindowMs));
   const stats=await performance(tx,rows.map(row=>row.profileId),now);
   return rows.map(({lastSeenAt,sessionKey,profileSession,validSession,...row})=>({...row,attended:stats.get(row.profileId)?.attended??0,sales:stats.get(row.profileId)?.sales??0,
-    online:Boolean(row.active&&validSession&&sessionKey&&sessionKey===profileSession&&lastSeenAt&&new Date(lastSeenAt).getTime()>now.getTime()-90000),
+    online:Boolean(row.active&&validSession&&sessionKey&&sessionKey===profileSession&&lastSeenAt&&new Date(lastSeenAt).getTime()>now.getTime()-advisorPresenceWindowMs),
     available:online.has(row.profileId),conversion:stats.get(row.profileId)?.conversion??0,conversionWindowDays:CRM_CONVERSION_WINDOW_DAYS}));
 }
 async function advisorCandidates(tx:CrmDb,role:CrmAccessRole):Promise<CrmAdvisorCandidate[]> {
