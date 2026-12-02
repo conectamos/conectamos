@@ -1,0 +1,41 @@
+import { readFileSync } from "node:fs";
+import { PGlite } from "@electric-sql/pglite";
+import { modules } from "../invoice-payments-test-helpers.mjs";
+
+function adapter(pg) {
+  return {
+    async $queryRaw(strings, ...params) {
+      const sql = strings.map((part, index) => index === 0 ? part : `$${index}${part}`).join("");
+      try {
+        return (await pg.query(sql, params)).rows;
+      } catch (error) {
+        throw Object.assign(new Error("Raw query failed"), { code: "P2010", meta: { code: error.code }, cause: error });
+      }
+    },
+    $transaction: (callback) => pg.transaction(transaction => callback(adapter(transaction))),
+  };
+}
+
+export function monthlyObligationRoutes(db, { session, today } = {}) {
+  const mocks = today ? {
+    "@/lib/credit-date-utils": { ...modules(db).load("lib/credit-date-utils.ts"), getDateKeyInColombia: () => today },
+  } : {};
+  const loader = modules(db, { session, mocks });
+  return {
+    month: loader.load("app/api/obligaciones/route.ts"),
+    support: loader.load("app/api/obligaciones/[id]/support/route.ts"),
+    categories: loader.load("lib/monthly-obligation-types.ts").obligationCategories,
+  };
+}
+
+export async function monthlyObligationFixture(options) {
+  const migration = readFileSync(new URL("../../scripts/apply-obligaciones-schema.sql", import.meta.url), "utf8");
+  const pg = new PGlite();
+  try {
+    await pg.exec(migration);
+    return { ...monthlyObligationRoutes(adapter(pg), options), pg, applySchemaAgain: () => pg.exec(migration) };
+  } catch (error) {
+    await pg.close();
+    throw error;
+  }
+}

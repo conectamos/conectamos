@@ -6,11 +6,15 @@
 .shell > aside > div > div:first-child p:first-child { font-size: 15px; letter-spacing: -.02em; }
 .shell > aside > div > div:first-child p + p { display: none; }
 .shell :is(aside, details) nav { padding: 4px 10px 16px 0; }
-.shell :is(aside, details) nav a { min-height: 46px; padding: 10px 24px; gap: 20px; color: #536174; font-size: 14px; font-weight: 500; border-radius: 0 6px 6px 0; }
-.shell :is(aside, details) nav a svg { color: #728096; }
-.shell :is(aside, details) nav a:hover { background: #f7f8fa; color: #11161d; }
-.shell :is(aside, details) nav a[aria-current="page"] { color: #e30613; background: #fff0f2; }
-.shell :is(aside, details) nav a[aria-current="page"] svg { color: #e30613; }
+.shell :is(aside, details) nav :is(a, [data-sidebar-group]) { min-height: 46px; padding: 10px 24px; gap: 20px; color: #536174; font-size: 14px; font-weight: 500; line-height: 1.4; border-radius: 0 6px 6px 0; }
+.shell :is(aside, details) nav :is(a, [data-sidebar-group]) svg { color: #728096; }
+.shell :is(aside, details) nav :is(a, [data-sidebar-group]):hover { background: #f7f8fa; color: #11161d; }
+.shell :is(aside, details) nav :is(a, [data-sidebar-group]):focus-visible { outline: 2px solid #e30613; outline-offset: -2px; }
+.shell :is(aside, details) nav :is(a[aria-current="page"], [data-sidebar-group][data-active]) { color: #e30613; background: #fff0f2; }
+.shell :is(aside, details) nav :is(a[aria-current="page"], [data-sidebar-group][data-active]) svg { color: #e30613; }
+.shell :is(aside, details) nav [data-sidebar-subitems] { margin-inline-start: 28px; padding-inline-start: 0; border-inline-start: 1px solid #e3e7ed; }
+.shell :is(aside, details) nav [data-sidebar-subitems] a { gap: 8px; padding-inline: 11px 6px; }
+.shell :is(aside, details) nav [data-sidebar-subitems] a svg { width: 16px; height: 16px; }
 .shell > aside > div > div:last-child { padding: 12px; border-color: #e3e7ed; }
 .shell > aside > div > div:last-child > div { background: #f7f8fa; }
 .shell > aside > div > div:last-child p { color: #536174; }

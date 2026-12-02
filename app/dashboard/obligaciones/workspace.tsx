@@ -1,0 +1,358 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
+import { obligationsNavigation } from "@/app/dashboard/_components/obligations-navigation";
+import { DashboardSidebar, type NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
+import { obligationCategories, type MonthlyObligation } from "@/lib/monthly-obligation-types";
+import { formatoPesos } from "@/lib/monthly-reports-view";
+import styles from "./workspace.module.css";
+
+const path = "/dashboard/obligaciones";
+const supportPath = `${path}?vista=soportes`;
+const navigation: NavigationItem[] = [
+  { href: "/dashboard", icon: "home", label: "Inicio" },
+  { href: "/ventas", icon: "sales", label: "Ventas" },
+  { href: "/inventario", icon: "inventory", label: "Inventario" },
+  { href: "/prestamos", icon: "loans", label: "Préstamos" },
+  { href: "/caja", icon: "cash", label: "Caja" },
+  { href: "/dashboard/aprobaciones", icon: "approvals", label: "Aprobaciones" },
+  { href: "/dashboard/reportes", icon: "reports", label: "Reportes" },
+  { href: "/dashboard/sedes", icon: "settings", label: "Configuración" },
+  obligationsNavigation,
+];
+
+const monthFormatter = new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", month: "long", year: "numeric" });
+const dateFormatter = new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", day: "numeric", month: "short", year: "numeric" });
+const monthName = (month: string) => monthFormatter.format(new Date(`${month}-01T12:00:00Z`));
+const dateName = (date: string) => dateFormatter.format(new Date(`${date}T12:00:00Z`));
+const maxReceiptSize = 5 * 1024 * 1024;
+
+type View = "mensual" | "soportes";
+type OpenForm = { kind: "create"; requestId: string } | { kind: "support"; requestId: string; item: MonthlyObligation };
+type MonthlyReport = { month: string; items: MonthlyObligation[] } | { month: string; error: string };
+type WriteIntent = { endpoint: string; request: RequestInit };
+
+const isPaid = (item: MonthlyObligation) => Boolean(item.receipt && item.paidOn);
+const isOverdue = (item: MonthlyObligation, today: string) => !isPaid(item) && !!item.dueDate && item.dueDate < today;
+const supportUrl = (id: string) => `/api/obligaciones/${encodeURIComponent(id)}/support`;
+
+function parseAmount(value: string) {
+  const text = value.trim().replace(/[\s$]/g, "");
+  if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,2})?$/.test(text)) return null;
+  const amount = Number(text.replace(/\./g, "").replace(",", "."));
+  return Number.isFinite(amount) && amount > 0 && amount <= 999_999_999_999.99 ? amount : null;
+}
+
+async function readResponse<T>(response: Response, fallback: string): Promise<T> {
+  const data = await response.json().catch(() => null);
+  if (response.ok && data) return data as T;
+  throw new Error(response.status === 401 ? "Tu sesión terminó. Vuelve a iniciar sesión." : data?.error || fallback);
+}
+
+function ObligationRow({ item, today, busy, onAttach }: {
+  item: MonthlyObligation;
+  today: string;
+  busy: boolean;
+  onAttach: (item: MonthlyObligation, opener: HTMLButtonElement) => void;
+}) {
+  const paid = isPaid(item);
+  const overdue = isOverdue(item, today);
+  return (
+    <li className={styles.row}>
+      <div className={styles.rowTitle}>
+        <span className={styles.rowIcon}><DashboardIcon name={paid ? "check" : "document"} /></span>
+        <h3>{item.concept}</h3>
+      </div>
+      <dl className={styles.rowFacts}>
+        <div><dt>Valor</dt><dd className={styles.money}>{formatoPesos(item.amount)}</dd></div>
+        <div><dt>Vencimiento</dt><dd>{item.dueDate ? <time dateTime={item.dueDate}>{dateName(item.dueDate)}</time> : "Sin fecha"}</dd></div>
+        <div><dt>Fecha de pago</dt><dd>{item.paidOn ? <time dateTime={item.paidOn}>{dateName(item.paidOn)}</time> : "Sin registrar"}</dd></div>
+      </dl>
+      <div className={styles.rowActions}>
+        <span className={`${styles.badge} ${paid ? styles.paid : overdue ? styles.overdue : styles.pending}`}>
+          {paid ? "Pagada" : overdue ? "Vencida" : "Pendiente"}
+        </span>
+        {item.receipt ? (
+          <a className={styles.secondary} href={supportUrl(item.id)} aria-label={`Descargar PDF de ${item.concept}`} title={item.receipt.filename}>
+            <DashboardIcon name="download" />Descargar PDF
+          </a>
+        ) : (
+          <button type="button" className={styles.secondary} disabled={busy} onClick={(event) => onAttach(item, event.currentTarget)} aria-label={`Adjuntar soporte para ${item.concept}`}>
+            <DashboardIcon name="document-add" />Adjuntar soporte
+          </button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+export default function ObligationsWorkspace({ today, view, initialMonth }: { today: string; view: View; initialMonth: string }) {
+  const [month, setMonth] = useState(initialMonth);
+  const [monthInput, setMonthInput] = useState(initialMonth);
+  const [monthError, setMonthError] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [report, setReport] = useState<MonthlyReport | null>(null);
+  const [form, setForm] = useState<OpenForm | null>(null);
+  const [category, setCategory] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [pendingIntent, setPendingIntent] = useState<WriteIntent | null>(null);
+  const [notice, setNotice] = useState("");
+  const [formError, setFormError] = useState("");
+  const writeLock = useRef(false);
+  const pageHeading = useRef<HTMLHeadingElement>(null);
+  const formHeading = useRef<HTMLHeadingElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const supports = view === "soportes";
+  const locked = saving || pendingIntent !== null;
+
+  useEffect(() => {
+    const abort = new AbortController();
+    async function load() {
+      try {
+        const query = new URLSearchParams({ month });
+        const response = await fetch(`/api/obligaciones?${query}`, { cache: "no-store", signal: abort.signal });
+        const { items } = await readResponse<{ items: MonthlyObligation[] }>(response, "No pudimos consultar las obligaciones.");
+        if (!Array.isArray(items)) throw new Error("La respuesta no incluyó las obligaciones del mes.");
+        if (!abort.signal.aborted) setReport({ month, items });
+      } catch (error) {
+        if (!abort.signal.aborted) setReport({ month, error: error instanceof Error ? error.message : "No pudimos consultar las obligaciones." });
+      }
+    }
+    void load();
+    return () => abort.abort();
+  }, [month, refresh]);
+
+  useEffect(() => {
+    if (form) formHeading.current?.focus();
+  }, [form]);
+
+  const current = report?.month === month ? report : null;
+  const items = current && "items" in current ? current.items : [];
+  const visible = supports && categoryFilter
+    ? items.filter((item) => categoryFilter === "otro" ? item.category === null : item.category === categoryFilter)
+    : items;
+  const paid = items.filter(isPaid);
+  const overdue = items.filter((item) => isOverdue(item, today)).length;
+  const paidTotal = paid.reduce((sum, item) => sum + Math.round(item.amount * 100), 0) / 100;
+  const pendingTotal = items.reduce((sum, item) => isPaid(item) ? sum : sum + Math.round(item.amount * 100), 0) / 100;
+  const monthText = monthName(month);
+  const reportReady = !!current && "items" in current;
+
+  function openForm(item: MonthlyObligation | null, trigger: HTMLButtonElement) {
+    if (form || writeLock.current) return;
+    opener.current = trigger;
+    setNotice("");
+    setFormError("");
+    setCategory(supports && categoryFilter ? categoryFilter : "");
+    const requestId = crypto.randomUUID();
+    setForm(item ? { kind: "support", item, requestId } : { kind: "create", requestId });
+  }
+
+  function closeForm() {
+    setForm(null);
+    setFormError("");
+    setPendingIntent(null);
+    requestAnimationFrame(() => {
+      const button = opener.current;
+      if (button?.isConnected && !button.disabled) button.focus();
+      else pageHeading.current?.focus();
+    });
+  }
+
+  function consultMonth(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (form || writeLock.current) return;
+    if (!/^(?:19\d{2}|20\d{2}|2100)-(?:0[1-9]|1[0-2])$/.test(monthInput)) {
+      setMonthError("Selecciona un mes válido entre 1900 y 2100.");
+      return;
+    }
+    setMonthError("");
+    setNotice("");
+    setReport(null);
+    setMonth(monthInput);
+    setRefresh((value) => value + 1);
+  }
+
+  function prepareWrite(form: OpenForm, values: FormData): WriteIntent | null {
+    let request: RequestInit;
+    let endpoint = "/api/obligaciones";
+    if (form.kind === "create") {
+      const concept = String(values.get("concept") || "").trim();
+      const amount = parseAmount(String(values.get("amount") || ""));
+      if (category !== "otro" && !obligationCategories.some((entry) => entry.id === category)) {
+        setFormError("Selecciona un concepto.");
+        return null;
+      }
+      if (category === "otro" && !concept) {
+        setFormError("Escribe el nombre de la obligación.");
+        return null;
+      }
+      if (amount === null) {
+        setFormError("Escribe un valor positivo en COP, con hasta dos decimales. Por ejemplo, 125.000,50.");
+        return null;
+      }
+      request = {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          requestId: form.requestId, month, category: category === "otro" ? null : category,
+          concept: category === "otro" ? concept : "", amount, dueDate: values.get("dueDate") || null,
+        }),
+      };
+    } else {
+      const file = values.get("receipt");
+      if (!(file instanceof File) || !file.size || file.size > maxReceiptSize || !/\.pdf$/i.test(file.name)) {
+        setFormError("Selecciona un comprobante PDF de máximo 5 MB.");
+        return null;
+      }
+      const body = new FormData();
+      body.set("payload", JSON.stringify({ requestId: form.requestId, paidOn: values.get("paidOn") }));
+      body.set("receipt", file);
+      endpoint = supportUrl(form.item.id);
+      request = { method: "POST", body };
+    }
+    return { endpoint, request };
+  }
+
+  async function saveForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!form || writeLock.current) return;
+    const intent = pendingIntent ?? prepareWrite(form, new FormData(event.currentTarget));
+    if (!intent) return;
+    writeLock.current = true;
+    setSaving(true);
+    setFormError("");
+    let response: Response | undefined;
+    try {
+      response = await fetch(intent.endpoint, intent.request);
+      const { item } = await readResponse<{ item: MonthlyObligation }>(response, "No pudimos guardar el registro. Intenta de nuevo.");
+      if (!item || item.month !== month || (form.kind === "support" && (item.id !== form.item.id || !isPaid(item)))) {
+        throw new Error("La respuesta no confirmó el registro.");
+      }
+      setReport((previous) => {
+        const existing = previous && previous.month === month && "items" in previous ? previous.items : [];
+        const items = existing.some((entry) => entry.id === item.id)
+          ? existing.map((entry) => entry.id === item.id ? item : entry)
+          : [item, ...existing];
+        return { month, items };
+      });
+      setNotice(form.kind === "create" ? "Obligación registrada." : "Soporte guardado. La obligación quedó pagada.");
+      closeForm();
+    } catch (error) {
+      // If the response was lost, the server may already have committed the write.
+      const ambiguous = !response || response.ok || response.status === 408 || response.status >= 500 || pendingIntent !== null;
+      if (ambiguous) {
+        setPendingIntent(intent);
+        setFormError(response?.status === 401
+          ? "Tu sesión terminó. Inicia sesión en otra pestaña y reintenta el guardado."
+          : "No pudimos confirmar el guardado. Reintenta la misma operación para recuperar el resultado.");
+      } else {
+        setFormError(error instanceof Error ? error.message : "No pudimos guardar el registro.");
+      }
+    } finally {
+      writeLock.current = false;
+      setSaving(false);
+    }
+  }
+
+  const tabs = [
+    { label: "Obligaciones del mes", href: `${path}?mes=${month}`, active: !supports },
+    { label: "Soporte de pagos", href: `${supportPath}&mes=${month}`, active: supports },
+  ];
+
+  return (
+    <div className={styles.shell}>
+      <DashboardSidebar activeHref={supports ? supportPath : path} items={navigation} includeCierre coverageLabel="Administración central" />
+      <main className={styles.main}>
+        <header className={styles.header}>
+          <div>
+            <nav className={styles.breadcrumb} aria-label="Ruta de navegación">
+              <Link href="/dashboard">Inicio</Link><DashboardIcon name="chevron" /><span aria-current="page">Obligaciones</span>
+            </nav>
+            <h1 tabIndex={-1} ref={pageHeading}>Obligaciones</h1>
+            <p>{supports ? "Consulta los soportes de pago por mes y concepto." : "Organiza los pagos de cada mes y registra sus soportes."}</p>
+          </div>
+          <Link className={styles.secondary} href="/pago-facturas" aria-disabled={locked || undefined}
+            onClick={(event) => { if (writeLock.current || locked) event.preventDefault(); }}><DashboardIcon name="document" />Pago de proveedores</Link>
+        </header>
+
+        <nav className={styles.tabs} aria-label="Vistas de obligaciones">
+          {tabs.map((tab) => <Link key={tab.label} href={tab.href} aria-current={tab.active ? "page" : undefined}
+            aria-disabled={locked || undefined} onClick={(event) => { if (writeLock.current || locked) event.preventDefault(); }}>{tab.label}</Link>)}
+        </nav>
+
+        <section className={styles.panel} aria-labelledby="obligations-list-heading" aria-busy={!current}>
+          <div className={styles.panelHeader}>
+            <div><h2 id="obligations-list-heading">{supports ? "Soporte de pagos" : "Obligaciones del mes"}</h2><p className={styles.period}>{monthText}</p></div>
+            {!supports && <button type="button" className={styles.primary} onClick={(event) => openForm(null, event.currentTarget)} disabled={!reportReady || !!form}>
+              <DashboardIcon name="plus" />Nueva obligación
+            </button>}
+          </div>
+
+          <div className={styles.toolbar}>
+            <form className={styles.monthForm} onSubmit={consultMonth}>
+              <label>Mes de la obligación<input type="month" required min="1900-01" max="2100-12" value={monthInput} onChange={(event) => setMonthInput(event.target.value)} disabled={!!form} /></label>
+              <button className={styles.secondary} disabled={!!form} type="submit">Consultar</button>
+            </form>
+            {supports && <label className={styles.conceptFilter}>Concepto<select value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)} disabled={!!form}>
+              <option value="">Todos los conceptos</option>
+              {obligationCategories.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+              <option value="otro">Otros conceptos</option>
+            </select></label>}
+          </div>
+          {monthError && <p className={styles.error} role="alert">{monthError}</p>}
+
+          {!supports && reportReady && <dl className={styles.metrics}>
+            <div><dt>Saldo pendiente</dt><dd className={styles.money}>{formatoPesos(pendingTotal)}</dd></div>
+            <div><dt>Valor pagado</dt><dd className={styles.money}>{formatoPesos(paidTotal)}</dd></div>
+            <div><dt>Obligaciones vencidas</dt><dd>{overdue.toLocaleString("es-CO")}</dd></div>
+          </dl>}
+
+          {form && <form className={styles.editor} onSubmit={saveForm}>
+            <h3 ref={formHeading} tabIndex={-1}>{form.kind === "create" ? "Nueva obligación" : "Adjuntar soporte de pago"}</h3>
+            <p>{form.kind === "create"
+              ? `Registra el valor previsto para ${monthText}.`
+              : `${form.item.concept} · ${formatoPesos(form.item.amount)}. Al guardar el archivo, la obligación quedará pagada.`}</p>
+            <fieldset disabled={locked}>
+              {form.kind === "create" ? <>
+                <label>Concepto<select name="category" value={category} onChange={(event) => setCategory(event.target.value)} required>
+                  <option value="">Selecciona un concepto</option>
+                  {obligationCategories.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+                  <option value="otro">Otro concepto</option>
+                </select></label>
+                {category === "otro" && <label>Nombre de la obligación<input name="concept" maxLength={160} required /></label>}
+                <label>Valor en COP<input name="amount" inputMode="decimal" placeholder="125.000,50" required /></label>
+                <label>Vencimiento (opcional)<input name="dueDate" type="date" min="1900-01-01" max="2100-12-31" /></label>
+              </> : <>
+                <label>Fecha de pago<input name="paidOn" type="date" defaultValue={today} min="1900-01-01" max={today} required /></label>
+                <label>Comprobante PDF<input name="receipt" type="file" accept=".pdf,application/pdf" required aria-describedby="obligations-file-info" />
+                  <small id="obligations-file-info">Tamaño máximo de 5 MB.</small>
+                </label>
+              </>}
+            </fieldset>
+            {formError && <p className={styles.error} role="alert">{formError}</p>}
+            <div className={styles.formActions}>
+              <button type="button" className={styles.secondary} onClick={closeForm} disabled={locked}>Cancelar</button>
+              <button type="submit" className={styles.primary} disabled={saving}>{saving ? "Guardando…" : pendingIntent ? "Reintentar guardado" : form.kind === "create" ? "Registrar obligación" : "Guardar soporte"}</button>
+            </div>
+          </form>}
+
+          {notice && <p className={styles.success} role="status">{notice}</p>}
+          {!current && <p className={styles.empty} role="status">Consultando obligaciones…</p>}
+          {current && "error" in current && <div className={styles.error} role="alert"><p>{current.error}</p><button type="button" className={styles.secondary} onClick={() => { setReport(null); setRefresh((value) => value + 1); }}>Reintentar</button></div>}
+          {reportReady && (visible.length ? (
+            <ul className={styles.entries}>
+              {visible.map((item) => <ObligationRow key={item.id} item={item} today={today} busy={!!form} onAttach={openForm} />)}
+            </ul>
+          ) : <div className={styles.empty}><DashboardIcon name={supports ? "document-search" : "calendar"} />
+            <p>{supports && categoryFilter ? "No hay obligaciones para este concepto en el mes seleccionado." : "Todavía no hay obligaciones registradas para este mes."}</p>
+            {supports && <Link href={`${path}?mes=${month}`}>Ir a obligaciones del mes</Link>}
+          </div>)}
+        </section>
+      </main>
+    </div>
+  );
+}

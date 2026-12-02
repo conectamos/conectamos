@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import { DashboardSidebar, type NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
+import { obligationsNavigation } from "@/app/dashboard/_components/obligations-navigation";
 import { formatoPesos } from "@/lib/monthly-reports-view";
 import { triggerLiveRefresh } from "@/lib/use-live-refresh";
 import type { InvoiceDetail, InvoiceItem, InvoicePage, InvoicePageSize, InvoicePayment, InvoiceProvider, InvoiceProviderOption, InvoiceReport } from "./types";
@@ -16,7 +17,7 @@ const navigation: NavigationItem[] = [
   { href: "/inventario", icon: "inventory", label: "Inventario" },
   { href: "/prestamos", icon: "loans", label: "Préstamos" },
   { href: "/caja", icon: "cash", label: "Caja" },
-  { href: "/pago-facturas", icon: "document", label: "Pago de facturas" },
+  obligationsNavigation,
   { href: "/dashboard/reportes", icon: "reports", label: "Reportes" },
   { href: "/dashboard/sedes", icon: "settings", label: "Configuración" },
 ];

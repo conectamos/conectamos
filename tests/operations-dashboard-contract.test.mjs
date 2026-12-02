@@ -147,12 +147,20 @@ function operationsNavigation(props) {
     "@/lib/monthly-reports-view": { formatoPesos: String, formatoNumero: String },
     "./home-interactions": { HomeDetailDialog: () => null, HomeProfile: () => null, OperationsTabs: () => null },
     "./home.module.css": css, "./sidebar-white.module.css": css, "./operations-tool-center": stub,
+    "./obligations-navigation": loadTypeScript("app/dashboard/_components/obligations-navigation.ts"),
   }).default;
   const tree = Component(props);
   const sidebar = findProps(tree, item => "items" in item && "panelLabel" in item);
   const tools = findProps(tree, item => "groups" in item && "quickActions" in item)
     || findProps(tree, item => "toolGroups" in item && "quickActions" in item);
-  return { sidebar: sidebar.items, quick: tools.quickActions, catalog: (tools.groups || tools.toolGroups).flatMap(group => group.links) };
+  const sidebarItems = sidebar.items;
+  const catalogGroups = tools.groups || tools.toolGroups;
+  return {
+    sidebarItems, catalogGroups,
+    sidebar: sidebarItems.flatMap(item => item.subItems ?? [item]),
+    quick: tools.quickActions,
+    catalog: catalogGroups.flatMap(group => group.links),
+  };
 }
 
 test("CRM aparece para administración central y auditores sin herencia de otros perfiles", async () => {
@@ -192,18 +200,30 @@ test("los perfiles elegibles de operaciones abren Mensajes internos desde el men
   }
 });
 
-test("MARKETING IA aparece en el menú y catálogo sólo con acceso administrativo o concesión explícita", async () => {
+test("Marketing IA se abre desde un único grupo CRM y mantiene su categoría en el catálogo", async () => {
   for (const identity of [
     { rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", allowed: true },
     { rolNombre: "AUDITOR", perfilTipo: "AUDITOR", allowed: false },
     { rolNombre: "AUDITOR", perfilTipo: "AUDITOR", marketingGrant: true, allowed: true },
     { rolNombre: "ADMIN", perfilTipo: "SUPERVISOR_TIENDA", allowed: false },
+    { rolNombre: "CAJA", perfilTipo: "SUPERVISOR_TIENDA", perfilId: null, marketingGrant: true, allowed: true },
   ]) {
     const { props } = await runPage({ ...baseSession, ...identity });
     assert.equal(props.canAccessMarketing, identity.allowed);
     const navigation = operationsNavigation(props);
-    for (const key of ["sidebar", "catalog"]) {
-      assert.equal(navigation[key].filter(item => item.href === "/dashboard/marketing-ia").length, identity.allowed ? 1 : 0);
+    const marketingHref = "/dashboard/marketing-ia";
+    const crmItems = navigation.sidebarItems.filter(item => item.label === "CRM");
+    assert.equal(navigation.sidebar.filter(item => item.href === marketingHref).length, identity.allowed ? 1 : 0);
+    assert.ok(navigation.sidebarItems.every(item => item.subItems?.length || item.href !== marketingHref));
+    assert.equal(navigation.catalogGroups.some(group => group.title === "MARKETING IA" &&
+      group.links.some(item => item.href === marketingHref)), identity.allowed);
+    if (identity.allowed) {
+      assert.equal(crmItems.length, 1);
+      assert.deepEqual(crmItems[0].subItems.map(({ href, label }) => ({ href, label })), [
+        ...(props.canAccessCrm ? [{ href: "/dashboard/crm", label: "Conversaciones" }] : []),
+        ...(props.canAccessCrmInternal ? [{ href: "/dashboard/crm/mensajes", label: "Mensajes internos" }] : []),
+        { href: marketingHref, label: "Marketing IA" },
+      ]);
     }
   }
 });
@@ -221,13 +241,20 @@ test("CIERRE queda fuera del menú y del catálogo de supervisores, incluso con 
     const navigation = operationsNavigation(result.props);
     assert.equal(navigation.catalog.some(item => item.href === "/cierre"), Boolean(identity.allowed));
     if (!identity.allowed) {
-      for (const links of Object.values(navigation)) assert.ok(links.every(item => item.href !== "/cierre"));
+      for (const key of ["sidebar", "quick", "catalog"]) {
+        assert.ok(navigation[key].every(item => item.href !== "/cierre"));
+      }
     }
     assert.ok(navigation.catalog.some(item => item.href === "/caja/cierre-dia"), "Conserva el cierre de caja independiente");
   }
 });
 
-test("Pago de facturas aparece únicamente para administrador central en menú y herramientas", async () => {
+test("Obligaciones agrupa el pago a proveedores, el registro mensual y los soportes para administración central", async () => {
+  const destinations = [
+    { href: "/pago-facturas", label: "Pago de proveedores" },
+    { href: "/dashboard/obligaciones", label: "Obligaciones del mes" },
+    { href: "/dashboard/obligaciones?vista=soportes", label: "Soporte de pagos" },
+  ];
   for (const identity of [
     { rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", allowed: true },
     { rolNombre: "ADMIN", perfilTipo: null, allowed: true },
@@ -242,13 +269,21 @@ test("Pago de facturas aparece únicamente para administrador central en menú y
     assert.equal(Boolean(invoiceNotification), identity.allowed, "Los avisos no se montan para identidades sin permiso central");
     if (identity.allowed) assert.equal(invoiceNotification.userKey, `${baseSession.id}:${baseSession.perfilId}`);
     const navigation = operationsNavigation(result.props);
-    for (const key of ["sidebar", "catalog"]) {
-      assert.equal(navigation[key].filter(item => item.href === "/pago-facturas").length, identity.allowed ? 1 : 0);
+    const groups = navigation.sidebarItems.filter(item => item.label === "Obligaciones");
+    assert.equal(groups.length, identity.allowed ? 1 : 0);
+    if (identity.allowed) {
+      assert.deepEqual(groups[0].subItems.map(({ href, label }) => ({ href, label })), destinations);
     }
+    for (const { href } of destinations) {
+      assert.equal(navigation.sidebar.filter(item => item.href === href).length, identity.allowed ? 1 : 0);
+    }
+    assert.ok(navigation.sidebarItems.every(item => item.subItems?.length ||
+      !destinations.some(({ href }) => href === item.href)), "Las tres opciones de Obligaciones solo están en el submenú");
+    assert.equal(navigation.catalog.filter(item => item.href === "/pago-facturas").length, identity.allowed ? 1 : 0);
   }
 });
 
-test("ADMIN y AUDITOR conservan extensiones y retiran ficha y seguimiento de menú, acciones y catálogo", async () => {
+test("ADMIN y AUDITOR conservan Extensiones PayJoy en acciones y catálogo, fuera del menú lateral", async () => {
   for (const identity of [
     { rolNombre: "AUDITOR", perfilTipo: "AUDITOR", perfilTipoLabel: "Auditor" },
     { rolNombre: "ADMIN", perfilTipo: "AUDITOR", perfilTipoLabel: "Auditor" },
@@ -258,12 +293,13 @@ test("ADMIN y AUDITOR conservan extensiones y retiran ficha y seguimiento de men
     const result = await runPage({ ...baseSession, ...identity });
     assert.equal(result.props.puedeVerExtensionesPayJoy, true);
     const navigation = operationsNavigation(result.props);
-    for (const values of Object.values(navigation)) {
-      assert.ok(values.some(item => item.href === "/vendedor/payjoy/extensiones"));
+    assert.ok(navigation.sidebar.every(item => item.href !== "/vendedor/payjoy/extensiones"));
+    for (const key of ["sidebar", "quick", "catalog"]) {
+      const values = navigation[key];
+      if (key !== "sidebar") assert.ok(values.some(item => item.href === "/vendedor/payjoy/extensiones"));
       assert.ok(values.every(item => !/^\/vendedor\/payjoy\/(?:credito|seguimiento)/.test(item.href) && !/Ficha del crédito|Crédito PayJoy|Seguimiento de extensiones/.test(item.label)));
       assert.equal(new Set(values.map(item => item.href)).size, values.length);
     }
-    assert.ok(navigation.catalog.some(item => item.href === "/vendedor/payjoy/extensiones"));
   }
 });
 
@@ -271,11 +307,12 @@ test("el permiso PayJoy controla extensiones y ningún tipo de stand conserva ac
   const result = await runPage({ ...baseSession, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" });
   for (const stand of [{}, { esStand: true }, { esStand: true, esStandSoloInventario: true }]) {
     const restricted = operationsNavigation({ ...result.props, ...stand, puedeVerExtensionesPayJoy: false });
-    for (const values of Object.values(restricted)) assert.ok(values.every(item => !item.href.startsWith("/vendedor/payjoy/")));
     const allowed = operationsNavigation({ ...result.props, ...stand, puedeVerExtensionesPayJoy: true });
-    for (const values of Object.values(allowed)) {
-      assert.ok(values.some(item => item.href === "/vendedor/payjoy/extensiones"));
-      assert.ok(values.every(item => !/^\/vendedor\/payjoy\/(?:credito|seguimiento)/.test(item.href)));
+    assert.ok(allowed.sidebar.every(item => !item.href.startsWith("/vendedor/payjoy/")));
+    for (const key of ["sidebar", "quick", "catalog"]) {
+      assert.ok(restricted[key].every(item => !item.href.startsWith("/vendedor/payjoy/")));
+      if (key !== "sidebar") assert.ok(allowed[key].some(item => item.href === "/vendedor/payjoy/extensiones"));
+      assert.ok(allowed[key].every(item => !/^\/vendedor\/payjoy\/(?:credito|seguimiento)/.test(item.href)));
     }
   }
 });

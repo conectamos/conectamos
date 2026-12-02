@@ -12,6 +12,7 @@ import { formatoPesos, formatoNumero } from "@/lib/monthly-reports-view";
 import { HomeDetailDialog, HomeProfile, OperationsTabs } from "./home-interactions";
 import styles from "./home.module.css";
 import whiteSidebarStyles from "./sidebar-white.module.css";
+import { obligationsNavigation } from "./obligations-navigation";
 import OperationsToolCenter, { type OperationsToolGroup } from "./operations-tool-center";
 
 type CommercialSummary = Awaited<ReturnType<typeof getMonthlyCommercialSummary>>;
@@ -21,11 +22,12 @@ type NavigationItem = {
   href: string;
   icon: DashboardIconName;
   label: string;
+  subItems?: Omit<NavigationItem, "subItems">[];
 };
 
 export type { NavigationItem };
 
-const cierreNavigationItem: NavigationItem = { href: "/cierre", icon: "reports", label: "CIERRE" };
+const cierreNavigationItem: NavigationItem = { href: "/cierre", icon: "reports", label: "Cierre" };
 
 function withCierreNavigation(items: NavigationItem[]): NavigationItem[] {
   if (items.some((item) => item.href === cierreNavigationItem.href)) return items;
@@ -58,9 +60,64 @@ function SidebarContent({
   panelLabel: string;
 }) {
   const financial = appearance === "financial";
+  const white = appearance === "white";
   const navigationItems = includeCierre ? withCierreNavigation(items) : items.filter((item) => item.href !== "/cierre");
+  const navigationClass = (active: boolean) => white
+    ? `${whiteSidebarStyles.navigationLink} ${active ? whiteSidebarStyles.activeLink : ""}`
+    : [
+        financial
+          ? "relative flex min-h-14 items-center gap-[22px] px-[30px] text-[15px] font-medium transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white"
+          : "relative flex min-h-12 items-center gap-4 px-6 text-[15px] font-semibold transition",
+        active ? "bg-white/[0.075] text-white" : "text-slate-300 hover:bg-white/[0.045] hover:text-white",
+      ].join(" ");
 
-  if (appearance === "white") {
+  const navigationLabel = (item: NavigationItem, active: boolean) => (
+    <>
+      {!white && active && <span className={financial
+        ? "absolute inset-y-0 left-0 w-[6px] rounded-r bg-[#e30613]"
+        : "absolute inset-y-0 left-0 w-1 rounded-r bg-[#e30613]"} />}
+      <DashboardIcon name={item.icon} className={white
+        ? whiteSidebarStyles.navigationIcon
+        : `h-[22px] w-[22px] shrink-0 ${active ? "text-[#ff1f2d]" : "text-slate-400"}`} />
+      <span className={financial && active ? "font-bold" : undefined}>{item.label}</span>
+    </>
+  );
+
+  const navigationLink = (item: NavigationItem, active: boolean) => (
+    <Link
+      key={`${item.label}-${item.href}`}
+      href={item.href}
+      prefetch={item.href === "/inventario" ? false : undefined}
+      aria-current={active ? "page" : undefined}
+      className={navigationClass(active)}
+    >
+      {navigationLabel(item, active)}
+    </Link>
+  );
+
+  const navigation = navigationItems.map((item, index) => {
+    const active = activeHref ? item.href === activeHref : index === 0;
+    if (!item.subItems?.length) return navigationLink(item, active);
+    const groupActive = item.subItems.some((link) => link.href === activeHref);
+
+    return (
+      <details key={item.href} className="group/submenu" open={groupActive || undefined}>
+        <summary
+          data-sidebar-group
+          data-active={groupActive || undefined}
+          className={`${navigationClass(groupActive)} cursor-pointer list-none focus-visible:outline-2 focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden`}
+        >
+          {navigationLabel(item, groupActive)}
+          <DashboardIcon name="chevron" className="ml-auto h-4 w-4 shrink-0 group-open/submenu:rotate-180" />
+        </summary>
+        <div className="pl-6" data-sidebar-subitems>
+          {item.subItems.map((link) => navigationLink(link, link.href === activeHref))}
+        </div>
+      </details>
+    );
+  });
+
+  if (white) {
     return (
       <div className={whiteSidebarStyles.root}>
         <div className={whiteSidebarStyles.brand}>
@@ -78,22 +135,7 @@ function SidebarContent({
         </div>
 
         <nav className={whiteSidebarStyles.navigation} aria-label="Navegación principal">
-          {navigationItems.map((item, index) => {
-            const activo = activeHref ? item.href === activeHref : index === 0;
-
-            return (
-              <Link
-                key={`${item.label}-${item.href}`}
-                href={item.href}
-                prefetch={item.href === "/inventario" ? false : undefined}
-                aria-current={activo ? "page" : undefined}
-                className={`${whiteSidebarStyles.navigationLink} ${activo ? whiteSidebarStyles.activeLink : ""}`}
-              >
-                <DashboardIcon name={item.icon} className={whiteSidebarStyles.navigationIcon} />
-                <span>{item.label}</span>
-              </Link>
-            );
-          })}
+          {navigation}
         </nav>
 
         <div className={whiteSidebarStyles.footer}>
@@ -146,38 +188,7 @@ function SidebarContent({
       <nav className={financial
         ? "min-h-0 flex-1 overflow-y-auto py-[6px]"
         : "min-h-0 flex-1 space-y-1 overflow-y-auto py-5"} aria-label="Navegación principal">
-        {navigationItems.map((item, index) => {
-          const activo = activeHref ? item.href === activeHref : index === 0;
-
-          return (
-            <Link
-              key={`${item.label}-${item.href}`}
-              href={item.href}
-              prefetch={item.href === "/inventario" ? false : undefined}
-              aria-current={activo ? "page" : undefined}
-              className={[
-                financial
-                  ? "relative flex min-h-14 items-center gap-[22px] px-[30px] text-[15px] font-medium transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white"
-                  : "relative flex min-h-12 items-center gap-4 px-6 text-[15px] font-semibold transition",
-                activo
-                  ? "bg-white/[0.075] text-white"
-                  : "text-slate-300 hover:bg-white/[0.045] hover:text-white",
-              ].join(" ")}
-            >
-              {activo && <span className={financial
-                ? "absolute inset-y-0 left-0 w-[6px] rounded-r bg-[#e30613]"
-                : "absolute inset-y-0 left-0 w-1 rounded-r bg-[#e30613]"} />}
-              <DashboardIcon
-                name={item.icon}
-                className={[
-                  "h-[22px] w-[22px] shrink-0",
-                  activo ? "text-[#ff1f2d]" : "text-slate-400",
-                ].join(" ")}
-              />
-              <span className={financial && activo ? "font-bold" : undefined}>{item.label}</span>
-            </Link>
-          );
-        })}
+        {navigation}
       </nav>
 
       <div className={financial
@@ -903,6 +914,15 @@ export default function OperationsDashboard({
   const marketingLinks: NavigationItem[] = canAccessMarketing
     ? [{ href: "/dashboard/marketing-ia", icon: "reports", label: "MARKETING IA" }]
     : [];
+  const crmNavigation: NavigationItem[] = canAccessMarketing ? [{
+    href: "/dashboard/crm",
+    label: "CRM",
+    icon: "send",
+    subItems: [
+      ...crmLinks.map((item) => item.href === "/dashboard/crm" ? { ...item, label: "Conversaciones" } : item),
+      ...marketingLinks.map((item) => ({ ...item, label: "Marketing IA" })),
+    ],
+  }] : crmLinks;
   const defaultToolGroups: OperationsToolGroup[] = [
     ...(crmLinks.length ? [{ title: "CRM", description: canAccessCrm ? "Conversaciones, equipo y seguimiento comercial." : "Escríbele a tu equipo dentro de CONECTAMOS.", icon: "send" as const, links: crmLinks }] : []),
     ...(canAccessMarketing ? [{ title: "MARKETING IA", description: "Campañas, métricas y simulación.", icon: "reports" as const, links: marketingLinks }] : []),
@@ -1148,7 +1168,11 @@ export default function OperationsDashboard({
         },
       ];
   const quickActions = [...roleQuickActions, ...payJoyExtensionLinks];
-  const visibleNavigation = [...navigationItems, ...[...crmLinks, ...marketingLinks, ...payJoyExtensionLinks, ...invoicePaymentLinks].filter(link => !navigationItems.some(item => item.href === link.href))].filter((item) => canAccessCierre || item.href !== "/cierre");
+  const visibleNavigation = [
+    ...navigationItems,
+    ...crmNavigation.filter((link) => !navigationItems.some((item) => item.href === link.href)),
+    ...(canManageInvoices ? [obligationsNavigation] : []),
+  ].filter((item) => item.href !== "/vendedor/payjoy/extensiones" && (canAccessCierre || item.href !== "/cierre"));
 
   const context = `${periodLabel} · ${coverageLabel}`;
   const unavailable = <p className={styles.empty}>Datos comerciales no disponibles. Reintenta la actualización.</p>;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { createJiti } from "jiti";
 import ts from "typescript";
 
 const require = createRequire(import.meta.url);
@@ -22,6 +23,7 @@ const dependencies = {
   "@/lib/monthly-reports-view": { formatoPesos: String, formatoNumero: String },
   "./home-interactions": { HomeDetailDialog: () => null, HomeProfile: () => null, OperationsTabs: () => null },
   "./home.module.css": css, "./sidebar-white.module.css": css,
+  "./obligations-navigation": await createJiti(import.meta.url).import("../app/dashboard/_components/obligations-navigation.ts"),
   "./operations-tool-center": stub,
 };
 const source = readFileSync(new URL("../app/dashboard/_components/operations-dashboard.tsx", import.meta.url), "utf8");

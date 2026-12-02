@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { File } from "node:buffer";
 import test from "node:test";
+import { createJiti } from "jiti";
 import ts from "typescript";
 
 function transpile(relative) {
@@ -10,6 +11,7 @@ function transpile(relative) {
   }).outputText;
 }
 const code = transpile("app/pago-facturas/workspace.tsx");
+const obligationsNavigation = await createJiti(import.meta.url).import("../app/dashboard/_components/obligations-navigation.ts");
 const jsx = (type, props, key) => ({ type, props: props || {}, key });
 function nodes(node) {
   if (node == null || typeof node !== "object") return [];
@@ -180,6 +182,7 @@ function harness({ invoices = [invoice(1)], providers: seededProviders, postOutc
     react: hooks, "react/jsx-runtime": { jsx, jsxs: jsx }, "next/link": { __esModule: true, default: "a" },
     "@/app/dashboard/_components/dashboard-icon": { __esModule: true, default: "icon" },
     "@/app/dashboard/_components/operations-dashboard": { DashboardSidebar: "sidebar" },
+    "@/app/dashboard/_components/obligations-navigation": obligationsNavigation,
     "@/lib/monthly-reports-view": { formatoPesos: money },
     "@/lib/use-live-refresh": { triggerLiveRefresh: (source) => refreshEvents.push(source) },
     "./reminder-status": { __esModule: true, default: "invoice-reminder-status" },
