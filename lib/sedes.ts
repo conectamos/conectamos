@@ -23,8 +23,8 @@ export function esSedeStand(nombre: string | null | undefined) {
   return normalizarNombreSede(nombre).includes("STAND");
 }
 
-export function esSedeRetiradaParaSupervisor(nombre: string | null | undefined) {
+export function esSedeVisibleEnRadarSupervisor(nombre: string | null | undefined) {
   const sede = normalizarNombreSede(nombre);
 
-  return sede === "TROPAS" || sede === "SEDE 4" || esSedeStand(sede);
+  return (sede === "SEDE" || sede.startsWith("SEDE ")) && sede !== "SEDE 4" && !esSedeStand(sede);
 }

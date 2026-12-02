@@ -48,7 +48,7 @@ test("el exportador consulta solo BODEGA y conserva los permisos del Radar", () 
 
   assert.match(route, /estado:\s*"BODEGA"/);
   assert.match(route, /esRolAdministrativo\(session\.rolNombre\)/);
-  assert.match(route, /esPerfilSupervisor\(session\.perfilTipo\)/);
+  assert.match(route, /esSesionSupervisor\(session\)/);
   assert.match(route, /esPerfilApoyoOperativo\(session\.perfilTipo\)/);
   assert.match(route, /CANTIDAD DISPONIBLE/);
   assert.match(workspace, /<option value="PRINCIPAL">Bodega principal<\/option>/);

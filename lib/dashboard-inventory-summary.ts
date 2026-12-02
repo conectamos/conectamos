@@ -1,5 +1,5 @@
 import prisma from "@/lib/prisma";
-import { esSedeRetiradaParaSupervisor, ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
+import { esSedeVisibleEnRadarSupervisor, ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
 import { MARCAS_VENDIDAS, resolveCommercialProductBrand } from "@/lib/commercial-product-brand";
 
 export type InventoryBrandReferenceSummary = {
@@ -73,9 +73,7 @@ function sortReferences(items: InventoryBrandReferenceSummary[]) {
   });
 }
 
-export async function getAdminInventorySummary(options?: {
-  ocultarPuntosRetiradosSupervisor?: boolean;
-}): Promise<InventoryAdminSummary> {
+export async function getAdminInventorySummary({ filtrarSedesSupervisor = false }: { filtrarSedesSupervisor?: boolean } = {}): Promise<InventoryAdminSummary> {
   const [principalRows, sedeRows] = await Promise.all([
     prisma.inventarioPrincipal.findMany({
       where: {
@@ -102,8 +100,8 @@ export async function getAdminInventorySummary(options?: {
       },
     }),
   ]);
-  const sedeRowsVisibles = options?.ocultarPuntosRetiradosSupervisor
-    ? sedeRows.filter((item) => !esSedeRetiradaParaSupervisor(item.sede?.nombre))
+  const sedeRowsVisibles = filtrarSedesSupervisor
+    ? sedeRows.filter((item) => esSedeVisibleEnRadarSupervisor(item.sede?.nombre))
     : sedeRows;
 
   const referencias = new Map<string, InventoryBrandReferenceSummary>();

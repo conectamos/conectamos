@@ -2,10 +2,9 @@ import ExcelJS from "exceljs";
 import { NextResponse } from "next/server";
 import {
   esPerfilApoyoOperativo,
-  esPerfilSupervisor,
   esRolAdministrativo,
   esRolBodega,
-  normalizarRolNombre,
+  esSesionSupervisor,
 } from "@/lib/access-control";
 import { getSessionUser } from "@/lib/auth";
 import prisma from "@/lib/prisma";
@@ -23,9 +22,8 @@ function canAccessRadar(session: {
   return (
     esRolAdministrativo(session.rolNombre) ||
     esRolBodega(session.rolNombre) ||
-    esPerfilSupervisor(session.perfilTipo) ||
-    esPerfilApoyoOperativo(session.perfilTipo) ||
-    normalizarRolNombre(session.rolNombre) === "SUPERVISOR"
+    esSesionSupervisor(session) ||
+    esPerfilApoyoOperativo(session.perfilTipo)
   );
 }
 
@@ -90,11 +88,7 @@ export async function GET(request: Request) {
       const location: RadarLocationFilter = requestedLocation === "PRINCIPAL" || requestedLocation === "SEDES"
         ? requestedLocation
         : "TODAS";
-      const esAdmin = esRolAdministrativo(session.rolNombre);
-      const esSupervisor = esPerfilSupervisor(session.perfilTipo) || normalizarRolNombre(session.rolNombre) === "SUPERVISOR";
-      const summary = await getAdminInventorySummary({
-        ocultarPuntosRetiradosSupervisor: !esAdmin && esSupervisor,
-      });
+      const summary = await getAdminInventorySummary({ filtrarSedesSupervisor: esSesionSupervisor(session) });
       const view = buildRadarView(summary, {
         search,
         location,

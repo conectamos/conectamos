@@ -68,6 +68,10 @@ export function esPerfilSupervisor(perfilTipo: unknown) {
   return normalizarPerfilTipo(perfilTipo) === "SUPERVISOR_TIENDA";
 }
 
+export function esSesionSupervisor(session: { rolNombre?: unknown; perfilTipo?: unknown }) {
+  return esPerfilSupervisor(session.perfilTipo) || normalizarRolNombre(session.rolNombre) === "SUPERVISOR";
+}
+
 export function esPerfilFacturador(perfilTipo: unknown) {
   return normalizarPerfilTipo(perfilTipo) === "FACTURADOR";
 }

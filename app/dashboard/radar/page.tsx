@@ -3,9 +3,9 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import {
   esPerfilApoyoOperativo,
-  esPerfilSupervisor,
   esRolAdministrativo,
   esRolBodega,
+  esSesionSupervisor,
 } from "@/lib/access-control";
 import { getBodegaNavigation } from "@/lib/bodega-navigation";
 import { requireSessionPage } from "@/lib/page-access";
@@ -18,20 +18,16 @@ import DashboardRadarWorkspace from "./workspace";
 
 export default async function DashboardRadarPage() {
   const session = await requireSessionPage();
-  const esAdmin = esRolAdministrativo(session.rolNombre);
+  const esSupervisor = esSesionSupervisor(session);
+  const esAdmin = !esSupervisor && esRolAdministrativo(session.rolNombre);
   const esBodega = esRolBodega(session.rolNombre);
-  const esSupervisor =
-    esPerfilSupervisor(session.perfilTipo) ||
-    String(session.rolNombre || "").toUpperCase() === "SUPERVISOR";
   const esApoyoOperativo = esPerfilApoyoOperativo(session.perfilTipo);
 
   if (!esAdmin && !esBodega && !esSupervisor && !esApoyoOperativo) {
     redirect("/dashboard");
   }
 
-  const summary = await getAdminInventorySummary({
-    ocultarPuntosRetiradosSupervisor: !esAdmin && esSupervisor,
-  });
+  const summary = await getAdminInventorySummary({ filtrarSedesSupervisor: esSupervisor });
   const navigationItems: NavigationItem[] = esBodega
     ? getBodegaNavigation()
     : esApoyoOperativo

@@ -26,6 +26,8 @@ const productTypes = load("lib/product-types.ts");
 const productBrands = load("lib/commercial-product-brand.ts", { "@/lib/product-types": productTypes });
 const administrator = { id: 10, nombre: 'Administrador QA', rolNombre: 'ADMIN', perfilTipo: 'ADMINISTRADOR', sedeId: 1, sedeNombre: 'SEDE 1' };
 const supervisor = { ...administrator, rolNombre: 'SUPERVISOR', perfilTipo: 'SUPERVISOR_TIENDA' };
+const supervisorFromAdmin = { ...administrator, perfilTipo: 'SUPERVISOR_TIENDA' };
+const supervisorWithoutProfile = { ...supervisor, perfilTipo: null };
 const principalRows = [
   { id: 1, referencia: 'iPhone 13', estado: 'BODEGA' },
   { id: 2, referencia: '  iphone   13  ', estado: 'BODEGA' },
@@ -42,6 +44,18 @@ const sedeRows = [
   { id: 16, referencia: 'ZTE A75', estadoActual: 'BODEGA', sede: { nombre: 'TROPAS' } },
   { id: 17, referencia: 'Samsung A16', estadoActual: 'BODEGA', sede: { nombre: 'SEDE 2' } },
 ];
+const mixedSedeRows = [
+  ...sedeRows,
+  { id: 18, referencia: 'Samsung A16', estadoActual: 'BODEGA', sede: { nombre: '  SeDe   8  ' } },
+  { id: 19, referencia: 'Motorola G55', estadoActual: 'BODEGA', sede: { nombre: 'SEDE' } },
+  { id: 20, referencia: 'Huawei QA', estadoActual: 'BODEGA', sede: { nombre: 'LOCAL 3' } },
+  { id: 21, referencia: 'Huawei QA', estadoActual: 'BODEGA', sede: { nombre: 'SEDE 99 STAND' } },
+  { id: 22, referencia: 'Huawei QA', estadoActual: 'BODEGA', sede: { nombre: 'SEDECITA' } },
+  { id: 23, referencia: 'Huawei QA', estadoActual: 'BODEGA', sede: { nombre: 'NUEVA SEDE 5' } },
+  { id: 24, referencia: 'Huawei QA', estadoActual: 'BODEGA', sede: { nombre: 'BODEGA PRINCIPAL' } },
+  { id: 25, referencia: 'Huawei QA', estadoActual: 'BODEGA', sede: null },
+];
+const normalizeLocation = value => value.trim().replace(/\s+/g, ' ').toUpperCase();
 function summaryProbe({ principal = principalRows, branches = sedeRows, fail = false } = {}) {
   const calls = [];
   const database = {
@@ -70,12 +84,18 @@ test('disponibilidad conserva BODEGA y no duplica un traslado de principal a sed
   }
 });
 
-test('supervisor conserva ocultación de puntos retirados sin cambiar la bodega principal', async () => {
-  const instance = summaryProbe();
-  const result = await instance.getAdminInventorySummary({ ocultarPuntosRetiradosSupervisor: true });
-  assert.equal(result.totalBodegaPrincipal, 3); assert.equal(result.totalSedes, 3); assert.equal(result.totalBodega, 6);
-  assert.deepEqual(result.marcas.flatMap(brand => brand.referencias.flatMap(ref => ref.sedesDetalle)).map(row => row.sede).sort(), ['SEDE 1', 'SEDE 1', 'SEDE 2']);
-  assert.equal(result.marcas.find(brand => brand.marca === 'HONOR').total, 0);
+test('supervisor cuenta Bodega principal y detalla solo las ubicaciones SEDE permitidas', async () => {
+  const instance = summaryProbe({ branches: mixedSedeRows });
+  const result = await instance.getAdminInventorySummary({ filtrarSedesSupervisor: true });
+  assert.deepEqual(instance.calls.map(call => call.where), [{ estado: 'BODEGA' }, { estadoActual: 'BODEGA' }]);
+  assert.equal(result.totalBodegaPrincipal, 3); assert.equal(result.totalSedes, 5); assert.equal(result.totalBodega, 8);
+  assert.equal(result.referenciasEnBodega, 4);
+  const references = result.marcas.flatMap(brand => brand.referencias);
+  assert.deepEqual(Object.fromEntries(references.map(ref => [ref.referencia, [ref.bodegaPrincipal, ref.sedes, ref.total]])), {
+    'IPHONE 13': [2, 1, 3], 'SAMSUNG A16': [0, 2, 2], 'MOTOROLA G55': [0, 2, 2], 'INFINIX HOT 50': [1, 0, 1],
+  });
+  const distribution = references.flatMap(ref => ref.sedesDetalle).map(row => normalizeLocation(row.sede));
+  assert.deepEqual(distribution.sort(), ['SEDE', 'SEDE 1', 'SEDE 1', 'SEDE 2', 'SEDE 8']);
 });
 
 test('detalle de referencia conserva el orden de catálogo de las sedes y sus cantidades', async () => {
@@ -175,6 +195,7 @@ test('una referencia histórica con tipos distintos conserva indicador único y 
 
 const jsx = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'fragment' };
 const nullComponent = { __esModule: true, default: () => null };
+const radarWorkspaceType = 'radar-workspace';
 const css = { __esModule: true, default: new Proxy({}, { get: (_target, key) => String(key) }) };
 function pageProbe(user = administrator) {
   const path = 'app/dashboard/radar/page.tsx'; const input = source(path);
@@ -195,24 +216,31 @@ function pageProbe(user = administrator) {
     '@/app/dashboard/_components/dashboard-icon': nullComponent,
     '@/app/dashboard/_components/logout-button': nullComponent,
     '@/app/ventas/_components/sales-dashboard-parts': { SalesProfile: () => null },
-    './workspace': nullComponent,
+    './workspace': { __esModule: true, default: radarWorkspaceType },
   };
   for (const node of ast.statements) if (ts.isImportDeclaration(node) && node.moduleSpecifier.text.endsWith('.css')) imports[node.moduleSpecifier.text] = css;
   const page = load(path, imports, { __capture: value => { captured = value; } }, text => text.slice(0, finalReturn.getStart(ast)) + `__capture({${locals.join(',')}});\n` + text.slice(finalReturn.getStart(ast)));
   return { calls, async render() { return page.default(); }, get view() { return captured; } };
 }
 
-test('página conserva permisos, navegación disponible y exclusión de puntos retirados por perfil', async () => {
-  const admin = pageProbe(); await admin.render();
-  assert.deepEqual(admin.calls, [{ ocultarPuntosRetiradosSupervisor: false }]);
+test('página aplica el filtro de sedes al supervisor y conserva permisos y navegación', async () => {
+  const admin = pageProbe();
+  const adminWorkspace = elements(await admin.render()).find(node => node.type === radarWorkspaceType);
+  assert.deepEqual(admin.calls, [{ filtrarSedesSupervisor: false }]);
+  assert.equal(adminWorkspace.props.puedeVerBodegaPrincipal, true);
   assert.ok(admin.view.navigationItems.some(item => item.href === '/dashboard/sedes'));
   assert.ok(admin.view.navigationItems.some(item => item.href === '/dashboard/reportes'));
-  const restricted = pageProbe(supervisor); await restricted.render();
-  assert.deepEqual(restricted.calls, [{ ocultarPuntosRetiradosSupervisor: true }]);
-  assert.ok(!restricted.view.navigationItems.some(item => item.href === '/dashboard/sedes'));
-  assert.ok(restricted.view.navigationItems.some(item => item.href === '/dashboard/analitico'));
+  for (const user of [supervisor, supervisorFromAdmin, supervisorWithoutProfile]) {
+    const restricted = pageProbe(user);
+    const restrictedWorkspace = elements(await restricted.render()).find(node => node.type === radarWorkspaceType);
+    assert.deepEqual(restricted.calls, [{ filtrarSedesSupervisor: true }]);
+    assert.equal(restrictedWorkspace.props.summary, data);
+    assert.equal(restrictedWorkspace.props.puedeVerBodegaPrincipal, false);
+    assert.ok(!restricted.view.navigationItems.some(item => item.href === '/dashboard/sedes'));
+    assert.ok(restricted.view.navigationItems.some(item => item.href === '/dashboard/analitico'));
+  }
   const support = pageProbe({ ...administrator, rolNombre: 'VENDEDOR', perfilTipo: 'APOYO_OPERATIVO' }); await support.render();
-  assert.deepEqual(support.calls, [{ ocultarPuntosRetiradosSupervisor: false }]);
+  assert.deepEqual(support.calls, [{ filtrarSedesSupervisor: false }]);
   assert.deepEqual(support.view.navigationItems.map(item => item.href), ['/dashboard', '/vendedor/registros', '/dashboard/radar', '/vendedor/lista-negra', '/vendedor/lista-precios']);
   for (const user of [null, { ...administrator, rolNombre: 'VENDEDOR', perfilTipo: 'VENDEDOR' }, { ...administrator, rolNombre: 'FACTURADOR', perfilTipo: 'FACTURADOR' }]) {
     const instance = pageProbe(user); await assert.rejects(instance.render(), /UNAUTHENTICATED|REDIRECT:\/dashboard/); assert.deepEqual(instance.calls, []);
@@ -369,13 +397,48 @@ test('URLs anteriores APPLE siguen consultando IPHONE y las nuevas categorías v
   assert.equal(values(workbook.getWorksheet('Disponibilidad'))[1][0], 'IPHONE');
 });
 
-test('exportación del supervisor aplica los mismos puntos retirados que la consulta en pantalla', async () => {
-  const workbook = await readWorkbook(await exportProbe(supervisor).request('?alcance=consulta&ubicacion=TODAS&marca=TODAS'));
-  const exported = values(workbook.getWorksheet('Disponibilidad')).slice(1); const distribution = values(workbook.getWorksheet('Distribución')).slice(1);
-  assert.equal(exported.reduce((total, row) => total + row[4], 0), 6);
-  assert.ok(distribution.every(row => !['SEDE 4', 'TROPAS', 'Stand Solutions'].includes(row[2])));
-  const admin = await readWorkbook(await exportProbe().request('?alcance=consulta&ubicacion=TODAS&marca=TODAS'));
-  assert.equal(values(admin.getWorksheet('Disponibilidad')).slice(1).reduce((total, row) => total + row[4], 0), 9);
+test('Excel del supervisor incluye Bodega principal y solo las ubicaciones SEDE permitidas', async () => {
+  for (const user of [supervisor, supervisorFromAdmin, supervisorWithoutProfile]) {
+    const instance = exportProbe(user, { branches: mixedSedeRows });
+    const workbook = await readWorkbook(await instance.request('?alcance=consulta&ubicacion=TODAS&marca=TODAS'));
+    const [header, ...exported] = values(workbook.getWorksheet('Disponibilidad'));
+    const distribution = values(workbook.getWorksheet('Distribución')).slice(1);
+    assert.deepEqual(header, ['MARCA', 'REFERENCIA', 'BODEGA PRINCIPAL', 'UNIDADES EN SEDES', 'TOTAL DISPONIBLE']);
+    assert.deepEqual(exported, [
+      ['IPHONE', 'IPHONE 13', 2, 1, 3],
+      ['MOTOROLA', 'MOTOROLA G55', 0, 2, 2],
+      ['SAMSUNG', 'SAMSUNG A16', 0, 2, 2],
+      ['INFINIX', 'INFINIX HOT 50', 1, 0, 1],
+    ]);
+    assert.deepEqual(distribution.map(row => normalizeLocation(row[2])).sort(), [
+      'BODEGA PRINCIPAL', 'BODEGA PRINCIPAL', 'SEDE', 'SEDE 1', 'SEDE 1', 'SEDE 2', 'SEDE 8',
+    ]);
+    assert.equal(distribution.reduce((total, row) => total + row[3], 0), 8);
+    assert.deepEqual(instance.calls.map(call => call.model), ['principal', 'sede']);
+  }
+
+  for (const user of [administrator, { ...administrator, rolNombre: 'VENDEDOR', perfilTipo: 'APOYO_OPERATIVO' }]) {
+    const workbook = await readWorkbook(await exportProbe(user, { branches: mixedSedeRows }).request('?alcance=consulta&ubicacion=TODAS&marca=TODAS'));
+    const [header, ...exported] = values(workbook.getWorksheet('Disponibilidad'));
+    assert.equal(header[2], 'BODEGA PRINCIPAL');
+    assert.equal(exported.reduce((total, row) => total + row[4], 0), 17);
+  }
+});
+
+test('Excel del supervisor admite el filtro de bodega, el de sedes y la descarga anterior de bodega', async () => {
+  const scoped = exportProbe(supervisor);
+  const principal = await readWorkbook(await scoped.request('?alcance=consulta&ubicacion=PRINCIPAL&marca=IPHONE'));
+  assert.deepEqual(values(principal.getWorksheet('Disponibilidad')).slice(1), [['IPHONE', 'IPHONE 13', 2, 0, 2]]);
+  assert.deepEqual(values(principal.getWorksheet('Distribución')).slice(1), [['IPHONE', 'IPHONE 13', 'Bodega principal', 2]]);
+
+  const branches = await readWorkbook(await scoped.request('?alcance=consulta&ubicacion=SEDES&marca=IPHONE'));
+  assert.deepEqual(values(branches.getWorksheet('Disponibilidad')).slice(1), [['IPHONE', 'IPHONE 13', 0, 1, 1]]);
+  assert.deepEqual(values(branches.getWorksheet('Distribución')).slice(1), [['IPHONE', 'IPHONE 13', 'SEDE 1', 1]]);
+
+  const legacy = exportProbe(supervisorFromAdmin);
+  const workbook = await readWorkbook(await legacy.request('?q=iphone'));
+  assert.deepEqual(values(workbook.getWorksheet('Bodega principal')), [['REFERENCIA', 'CANTIDAD DISPONIBLE'], ['IPHONE 13', 2]]);
+  assert.deepEqual(legacy.calls.map(call => call.model), ['principal']);
 });
 
 test('exportación rechaza roles ajenos antes de consultar inventario y conserva accesos autorizados', async () => {
@@ -488,6 +551,35 @@ test('detalle abre desde botón o cantidad por sede y al cerrar conserva filtros
     assert.equal(closed, true); assert.equal(instance.state.referenciaActiva, null); assert.deepEqual(focused, [{ preventScroll: true }]);
     assert.equal(instance.state.pagina, 2); assert.equal(instance.state.marcaActiva, 'IPHONE'); assert.equal(instance.state.busqueda, 'QA'); assert.equal(instance.state.ubicacion, 'TODAS');
   }
+});
+
+test('vista del supervisor permite alternar entre Bodega principal y las sedes permitidas', async () => {
+  const summary = await summaryProbe({ branches: mixedSedeRows }).getAdminInventorySummary({ filtrarSedesSupervisor: true });
+  const instance = workspaceProbe({ summary });
+  const tree = instance.render();
+  const location = elements(tree).find(node => node.type === 'select' && node.props['aria-label'] === 'Filtrar por ubicación');
+  assert.ok(location);
+  assert.deepEqual(elements(location).filter(node => node.type === 'option').map(node => node.props.value), ['TODAS', 'PRINCIPAL', 'SEDES']);
+  assert.equal(instance.view.view.metrics.totalBodega, 8);
+
+  location.props.onChange({ target: { value: 'PRINCIPAL' } });
+  instance.render();
+  assert.equal(instance.view.view.metrics.totalBodega, 3);
+  assert.ok(instance.view.view.references.every(ref => ref.bodegaPrincipal === ref.total && ref.sedes === 0));
+  await instance.view.exportar();
+
+  location.props.onChange({ target: { value: 'SEDES' } });
+  const scoped = instance.render();
+  assert.equal(instance.view.view.metrics.totalBodega, 5);
+  assert.ok(instance.view.view.references.every(ref => ref.sedes === ref.total && ref.bodegaPrincipal === 0));
+  const detail = elements(scoped).find(node => node.type === 'button' && node.props['aria-label'] === 'Ver sedes de SAMSUNG A16');
+  assert.ok(detail);
+  detail.props.onClick({ currentTarget: {} });
+  const panel = elements(instance.render()).find(node => node.type === 'dialog');
+  assert.match(textOf(panel), /SEDE 2/);
+  assert.doesNotMatch(textOf(panel), /stand|tropas|sede 4/i);
+  await instance.view.exportar();
+  assert.deepEqual(instance.calls.map(call => new URL(call.url, 'http://qa.local').searchParams.get('ubicacion')), ['PRINCIPAL', 'SEDES']);
 });
 
 test('exportar usa consulta completa sin página, evita doble descarga y presenta errores sin éxito falso', async () => {
