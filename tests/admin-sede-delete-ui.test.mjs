@@ -60,6 +60,7 @@ function probe({ user = administrator, target = 2, fetchImpl = async () => respo
     '@/lib/admin-entity-removal-access': removalAccess,
     '@/app/_components/admin-delete-dialog': { __esModule: true, default: props => jsx.jsx('qa-delete-dialog', withoutKey(props)) },
     './inventory-intake-setting': { __esModule: true, default: () => null },
+    './sede-invitation-editor': { __esModule: true, default: props => jsx.jsx('qa-sede-invitation', withoutKey(props)) },
     './sedes.module.css': { __esModule: true, default: new Proxy({}, { get: (_, key) => String(key) }) },
   };
   const mod = { exports: {} };
@@ -74,6 +75,32 @@ function probe({ user = administrator, target = 2, fetchImpl = async () => respo
   };
   ui.render(); return ui;
 }
+
+test('sedes UI: administración y auditoría pueden editar la invitación de una sede activa', () => {
+  for (const user of [
+    { ...administrator, perfilId: null, perfilTipo: null },
+    { ...administrator, perfilId: 1 },
+    { ...administrator, rolNombre: 'AUDITOR', perfilId: 2, perfilTipo: 'AUDITOR' },
+  ]) {
+    const ui = probe({ user });
+    let focusCount = 0;
+    const trigger = button(ui.render(), `Invitación de ${sites[1].nombre}`);
+    trigger.props.onClick({ currentTarget: { focus: () => { focusCount++; } } });
+    const editor = elements(ui.render()).find(node => node.type === 'qa-sede-invitation');
+    assert.equal(editor.props.sedeId, sites[1].id);
+    assert.equal(editor.props.sedeName, sites[1].nombre);
+    editor.props.onClose();
+    assert.equal(focusCount, 1);
+    assert.equal(ui.state.invitationTarget, null);
+    assert.equal(ui.calls.length, 0);
+    ui.state.sedes[1].activa = false;
+    assert.ok(!elements(ui.render()).some(node => node.props['aria-label'] === `Invitación de ${sites[1].nombre}`));
+  }
+  for (const perfilTipo of ['VENDEDOR', 'SUPERVISOR_TIENDA', 'APOYO_OPERATIVO']) {
+    const ui = probe({ user: { ...administrator, perfilId: 7, perfilTipo } });
+    assert.ok(!elements(ui.render()).some(node => node.props['aria-label']?.startsWith('Invitación de ')));
+  }
+});
 
 test('sedes UI: eliminar exige administrador central y protege bodega y sede de la sesión', () => {
   for (const user of [administrator, { ...administrator, perfilTipo: null }]) {

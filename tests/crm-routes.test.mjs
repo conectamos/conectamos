@@ -25,7 +25,7 @@ function setup(session=admin,changes={}){
   async reply(){return {message:null,uncertain:false};},async cancel(actor,conversationId,requestId){calls.cancel.push({actor,conversationId,requestId});return {cancelled:true};},
   async templates(){return {templates:[],canSend:false,reason:"Pendiente",conversationVersion:1};},...changes.messaging,
  };
- loader=modules({}, {session,mocks:{"server-only":{},"@/lib/crm-storage":{crmStore:store},"@/lib/crm-messaging":{crmMessaging:messaging},...changes.mocks}});
+ loader=modules({}, {session,mocks:{"server-only":{},"@/lib/crm-storage":{crmStore:store},"@/lib/crm-messaging":{crmMessaging:messaging},"@/lib/crm-store-invitations":{},...changes.mocks}});
  return {loader,calls,store,messaging};
 }
 test("CRM endpoints reject missing sessions and unsupported roles before loading customer data",async()=>{
@@ -124,6 +124,36 @@ test("multipart send and recovery preserve request UUID and never accept actor s
  const response=await route.POST(new Request(`https://conectamos.test/api/crm/${id}/messages`,{method:"POST",headers:{origin:"https://conectamos.test"},body:form}),context);
  assert.equal(response.status,200);assert.equal(f.calls.send[0].input.requestId,requestId);assert.equal(f.calls.send[0].actor.profileId,22);
  const recovery=await route.GET(new Request(`https://conectamos.test/api/crm/${id}/messages?requestId=${requestId}&requestId=${requestId}`),context);assert.equal(recovery.status,400);
+});
+test("store invitation sends the saved image and caption through the authorized CRM message flow", async () => {
+ const lookedUp = [];
+ const invitation = {text:"Te invitamos a visitar nuestra tienda.\nDirección: calle de prueba", attachment:{kind:"image",mimeType:"image/png",bytes:Uint8Array.of(1)}};
+ let unavailable = false;
+ const f = setup(seller, {mocks:{"@/lib/crm-store-invitations":{async loadCrmStoreInvitation(sedeId){
+  lookedUp.push(sedeId);
+  if (unavailable) throw new (f.loader.load("lib/crm-core.ts").CrmError)("Invitación no configurada",409,"STORE_INVITATION_UNAVAILABLE");
+  return invitation;
+ }}}});
+ const path = `/api/crm/${id}/messages`, route = f.loader.load("app/api/crm/[id]/messages/route.ts");
+ const body = {action:"invite-store",sedeId:3,version:6,requestId};
+ for (const invalid of [{...body,sedeId:"3"},{...body,sedeId:2147483648},{...body,version:0},{...body,requestId:"bad"},{...body,text:"Override"}]) {
+  assert.equal((await route.POST(post(path,invalid),context)).status,400);
+ }
+ assert.equal((await route.POST(post(path,body,"https://foreign.test"),context)).status,403);
+ assert.equal(lookedUp.length,0);
+ assert.equal((await route.POST(post(path,body),context)).status,200);
+ assert.deepEqual(lookedUp,[3]);
+ assert.equal(f.calls.send[0].actor.profileId,seller.perfilId);
+ assert.equal(f.calls.send[0].conversationId,id);
+ assert.deepEqual(f.calls.send[0].input,{...invitation,requestId,version:6});
+ unavailable = true;
+ const absent = await route.POST(post(path,body),context);
+ assert.equal(absent.status,409);
+ assert.equal((await absent.json()).code,"STORE_INVITATION_UNAVAILABLE");
+ f.store.detail = async () => ({permissions:{manage:false}});
+ assert.equal((await route.POST(post(path,body),context)).status,403);
+ assert.deepEqual(lookedUp,[3,3]);
+ assert.equal(f.calls.send.length,1);
 });
 test("cancel requires same-origin authenticated UUID body and never accepts actor fields",async()=>{
  const f=setup(seller),route=f.loader.load("app/api/crm/[id]/messages/route.ts");

@@ -82,6 +82,8 @@
 .inactive, .muted { color: #64748b; }
 .creditLabel, .siteInactive { display: inline-flex; margin-top: 5px; font-size: 11px; color: #a45c04; font-weight: 600; padding: 2px 6px; border-radius: 5px; background: #fffbeb; }
 .siteInactive { color: #64748b; background: #f1f5f9; margin-left: 4px; }
+.rowActions { display: grid; grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); gap: 7px; }
+.rowActions .editButton { min-height: 44px; }
 .editButton { display: inline-flex; justify-content: center; align-items: center; gap: 10px; width: 100%; min-width: 88px; min-height: 42px; padding: 8px 12px; border: 1px solid #c4cfdf; border-radius: 8px; background: #fff; color: #263246; font-size: 14px; font-weight: 600; }
 .editButton svg { width: 19px; height: 19px; flex-shrink: 0; }
 .editButton:hover { border-color: #8596aa; background: #f8fafc; }

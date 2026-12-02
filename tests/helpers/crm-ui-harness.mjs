@@ -84,6 +84,7 @@ export function renderWorkspace(name, {canAccessInternal=true}={}) {
   imports["./financial-tags"] = compile(`${uiRoot}financial-tags.tsx`,imports);
   imports["./photo-capture"] = { __esModule:true,default:()=>null };
   imports["./desktop-camera"] = compile(`${uiRoot}desktop-camera.tsx`,imports);
+  imports["./store-invitation"] = compile(`${uiRoot}store-invitation.tsx`,{...imports,react:React});
   imports["./groups-workspace"] = compile(`${uiRoot}groups-workspace.tsx`,imports);
   imports["@/lib/crm-template-types"] = compile("lib/crm-template-types.ts",{});
   imports["./template-composer"] = compile(`${uiRoot}template-composer.tsx`,imports);
@@ -99,7 +100,7 @@ export function renderSalesRole(role,{canAccessCrmInternal=true}={}) {
   return renderToStaticMarkup(React.createElement(Component,{role,roleLabel:"Perfil de prueba",usuario:"Prueba",coverageLabel:"Sede de prueba",canAccessCrm:role==="VENDEDOR",canAccessCrmInternal,profileId:2,sellerPeriod:{key:"2026-11",currentKey:"2026-11"},earnings,activity:{registrosPeriodo:1,pendientes:0,convertidos:1}}));
 }
 export function qaCss() {
-  return ["crm.module.css","composer-tools.module.css","composer-actions.module.css","desktop-camera.module.css","image-viewer.module.css"].map(name=>readFileSync(join(ROOT,uiRoot,name),"utf8").replace(/\.([_a-zA-Z][\w-]*)/g,(_full,key)=>`.${cssPrefix(name)}_${key}`).replace(/:global\(([^)]+)\)/g,"$1")).join("\n");
+  return ["crm.module.css","composer-tools.module.css","composer-actions.module.css","desktop-camera.module.css","image-viewer.module.css","store-invitation.module.css"].map(name=>readFileSync(join(ROOT,uiRoot,name),"utf8").replace(/\.([_a-zA-Z][\w-]*)/g,(_full,key)=>`.${cssPrefix(name)}_${key}`).replace(/:global\(([^)]+)\)/g,"$1")).join("\n");
 }
 
 function visit(node, predicate) {
@@ -121,7 +122,7 @@ export function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = [], 
   hooks.useSyncExternalStore = (_subscribe, getSnapshot) => getSnapshot();
   imports["@/lib/crm-quick-replies"] = compile("lib/crm-quick-replies.ts", imports);
   imports["./crm-ui"]=compile(`${uiRoot}crm-ui.tsx`,imports);
-  for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags","groups-workspace","photo-capture","desktop-camera","internal-unread"]) imports[`./${name}`]={__esModule:true,default:()=>null};
+  for(const name of ["image-viewer","composer-tools","quick-replies","template-composer","team-panel","commercial-board","delete-conversation","client-name-editor","financial-tags","groups-workspace","photo-capture","desktop-camera","store-invitation","internal-unread"]) imports[`./${name}`]={__esModule:true,default:()=>null};
   imports["./composer-tools"]={...compile(`${uiRoot}composer-tools.tsx`,imports),__esModule:true,default:()=>null};
   imports["./composer-actions"]=compile(`${uiRoot}composer-actions.tsx`,imports);
   const Component=compile(path,{...imports,...extraImports},globals)[exportName];

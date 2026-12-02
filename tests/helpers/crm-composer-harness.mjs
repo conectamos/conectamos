@@ -42,7 +42,7 @@ function probe(path, seeds, props, respond, rawRequests = false, refSeeds = []) 
   const imports = { react: hooks, "react/jsx-runtime": jsx, "next/link": Link, "next/image": Image, "../_components/dashboard-icon": Icon, "@/lib/crm-types": constants, "@/lib/crm-template-types": templateTypes };
   imports["./crm-ui"] = compile("app/dashboard/crm/crm-ui.tsx", imports);
   imports["@/lib/crm-quick-replies"] = compile("lib/crm-quick-replies.ts", imports);
-  for (const name of ["./image-viewer", "./composer-tools", "./quick-replies", "./template-composer", "./team-panel", "./commercial-board", "./delete-conversation", "./client-name-editor", "./financial-tags", "./groups-workspace", "./photo-capture", "./desktop-camera", "./internal-unread"]) imports[name] = emptyModule;
+  for (const name of ["./image-viewer", "./composer-tools", "./quick-replies", "./template-composer", "./team-panel", "./commercial-board", "./delete-conversation", "./client-name-editor", "./financial-tags", "./groups-workspace", "./photo-capture", "./desktop-camera", "./store-invitation", "./internal-unread"]) imports[name] = emptyModule;
   imports["./composer-tools"]={...compile("app/dashboard/crm/composer-tools.tsx",imports),__esModule:true,default:()=>null};
   imports["./composer-actions"]=compile("app/dashboard/crm/composer-actions.tsx",imports);
   const Component = compile(path, imports, { sessionStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) }, fetch: async (url, init = {}) => {

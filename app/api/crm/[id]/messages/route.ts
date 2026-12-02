@@ -2,6 +2,7 @@ import { CrmError, crmUuid, getCrmAccess } from "@/lib/crm-core";
 import { assertCrmOrigin, crmHttpError, crmJson, readCrmJson, readCrmReply } from "@/lib/crm-http";
 import { crmStore } from "@/lib/crm-storage";
 import { crmMessaging } from "@/lib/crm-messaging";
+import { loadCrmStoreInvitation } from "@/lib/crm-store-invitations";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 90;
@@ -15,8 +16,16 @@ export async function POST(request: Request, context: Context) {
     let result;
     if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json") {
       const body = await readCrmJson(request);
-      if (Object.keys(body).length !== 2 || body.action !== "resume" || !Object.hasOwn(body,"requestId")) throw new CrmError("Para retomar un envío usa únicamente su identificador guardado.");
-      result = await crmMessaging.resume(actor, id, crmUuid(body.requestId));
+      if (body.action === "invite-store") {
+        if (Object.keys(body).length !== 4 || typeof body.sedeId !== "number" || !Number.isInteger(body.sedeId) || body.sedeId < 1 || body.sedeId > 2147483647 ||
+          typeof body.version !== "number" || !Number.isSafeInteger(body.version) || body.version < 1) throw new CrmError("Selecciona una sede válida para enviar la invitación.");
+        const requestId = crmUuid(body.requestId);
+        const invitation = await loadCrmStoreInvitation(body.sedeId);
+        result = await crmMessaging.send(actor, id, { ...invitation, requestId, version: body.version });
+      } else {
+        if (Object.keys(body).length !== 2 || body.action !== "resume" || !Object.hasOwn(body,"requestId")) throw new CrmError("Para retomar un envío usa únicamente su identificador guardado.");
+        result = await crmMessaging.resume(actor, id, crmUuid(body.requestId));
+      }
     } else result = await crmMessaging.send(actor, id, await readCrmReply(request));
     return crmJson(result, result.uncertain ? 202 : 200);
   } catch (error) { return crmHttpError(error); }

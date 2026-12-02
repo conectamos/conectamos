@@ -201,4 +201,14 @@ CREATE OR REPLACE FUNCTION conectamos_crm_team_notify() RETURNS trigger LANGUAGE
 BEGIN PERFORM pg_notify('conectamos_crm_changes','{"kind":"team"}'); RETURN NEW; END $$;
 DROP TRIGGER IF EXISTS conectamos_crm_team_change ON "CrmAdvisor";
 CREATE TRIGGER conectamos_crm_team_change AFTER INSERT OR UPDATE ON "CrmAdvisor" FOR EACH ROW EXECUTE FUNCTION conectamos_crm_team_notify();
+-- Customer-facing branch information is independent from billing and administrative addresses.
+CREATE TABLE IF NOT EXISTS "CrmStoreInvitation" (
+  "sedeId" INTEGER PRIMARY KEY REFERENCES "Sede"(id) ON DELETE CASCADE,
+  direccion TEXT NOT NULL CHECK(char_length(btrim(direccion)) BETWEEN 1 AND 220),
+  informacion TEXT NOT NULL CHECK(char_length(btrim(informacion)) BETWEEN 1 AND 420),
+  "imageBytes" BYTEA NOT NULL CHECK(octet_length("imageBytes") BETWEEN 1 AND 5242880),
+  "imageMimeType" TEXT NOT NULL CHECK("imageMimeType" IN ('image/jpeg','image/png')),
+  "imageSha256" TEXT NOT NULL CHECK("imageSha256" ~ '^[a-f0-9]{64}$'),
+  "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT now()
+);
 COMMIT;

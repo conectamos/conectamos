@@ -8,8 +8,9 @@ import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import styles from "./sedes.module.css";
 import AdminDeleteDialog from "@/app/_components/admin-delete-dialog";
 import { puedeEliminarEntidadesCentrales } from "@/lib/admin-entity-removal-access";
-import { esAdministradorCentral } from "@/lib/access-control";
+import { esAdministradorCentral, esPerfilAuditor, esRolAuditor, normalizarPerfilTipo } from "@/lib/access-control";
 import InventoryIntakeSetting from "./inventory-intake-setting";
+import SedeInvitationEditor from "./sede-invitation-editor";
 
 type SessionUser = {
   id: number;
@@ -19,6 +20,8 @@ type SessionUser = {
   sedeNombre: string;
   rolId: number;
   rolNombre: string;
+  activo?: boolean;
+  perfilId?: number | null;
   perfilTipo?: string | null;
 };
 
@@ -444,6 +447,7 @@ export default function GestionSedesPage() {
   const [catalogTab, setCatalogTab] = useState("documents");
   const [catalogSearch, setCatalogSearch] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<SedeAdminItem | null>(null);
+  const [invitationTarget, setInvitationTarget] = useState<SedeAdminItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const deleteLock = useRef(false);
@@ -452,8 +456,14 @@ export default function GestionSedesPage() {
   const editorHeadingRef = useRef<HTMLHeadingElement>(null);
   const editorTriggerRef = useRef<HTMLElement | null>(null);
   const catalogTriggerRef = useRef<HTMLElement | null>(null);
+  const invitationTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const esAdmin = ["ADMIN", "AUDITOR"].includes(user?.rolNombre?.trim().toUpperCase() || "");
+  const profile = normalizarPerfilTipo(user?.perfilTipo);
+  const validProfile = profile ? Number.isSafeInteger(user?.perfilId) && Number(user?.perfilId) > 0 : user?.perfilId == null;
+  const canEditStoreInvitations = Boolean(user && user.activo !== false && validProfile && (
+    esAdministradorCentral(user) || (esRolAuditor(user.rolNombre) && (!profile || esPerfilAuditor(profile)))
+  ));
   const busy = guardandoNueva || procesandoId !== null || guardandoSiigoMasivo || deleting;
   const selectedSede = typeof editor === "number" ? sedes.find((sede) => sede.id === editor) : undefined;
   const edicion = selectedSede ? ediciones[selectedSede.id] || crearEdicionDesdeSede(selectedSede) : undefined;
@@ -818,13 +828,19 @@ export default function GestionSedesPage() {
                 <div className={styles.filterButtons}><button type="button" className={filter === "all" ? styles.filterActive : undefined} aria-pressed={filter === "all"} onClick={() => setQueryFilter("all")}>Todas <span>{sedes.length}</span></button><button type="button" className={filter === "active" ? styles.filterActive : undefined} aria-pressed={filter === "active"} onClick={() => setQueryFilter("active")}>Activas <span>{activos}</span></button></div>
                 <select aria-label="Filtrar sedes" value={filter} onChange={(event) => setQueryFilter(event.target.value)}><option value="all">Todos los estados</option><option value="active">Accesos activos</option><option value="inactive">Accesos inactivos</option><option value="noaccess">Sin acceso</option><option value="siigo">Siigo activo</option><option value="credit">Solo por cobrar</option></select>
               </div>
-              <div className={styles.tableScroll}><table className={styles.table}><thead><tr><th scope="col">Sede y código</th><th scope="col">Usuario</th><th scope="col">Acceso</th><th scope="col">Siigo</th><th scope="col">Editar</th></tr></thead><tbody>
+              <div className={styles.tableScroll}><table className={styles.table}><thead><tr><th scope="col">Sede y código</th><th scope="col">Usuario</th><th scope="col">Acceso</th><th scope="col">Siigo</th><th scope="col">Acciones</th></tr></thead><tbody>
                 {pageSedes.map((sede) => <tr key={sede.id} className={editor === sede.id ? styles.selectedRow : undefined}>
                   <td><strong>{sede.nombre}</strong><p className={styles.muted}>Código: {sede.codigo || "Sin código"}</p>{sede.soloInventarioPorCobrar && <span className={styles.creditLabel}>Solo por cobrar</span>}{!sede.activa && <span className={styles.siteInactive}>Sede inactiva</span>}</td>
                   <td>{sede.acceso?.usuario || <span className={styles.muted}>Sin usuario</span>}</td>
                   <td><span className={`${styles.state} ${sede.acceso?.activo ? styles.active : styles.inactive}`}><i aria-hidden="true" />{sede.acceso ? sede.acceso.activo ? "Activo" : "Inactivo" : "Sin acceso"}</span></td>
                   <td>{sede.siigoEnabled ? <span className={`${styles.state} ${styles.active}`}><i aria-hidden="true" />Activo</span> : <span className={styles.muted}>—</span>}</td>
-                  <td><button type="button" className={`${styles.editButton} ${editor === sede.id ? styles.editSelected : ""}`} aria-label={`Editar ${sede.nombre}`} aria-expanded={editor === sede.id} aria-controls="sede-editor" onClick={(event) => abrirEditor(sede.id, event.currentTarget)} disabled={busy}><EditIcon />Editar</button></td>
+                  <td><div className={styles.rowActions}>
+                    <button type="button" className={`${styles.editButton} ${editor === sede.id ? styles.editSelected : ""}`} aria-label={`Editar ${sede.nombre}`} aria-expanded={editor === sede.id} aria-controls="sede-editor" onClick={(event) => abrirEditor(sede.id, event.currentTarget)} disabled={busy}><EditIcon />Editar</button>
+                    {canEditStoreInvitations && sede.activa && <button type="button" className={styles.editButton} aria-label={`Invitación de ${sede.nombre}`} aria-haspopup="dialog" disabled={busy} onClick={(event) => {
+                      invitationTriggerRef.current = event.currentTarget;
+                      setInvitationTarget(sede);
+                    }}>Invitación</button>}
+                  </div></td>
                 </tr>)}
                 {!pageSedes.length && <tr><td colSpan={5}><div className={styles.empty}><DashboardIcon name="search" /><p>{sedes.length ? "No hay sedes que coincidan con los filtros." : "No hay sedes registradas."}</p>{(search || filter !== "all") && <button type="button" className={styles.button} onClick={() => { setSearch(""); setQueryFilter("all"); }}>Limpiar filtros</button>}</div></td></tr>}
               </tbody></table></div>
@@ -926,6 +942,10 @@ export default function GestionSedesPage() {
         </section>
       </>}
     </dialog>
+    {canEditStoreInvitations && invitationTarget && <SedeInvitationEditor key={invitationTarget.id} sedeId={invitationTarget.id} sedeName={invitationTarget.nombre} onClose={() => {
+      setInvitationTarget(null);
+      invitationTriggerRef.current?.focus();
+    }} />}
     {deleteTarget && <AdminDeleteDialog key={deleteTarget.id} entityLabel="sede" targetName={deleteTarget.nombre} busy={deleting} error={deleteError} onCancel={() => { if (!deleteLock.current) { setDeleteTarget(null); setDeleteError(""); } }} onConfirm={() => void eliminarSede()} />}
   </div>;
 }
