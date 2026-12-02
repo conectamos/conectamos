@@ -19,6 +19,12 @@ export const obligationCategories = [
   { id: "credito-bancolombia", label: "Pago crédito Bancolombia" },
 ] as const;
 
+export type MonthlyObligationCategory = {
+  id: string;
+  label: string;
+  version: number;
+};
+
 export type MonthlyObligation = {
   id: string;
   month: string;

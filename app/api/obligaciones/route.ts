@@ -1,7 +1,7 @@
 import { getSessionUser } from "@/lib/auth";
 import { assertInvoiceWriteRequest, invoiceErrorResponse, invoiceJson } from "@/lib/invoice-payments";
 import { readInvoicePaymentRequest } from "@/lib/invoice-receipt-files";
-import { assertMonthlyObligationsAccess, createMonthlyObligation, listMonthlyObligations } from "@/lib/monthly-obligations";
+import { assertMonthlyObligationsAccess, createMonthlyObligation, listMonthlyObligations, listMonthlyObligationCategories } from "@/lib/monthly-obligations";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,8 +9,12 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   try {
     const session = await getSessionUser();
-    const items = await listMonthlyObligations(new URL(request.url).searchParams.get("month"), session);
-    return invoiceJson({ items });
+    const month = new URL(request.url).searchParams.get("month");
+    const [items, categories] = await Promise.all([
+      listMonthlyObligations(month, session),
+      listMonthlyObligationCategories(session),
+    ]);
+    return invoiceJson({ items, categories });
   } catch (error) { return invoiceErrorResponse(error); }
 }
 

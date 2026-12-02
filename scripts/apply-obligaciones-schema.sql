@@ -42,4 +42,12 @@ CREATE TABLE IF NOT EXISTS "MonthlyObligation" (
 CREATE INDEX IF NOT EXISTS "MonthlyObligation_month_dueDate_idx"
   ON "MonthlyObligation" ("month", "dueDate");
 
+CREATE TABLE IF NOT EXISTS "MonthlyObligationCategoryName" (
+  "id" TEXT PRIMARY KEY,
+  "label" VARCHAR(160) NOT NULL CHECK (length(btrim("label")) > 0),
+  "version" INTEGER NOT NULL CHECK ("version" > 0),
+  "updatedById" INTEGER NOT NULL,
+  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 COMMIT;

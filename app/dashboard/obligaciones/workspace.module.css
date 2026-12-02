@@ -68,6 +68,7 @@
 
 .panelHeader { padding: 20px 22px 16px; }
 .panelHeader h2 { margin: 0; font-size: clamp(19px, 2.3vw, 24px); font-weight: 800; }
+.panelActions { display: flex; flex-wrap: wrap; gap: 8px; }
 .period { margin-top: 4px; color: #475569; font-size: 14px; }
 .toolbar, .monthForm {
   display: flex;

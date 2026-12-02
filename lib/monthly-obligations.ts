@@ -4,7 +4,7 @@ import { esAdministradorCentral } from "@/lib/access-control";
 import { getDateKeyInColombia } from "@/lib/credit-date-utils";
 import { InvoicePaymentsError } from "@/lib/invoice-payments";
 import { validateInvoiceReceiptFile } from "@/lib/invoice-receipt-files";
-import { obligationCategories, type MonthlyObligation } from "@/lib/monthly-obligation-types";
+import { obligationCategories, type MonthlyObligation, type MonthlyObligationCategory } from "@/lib/monthly-obligation-types";
 import { decimalProveedorACentavos } from "@/lib/proveedores-pagos";
 
 type Session = {
@@ -29,6 +29,8 @@ type StoredObligation = ObligationRow & {
   supportRequestHash: string | null;
 };
 
+type DefaultObligationCategory = (typeof obligationCategories)[number];
+
 export function assertMonthlyObligationsAccess(session: Session | null | undefined): asserts session is Session {
   if (!session) throw new InvoicePaymentsError("No autenticado.", 401, "UNAUTHENTICATED");
   if (!esAdministradorCentral(session) || !Number.isSafeInteger(session.id) || session.id <= 0) {
@@ -45,6 +47,62 @@ function record(value: unknown, allowed: string[]) {
     throw new InvoicePaymentsError("La solicitud contiene datos no permitidos.");
   }
   return value as Record<string, unknown>;
+}
+
+function conceptName(value: unknown) {
+  const name = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  if (!name || name.length > 160 || /[\x00-\x1f\x7f]/.test(name)) {
+    throw new InvoicePaymentsError("El nombre del concepto debe tener entre 1 y 160 caracteres.");
+  }
+  return name;
+}
+
+async function categoryWithOverride(entry: DefaultObligationCategory): Promise<MonthlyObligationCategory> {
+  const [name] = await prisma.$queryRaw<MonthlyObligationCategory[]>`
+    SELECT "id", "label", "version" FROM "MonthlyObligationCategoryName" WHERE "id" = ${entry.id}
+  `;
+  return name ?? { ...entry, version: 0 };
+}
+
+export async function listMonthlyObligationCategories(session: Session | null) {
+  assertMonthlyObligationsAccess(session);
+  const names = await prisma.$queryRaw<MonthlyObligationCategory[]>`
+    SELECT "id", "label", "version" FROM "MonthlyObligationCategoryName"
+  `;
+  const byId = new Map(names.map((name) => [name.id, name]));
+  return obligationCategories.map((entry) => byId.get(entry.id) ?? { ...entry, version: 0 });
+}
+
+export async function renameMonthlyObligationCategory(value: unknown, session: Session | null) {
+  assertMonthlyObligationsAccess(session);
+  const input = record(value, ["id", "label", "version"]);
+  const entry = obligationCategories.find((option) => option.id === input.id);
+  if (!entry) throw new InvoicePaymentsError("Selecciona un concepto del catálogo.");
+  const label = conceptName(input.label);
+  const version = input.version;
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 0 || version > 2_147_483_647) {
+    throw new InvoicePaymentsError("Actualiza el catálogo antes de guardar el nombre.");
+  }
+
+  const current = await categoryWithOverride(entry);
+  if (current.label === label) return current;
+
+  if (current.version === version) {
+    const [updated] = await prisma.$queryRaw<MonthlyObligationCategory[]>`
+      INSERT INTO "MonthlyObligationCategoryName" ("id", "label", "version", "updatedById")
+      VALUES (${entry.id}, ${label}, 1, ${session.id})
+      ON CONFLICT ("id") DO UPDATE SET
+        "label" = EXCLUDED."label", "version" = "MonthlyObligationCategoryName"."version" + 1,
+        "updatedById" = EXCLUDED."updatedById", "updatedAt" = NOW()
+      WHERE "MonthlyObligationCategoryName"."version" = ${version}
+      RETURNING "id", "label", "version"
+    `;
+    if (updated) return updated;
+    const latest = await categoryWithOverride(entry);
+    if (latest.label === label) return latest;
+  }
+
+  throw new InvoicePaymentsError("El concepto cambió. Actualiza el catálogo y revisa el nombre antes de guardar.", 409, "STALE_VERSION");
 }
 
 function requestKey(value: unknown) {
@@ -79,22 +137,19 @@ export function monthlyObligationId(value: string) {
   return value.toLowerCase();
 }
 
-function parseCreation(value: unknown) {
+async function parseCreation(value: unknown) {
   const input = record(value, ["requestId", "month", "category", "concept", "amount", "dueDate"]);
   const requestId = requestKey(input.requestId);
   const month = monthKey(input.month);
   const category = input.category ?? null;
   const entry = obligationCategories.find((option) => option.id === category);
   if (category !== null && !entry) throw new InvoicePaymentsError("Selecciona un concepto del catálogo.");
-  const concept = entry?.label ?? (typeof input.concept === "string" ? input.concept.replace(/\s+/g, " ").trim() : "");
-  if (!concept || concept.length > 160 || /[\x00-\x1f\x7f]/.test(concept)) {
-    throw new InvoicePaymentsError("El nombre del concepto debe tener entre 1 y 160 caracteres.");
-  }
   const amountCents = typeof input.amount === "number" ? decimalProveedorACentavos(input.amount) : null;
   if (!amountCents || amountCents <= 0) {
     throw new InvoicePaymentsError("Ingresa un valor positivo de máximo 999.999.999.999,99 con hasta dos decimales.");
   }
   const dueDate = input.dueDate == null ? null : dateKey(input.dueDate, "La fecha de vencimiento");
+  const concept = entry ? (await categoryWithOverride(entry)).label : conceptName(input.concept);
   return { requestId, month, category: entry?.id ?? null, concept, amountCents, dueDate };
 }
 
@@ -136,7 +191,7 @@ export async function listMonthlyObligations(value: string | null, session: Sess
 
 export async function createMonthlyObligation(value: unknown, session: Session | null) {
   assertMonthlyObligationsAccess(session);
-  const { requestId, ...data } = parseCreation(value);
+  const { requestId, ...data } = await parseCreation(value);
   const requestHash = digest(data);
   const [created] = await prisma.$queryRaw<{ id: string }[]>`
     INSERT INTO "MonthlyObligation" (
@@ -149,7 +204,9 @@ export async function createMonthlyObligation(value: unknown, session: Session |
   `;
   const stored = await findObligation({ requestId });
   if (!stored) throw new InvoicePaymentsError("No fue posible verificar el registro.", 503, "UNAVAILABLE");
-  if (stored.createRequestHash !== requestHash) {
+  // A replay of an existing catalog obligation keeps the name it saved originally.
+  const replayHash = data.category ? digest({ ...data, concept: stored.concept }) : requestHash;
+  if (stored.createRequestHash !== replayHash) {
     throw new InvoicePaymentsError("El intento ya se usó para guardar otra obligación.", 409, "IDEMPOTENCY_CONFLICT");
   }
   return { item: dto(stored), replayed: !created };

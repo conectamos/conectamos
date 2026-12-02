@@ -23,6 +23,7 @@ export function monthlyObligationRoutes(db, { session, today } = {}) {
   const loader = modules(db, { session, mocks });
   return {
     month: loader.load("app/api/obligaciones/route.ts"),
+    catalogue: loader.load("app/api/obligaciones/conceptos/route.ts"),
     support: loader.load("app/api/obligaciones/[id]/support/route.ts"),
     categories: loader.load("lib/monthly-obligation-types.ts").obligationCategories,
   };

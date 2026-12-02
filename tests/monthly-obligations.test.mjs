@@ -27,6 +27,9 @@ const context = (id) => ({ params: Promise.resolve({ id }) });
 const json = (payload, requestOrigin = origin) => new Request(base, {
   method: "POST", headers: { Origin: requestOrigin, "Content-Type": "application/json" }, body: JSON.stringify(payload),
 });
+const patchName = (payload, requestOrigin = origin) => new Request(`${base}/conceptos`, {
+  method: "PATCH", headers: { Origin: requestOrigin, "Content-Type": "application/json" }, body: JSON.stringify(payload),
+});
 function multipart(id, payload, bytes = pdf, requestOrigin = origin, name = filename) {
   const form = new FormData();
   form.set("payload", JSON.stringify(payload));
@@ -42,17 +45,22 @@ async function created(x, input = createInput) {
   return (await result.json()).item;
 }
 
-async function monthItems(x, month) {
+async function monthView(x, month) {
   const response = await x.month.GET(getMonth(month));
   assert.equal(response.status, 200, await response.clone().text());
   assert.equal(response.headers.get("cache-control"), "private, no-store");
-  return (await response.json()).items;
+  return response.json();
+}
+
+async function monthItems(x, month) {
+  return (await monthView(x, month)).items;
 }
 
 test("un soporte actualiza el mes de la obligación, se conserva byte a byte y no se filtra en el listado", async (t) => {
   const x = await setup(t);
   const selected = x.categories[0];
-  assert.deepEqual(await monthItems(x), []);
+  const categories = x.categories.map(category => ({ ...category, version: 0 }));
+  assert.deepEqual(await monthView(x), { items: [], categories });
   const november = await created(x, { ...createInput, category: selected.id, concept: "" });
   assert.equal(november.concept, selected.label);
   assert.equal(november.amount, createInput.amount);
@@ -72,7 +80,7 @@ test("un soporte actualiza el mes de la obligación, se conserva byte a byte y n
   assert.deepEqual(await monthItems(x), [paid]);
   assert.deepEqual(await monthItems(x, "2026-12"), [december]);
   const current = await x.month.GET(new Request(base));
-  assert.deepEqual(await current.json(), { items: [december] });
+  assert.deepEqual(await current.json(), { items: [december], categories });
   const { rows: audit } = await x.pg.query(
     'SELECT "createdById", "paidById", "paidByProfileId" FROM "MonthlyObligation" WHERE "id" = $1::uuid', [paid.id],
   );
@@ -138,16 +146,89 @@ test("fechas, montos y PDF inválidos no modifican las obligaciones", async (t) 
 test("API y soporte exigen administrador central, y las escrituras verifican el origen", async () => {
   const unexpectedQuery = { $queryRaw: async () => assert.fail("No debe consultar almacenamiento antes de autorizar") };
   const id = "c0363524-d6e4-425e-a529-43c3d787bd69";
+  const change = { id: "rete-fuente", label: "Retención en la fuente", version: 0 };
   for (const [session, expected] of [
     [null, 401], [{ ...admin, perfilTipo: "AUDITOR" }, 403], [{ ...admin, perfilTipo: "SUPERVISOR_TIENDA" }, 403],
   ]) {
     const x = monthlyObligationRoutes(unexpectedQuery, { session });
     assert.equal((await x.month.GET(getMonth())).status, expected);
     assert.equal((await x.month.POST(json(createInput))).status, expected);
+    assert.equal((await x.catalogue.PATCH(patchName(change))).status, expected);
     assert.equal((await x.support.GET(download(id), context(id))).status, expected);
     assert.equal((await x.support.POST(multipart(id, supportInput), context(id))).status, expected);
   }
   const x = monthlyObligationRoutes(unexpectedQuery);
   assert.equal((await x.month.POST(json(createInput, "https://otro.test"))).status, 403);
+  assert.equal((await x.catalogue.PATCH(patchName(change, "https://otro.test"))).status, 403);
   assert.equal((await x.support.POST(multipart(id, supportInput, pdf, "https://otro.test"), context(id))).status, 403);
+});
+
+test("la edición persiste entre meses y conserva el nombre y el soporte del registro anterior", async (t) => {
+  const x = await setup(t);
+  const selected = x.categories.find(category => category.id === "nomina-1");
+  const originalInput = { ...createInput, category: selected.id, concept: "" };
+  const original = await created(x, originalInput);
+  const support = await x.support.POST(multipart(original.id, supportInput), context(original.id));
+  assert.equal(support.status, 201, await support.clone().text());
+  const paid = (await support.json()).item;
+  const change = { id: selected.id, label: "Primera quincena de nómina", version: 0 };
+  const expected = { ...change, version: 1 };
+
+  const saved = await x.catalogue.PATCH(patchName(change));
+  assert.equal(saved.status, 200, await saved.clone().text());
+  assert.deepEqual(await saved.json(), { category: expected });
+  await x.applySchemaAgain();
+
+  const november = await monthView(x);
+  assert.deepEqual(november.items, [paid]);
+  assert.equal(november.items[0].concept, selected.label);
+  assert.deepEqual(november.categories, x.categories.map(
+    category => category.id === selected.id ? expected : { ...category, version: 0 },
+  ));
+  const newer = await created(x, { ...originalInput, requestId: "obligacion-qa-renombre", month: "2026-12" });
+  assert.equal(newer.category, original.category);
+  assert.equal(newer.concept, change.label);
+  assert.deepEqual(await monthView(x, "2026-12"), { items: [newer], categories: november.categories });
+
+  const replay = await x.month.POST(json(originalInput));
+  assert.equal(replay.status, 200, await replay.clone().text());
+  assert.deepEqual(await replay.json(), { item: paid });
+  const conflict = await x.month.POST(json({ ...originalInput, amount: originalInput.amount + 10 }));
+  assert.equal(conflict.status, 409);
+  const receipt = await x.support.GET(download(original.id), context(original.id));
+  assert.equal(receipt.status, 200);
+  assert.deepEqual(Buffer.from(await receipt.arrayBuffer()), pdf);
+});
+
+test("la edición valida el concepto y protege contra cambios simultáneos y reintentos", async (t) => {
+  const x = await setup(t);
+  const selected = x.categories[0];
+  const change = { id: selected.id, label: "Retención en la fuente", version: 0 };
+  for (const invalid of [
+    { id: "desconocido" }, { label: "  " }, { label: "X".repeat(161) }, { version: -1 }, { version: "0" },
+    { unrelated: true },
+  ]) {
+    const response = await x.catalogue.PATCH(patchName({ ...change, ...invalid }));
+    assert.equal(response.status, 400, await response.clone().text());
+  }
+  assert.deepEqual((await monthView(x)).categories[0], { ...selected, version: 0 });
+
+  const edits = [change, { ...change, label: "Retención mensual" }];
+  const simultaneous = await Promise.all(edits.map(edit => x.catalogue.PATCH(patchName(edit))));
+  assert.deepEqual(simultaneous.map(response => response.status).sort(), [200, 409]);
+  const winningIndex = simultaneous.findIndex(response => response.status === 200);
+  const winner = edits[winningIndex];
+  const expected = { ...winner, version: 1 };
+  assert.deepEqual(await simultaneous[winningIndex].json(), { category: expected });
+  assert.equal((await simultaneous[1 - winningIndex].json()).code, "STALE_VERSION");
+
+  const replay = await x.catalogue.PATCH(patchName(winner));
+  assert.equal(replay.status, 200, await replay.clone().text());
+  assert.deepEqual(await replay.json(), { category: expected });
+  assert.deepEqual((await monthView(x)).categories[0], expected);
+
+  const next = await x.catalogue.PATCH(patchName({ ...change, label: "Retención ajustada", version: 1 }));
+  assert.equal(next.status, 200, await next.clone().text());
+  assert.deepEqual(await next.json(), { category: { id: selected.id, label: "Retención ajustada", version: 2 } });
+  assert.equal((await x.catalogue.PATCH(patchName(winner))).status, 409);
 });
