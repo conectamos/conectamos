@@ -68,7 +68,7 @@ export function renderWorkspace(name, {canAccessInternal=true}={}) {
   if (name === "admin-delete") fixtureStates[23] = true;
   if (name === "advisor-uncertain") fixtureStates[16] = {[id]:{text:"Borrador de prueba sin resultado confirmado",file:null,quote:null,requestId:"88888888-8888-4888-8888-888888888888",version:4,locked:true,outcome:"pending",error:"Envío pendiente de confirmación."}};
   let call = 0;
-  const mockReact = {...React,useState:init => {const index=call++;return [Object.hasOwn(fixtureStates,index)?fixtureStates[index]:typeof init==="function"?init():init,()=>{}];},useEffect(){},useRef:initial=>({current:initial}),useCallback:callback=>callback};
+  const mockReact = {...React,useState:init => {const index=call++;return [Object.hasOwn(fixtureStates,index)?fixtureStates[index]:typeof init==="function"?init():init,()=>{}];},useEffect(){},useRef:initial=>({current:initial}),useEffectEvent:callback=>callback,useCallback:callback=>callback};
   const common={...modules(),react:mockReact};
   const ui = compile(`${uiRoot}crm-ui.tsx`,common);
   const imports={...common,"./crm-ui":ui,"@/lib/crm-types":constantModule};
@@ -118,6 +118,7 @@ export function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = [], 
   const hooks = { ...React, useState(initial) { const index=stateIndex++; if(!states.has(index)) states.set(index,typeof initial==="function"?initial():initial); return [states.get(index),next=>states.set(index,typeof next==="function"?next(states.get(index)):next)]; }, useRef(initial) { const index=refIndex++; return refs[index] ||= {current:initial}; }, useId(){const index=refIndex++;return (refs[index]||={current:`crm-fixture-${index}`}).current;},useEffect(callback,deps){effects[effectIndex++]={callback,deps};},useCallback(callback,deps){const index=callbackIndex++,previous=callbacks[index];if(previous&&sameDeps(previous.deps,deps))return previous.callback;callbacks[index]={callback,deps};return callback;} };
   const imports={...modules(),react:hooks,"@/lib/crm-types":constantModule,"../dashboard/_components/dashboard-icon":Icon,"@/lib/crm-photo-capture-types":compile("lib/crm-photo-capture-types.ts",{})};
   hooks.useMemo = compute => compute();
+  hooks.useEffectEvent = callback => callback;
   hooks.useLayoutEffect = hooks.useEffect;
   hooks.useSyncExternalStore = (_subscribe, getSnapshot) => getSnapshot();
   imports["@/lib/crm-quick-replies"] = compile("lib/crm-quick-replies.ts", imports);

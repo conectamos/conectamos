@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { CrmError, crmText, crmUuid } from "./crm-core";
+import { CrmError, crmDeliveryFailure, crmText, crmUuid } from "./crm-core";
 import { AttentionMetaError, createMetaAttentionAdapter, getMetaAttentionScope, validateMetaAttentionMedia, type MetaMediaDownload } from "./crm-meta";
 import type { CrmActor, CrmDetail, CrmMessage, CrmReply, CrmReplyInput } from "./crm-types";
 
@@ -32,9 +32,9 @@ type SendResult = { message: CrmMessage; uncertain: boolean; canResume?: boolean
 export function publicCrmReply(reply: CrmReply): CrmMessage {
   const sentAt = new Date(reply.acceptedAt || reply.createdAt).toISOString();
   return { id: reply.messageId||reply.id, direction: "outbound", text: reply.text, author: reply.authorName, sentAt,
-    deliveryStatus: reply.status, deliveryError: reply.errorCode ? (uncertain(reply)
+    deliveryStatus: reply.status, deliveryError: uncertain(reply)
       ? "WhatsApp aún no confirmó el resultado. Consulta este intento antes de volver a enviar."
-      : "WhatsApp no completó este envío.") : null, canReplyTo: Boolean(reply.wamid),
+      : reply.status === "failed" ? crmDeliveryFailure(reply.errorCode) : null, canReplyTo: Boolean(reply.wamid),
     ...(reply.attachment ? { attachment: { id: reply.messageId||reply.id, kind: reply.attachment.kind, mimeType: reply.attachment.mimeType,
       fileName: reply.attachment.fileName, url: `/api/crm/${reply.conversationId}/messages/${reply.messageId||reply.id}/media` } } : {}) };
 }
@@ -185,7 +185,8 @@ export function createCrmMessaging(store:CrmMessagingStore,adapter:Adapter,scope
       const signature=result&&result.status==='queued'?await signatureReply(actor,conversationId,result):null;
       const blocked=Boolean(signature&&!accepted(signature));
       return {message:result?{...publicCrmReply(result),...(blocked?{deliveryError:signature?.status==='failed'?'El mensaje con el nombre no se envió. Cancela este intento antes de preparar otro archivo.':'La identificación del archivo está pendiente de confirmación. El archivo todavía no se ha enviado.'}:{})}:null,
-        uncertain:result?uncertain(result)||blocked:false,canResume:Boolean(result?.status==='queued'&&!result.leaseToken&&(!signature||signature.status==='queued'&&!signature.leaseToken||accepted(signature))),
+        uncertain:result?uncertain(result)||blocked:false,canStartNew:result?.canStartNew===true,
+        canResume:Boolean(result?.status==='queued'&&!result.leaseToken&&(!signature||signature.status==='queued'&&!signature.leaseToken||accepted(signature))),
         canCancel:!result||Boolean(result.status==='queued'&&!result.sendStartedAt&&(!signature||signature.status==='failed'||accepted(signature)||signature.status==='queued'&&!signature.sendStartedAt))};
     },
     async resume(actor:CrmActor,conversationId:string,requestId:string):Promise<SendResult> {

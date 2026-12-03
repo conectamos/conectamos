@@ -59,6 +59,22 @@ test("un error de envío conserva el bloqueo cuando la consulta encuentra un int
   assert.match(p.html(), /<textarea[^>]*disabled=""/);
   assert.equal(p.storage.size, 1);
 });
+test("el rechazo de un nuevo intento por un envío anterior deja editable el borrador", async () => {
+  for (const code of ["UNRESOLVED_SEND", "UNCERTAIN_DUPLICATE"]) {
+    const p = workspaceWelcomeProbe({ respond: request => {
+      if (request.method === "GET") return { message: null, canCancel: true };
+      if (request.method === "DELETE") return { cancelled: true };
+      return Response.json({ error: "El envío anterior sigue pendiente de confirmación.", code }, { status: 409 });
+    } });
+    await p.submit();
+    assert.deepEqual(p.calls.filter(call => call.url.includes("/messages")).map(call => call.method), ["POST", "GET", "DELETE"]);
+    const html = p.html();
+    assert.match(html, /El envío anterior sigue pendiente de confirmación/);
+    assert.match(html, />Este texto se conserva para después<\/textarea>/);
+    assert.doesNotMatch(html, /<textarea[^>]*disabled=""|Consultar envío/);
+    assert.equal(p.storage.size, 0);
+  }
+});
 
 test("una falla de red conserva el bloqueo sin cancelar ni reenviar", async () => {
   const p = workspaceWelcomeProbe({ respond: () => { throw new Error("Red temporal"); } });
@@ -102,6 +118,45 @@ test("un fallo al continuar exige nueva consulta antes de ofrecer otra operació
   await p.click("Continuar envío");
   const html = p.html(); assert.match(html, /Red temporal/); assert.match(html, /Consultar envío/);
   assert.doesNotMatch(html, /Continuar envío|Cancelar intento/); assert.match(html, /<textarea[^>]*disabled=""/);
+});
+test("un envío que WhatsApp confirma como fallido desbloquea el borrador sin repetirlo", async () => {
+  const p = workspaceComposerProbe({ respond: () => ({ message: { ...pendingMessage, deliveryStatus: "failed", deliveryError: "WhatsApp rechazó el envío." }, uncertain: false }) });
+  await p.click("Consultar envío");
+  const html = p.html();
+  assert.match(html, /WhatsApp rechazó el envío/);
+  assert.match(html, /audio-prueba\.ogg/);
+  assert.match(html, />Texto conservado<\/textarea>/);
+  assert.doesNotMatch(html, /<textarea[^>]*disabled=""|Consultar envío|Revisar borrador/);
+  assert.equal(p.storage.size, 0);
+  assert.ok(p.calls.every(call => call.method === "GET"));
+});
+test("al reabrir un chat se consulta automáticamente su intento guardado y se conserva el bloqueo sólo si sigue incierto", async () => {
+  for (const status of ["accepted", "failed", "uncertain", "missing"]) {
+    const p = workspaceComposerProbe({ restored: true, respond: () => ({
+      message: status === "missing" ? null : { ...pendingMessage, deliveryStatus: status }, uncertain: status === "uncertain", canCancel: status === "missing",
+    }) });
+    await p.runRestore();
+    const attempts = p.calls.filter(call => call.url.includes("/messages"));
+    assert.equal(attempts.length, 1);
+    assert.match(attempts[0].url, /requestId=88888888-8888-4888-8888-888888888888$/);
+    assert.ok(p.calls.every(call => call.method === "GET"));
+    const blocked = status === "uncertain" || status === "missing";
+    assert.equal(p.storage.size, Number(blocked));
+    assert.equal(/<textarea[^>]*disabled=""/.test(p.html()), blocked);
+    assert.equal(/Cancelar intento/.test(p.html()), status === "missing");
+  }
+});
+test("un intento incierto antiguo permite redactar otro mensaje sólo tras consultar el servidor", async () => {
+  const p = workspaceComposerProbe({ respond: () => ({ message: { ...pendingMessage, deliveryStatus: "uncertain" }, uncertain: true, canStartNew: true }) });
+  assert.doesNotMatch(p.html(), /Redactar otro mensaje/);
+  await p.click("Consultar envío");
+  assert.match(p.html(), /Redactar otro mensaje/);
+  await p.click("Redactar otro mensaje");
+  const html = p.html();
+  assert.match(html, /El envío anterior sigue sin confirmarse/);
+  assert.doesNotMatch(html, /<textarea[^>]*disabled=""|audio-prueba\.ogg|Texto conservado|Consultar envío/);
+  assert.equal(p.storage.size, 0);
+  assert.ok(p.calls.every(call => call.method === "GET"));
 });
 test("plantilla conserva variables comerciales y firma de servidor de sólo lectura en la vista previa", async () => {
   const p = templateComposerProbe(), html = p.html();

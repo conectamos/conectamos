@@ -11,6 +11,32 @@ export type CrmAccessRole = "admin" | "auditor" | "advisor";
 export type CrmAccessActor = CrmActor & { role: CrmAccessRole };
 export type CrmPublicAccessActor = CrmPublicActor & { role: CrmAccessRole; canManageAdvisors: boolean; canManageQuickReplies: boolean };
 export const CRM_CONVERSION_WINDOW_DAYS = 30;
+export const CRM_REPLY_LEASE_MS = 120_000;
+
+export function crmDeliveryFailure(code: string | null): string {
+  switch (code) {
+    case "META_ACCOUNT_RATE_LIMIT":
+    case "META_RATE_LIMIT":
+      return "WhatsApp limitó temporalmente la conexión. Conserva tu borrador y vuelve a intentar en unos minutos.";
+    case "LEASE_EXPIRED_BEFORE_SEND":
+    case "ABANDONED_BEFORE_SEND":
+      return "El intento venció antes de enviarse a WhatsApp. Puedes preparar el mensaje de nuevo.";
+    case "VERSION_CONFLICT":
+      return "El chat cambió antes del envío. Actualiza la conversación y vuelve a intentar.";
+    case "WINDOW_CLOSED":
+    case "SERVICE_WINDOW_CLOSED":
+      return "La conversación ya no permite este envío. Revisa su estado y la ventana de respuesta.";
+    case "META_UNAVAILABLE":
+    case "META_TIMEOUT":
+    case "META_UPSTREAM_UNAVAILABLE":
+    case "META_TEMPORARILY_UNAVAILABLE":
+      return "La conexión con WhatsApp falló antes de confirmar el envío. Consulta el historial antes de reintentar.";
+    case "META_PERMISSION_REQUIRED":
+      return "WhatsApp rechazó los permisos de la conexión. Informa a administración.";
+    default:
+      return "WhatsApp no completó este envío.";
+  }
+}
 /** CRM-only permission: a selected profile always takes precedence over its base login. */
 export function canManageCrm(session: Session | null | undefined): boolean {
   if (!session || session.activo === false) return false;

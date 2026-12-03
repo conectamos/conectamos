@@ -74,4 +74,4 @@ export type CrmReply = { id: string; conversationId: string; requestId: string; 
   template: import("./crm-meta-templates").MetaTemplateSnapshot | null;
   status: CrmDeliveryStatus; leaseToken: string | null; leaseUntil: Date | string | null; sendStartedAt: Date | string | null;
   acceptedAt: Date | string | null; createdAt: Date | string; updatedAt: Date | string; wamid: string | null;
-  errorCode: string | null; attempts: number; userId: number; profileId: number | null; fingerprint: string };
+  errorCode: string | null; attempts: number; userId: number; profileId: number | null; fingerprint: string; canStartNew?: boolean };

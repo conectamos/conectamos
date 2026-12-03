@@ -4,7 +4,7 @@
 // from FINSERPAY's advanced Atención. Data and channel configuration stay local.
 import Image from "next/image";
 import Link from "next/link";
-import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import DashboardIcon from "../_components/dashboard-icon";
 import { CRM_STAGES, type CrmAdvisor, type CrmAssignmentPolicyInput, type CrmDetail, type CrmFilters, type CrmInbox, type CrmMessage, type CrmMutation, type CrmStage } from "@/lib/crm-types";
 import type { CrmPublicAccessActor } from "@/lib/crm-core";
@@ -29,10 +29,10 @@ import invitationStyles from "./store-invitation.module.css";
 
 type Integration = { configured: boolean; canSend: boolean; message: string; canAudio?: boolean; canTemplates?: boolean };
 type Inbox = Omit<CrmInbox, "actor"> & { actor: CrmPublicAccessActor; integration?: Integration };
-type SendResult = { message: CrmMessage | null; uncertain?: boolean; canResume?: boolean; canCancel?: boolean };
+type SendResult = { message: CrmMessage | null; uncertain?: boolean; canResume?: boolean; canCancel?: boolean; canStartNew?: boolean };
 type StoreInvitationIntent = { conversationId: string; sedeId: number };
-type Draft = { text: string; file: File | null; quote: CrmMessage | null; requestId: string | null; version: number | null; locked: boolean; outcome: "missing" | "failed" | "pending" | null; error: string; canResume: boolean; canCancel: boolean; welcomeText?: string; photoFromQr?: boolean; storeInvitationSedeId?: number };
-const emptyDraft: Draft = { text: "", file: null, quote: null, requestId: null, version: null, locked: false, outcome: null, error: "", canResume: false, canCancel: false };
+type Draft = { text: string; file: File | null; quote: CrmMessage | null; requestId: string | null; version: number | null; locked: boolean; outcome: "missing" | "pending" | null; error: string; canResume: boolean; canCancel: boolean; canStartNew?: boolean; welcomeText?: string; photoFromQr?: boolean; storeInvitationSedeId?: number; restored?: boolean };
+const emptyDraft: Draft = { text: "", file: null, quote: null, requestId: null, version: null, locked: false, outcome: null, error: "", canResume: false, canCancel: false, canStartNew: false };
 function separateText(file: File | null) { return Boolean(file && (file.type.startsWith("audio/") || file.type === "application/ogg" || file.type === "image/webp")); }
 const statusNames = { pending: "Pendiente", open: "En atención", closed: "Cerrada" };
 const filters: { value: CrmFilters["filter"]; label: string }[] = [{ value: "all", label: "Todas" }, { value: "mine", label: "Mi bandeja" }, { value: "unassigned", label: "Sin asignar" }, { value: "pending", label: "Pendientes" }, { value: "open", label: "En atención" }, { value: "closed", label: "Cerradas" }, { value: "attended", label: "Atendidas" }, { value: "unread", label: "No leídos" }, { value: "unanswered", label: "Sin responder" }];
@@ -61,6 +61,7 @@ const rejectedSendCodes = new Set([
   "INVALID_INPUT", "INVALID_MEDIA_NAME", "SIGNED_TEXT_TOO_LONG",
   "MEDIA_TOO_LARGE", "UNSUPPORTED_MEDIA", "INVALID_MEDIA_CONTENT", "INVALID_STICKER_DIMENSIONS",
   "VERSION_CONFLICT", "WINDOW_CLOSED", "WELCOME_REQUIRED", "INVALID_REPLY_CONTEXT", "STORE_INVITATION_UNAVAILABLE",
+  "UNRESOLVED_SEND", "UNCERTAIN_DUPLICATE",
 ]);
 function isRejectedSend(error: unknown): error is ApiError {
   return error instanceof ApiError && [400, 409, 413, 415].includes(error.status) && !!error.code && rejectedSendCodes.has(error.code);
@@ -109,6 +110,7 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
   const readMarkers = useRef(new Set<string>());
   const acknowledgedReads = useRef(new Map<string, string>());
   const currentQuery = useRef(queryScope), loadedQuery = useRef(queryScope);
+  const recoveryRead = useRef<AbortController | null>(null);
   currentQuery.current = queryScope;
   viewRef.current = view;
   currentDetail.current = detail;
@@ -294,7 +296,7 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
         const raw = sessionStorage.getItem(`conectamos-crm-send:${actor.key}:${id}`), saved = raw && JSON.parse(raw);
         if (saved && /^[0-9a-f-]{36}$/i.test(saved.requestId) && Number.isSafeInteger(saved.version) && saved.version > 0) {
           const storeInvitationSedeId = Number.isSafeInteger(saved.storeInvitationSedeId) && saved.storeInvitationSedeId > 0 ? saved.storeInvitationSedeId : undefined;
-          patchDraft(id, { ...emptyDraft, requestId: saved.requestId, version: saved.version, storeInvitationSedeId, locked: true, outcome: "pending", error: "Hay un envío pendiente de comprobación. Consulta su estado antes de preparar otro." });
+          patchDraft(id, { ...emptyDraft, requestId: saved.requestId, version: saved.version, storeInvitationSedeId, locked: true, restored: true, outcome: "pending", error: "Consultando un envío anterior…" });
         }
       } catch { /* Recovery remains in memory if browser storage is unavailable. */ }
     }
@@ -409,9 +411,25 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
     const invalid = validation({ ...draft, text: "", file: files[0] }); if (invalid) return invalid;
     patchDraft(id, { file: files[0], photoFromQr, error: "" }); return null;
   }
-  function recordResult(id: string, attempt: Draft, result: SendResult) {
-    const { message, uncertain = false } = result, capabilities = { canResume: result.canResume === true, canCancel: result.canCancel === true };
-    if (!message) { patchDraft(id, { ...attempt, ...capabilities, outcome: "missing", error: "El servidor aún no registra este intento. Consulta otra vez antes de preparar otro." }); return; }
+  function releaseSend(id: string, attempt: Draft, error: string) {
+    rememberSend(id, null);
+    patchDraft(id, { ...emptyDraft, text: attempt.text, file: attempt.file, quote: attempt.quote, photoFromQr: attempt.photoFromQr, welcomeText: undefined, storeInvitationSedeId: undefined, restored: false, error });
+  }
+  function recordResult(id: string, attempt: Draft, result: SendResult, options: { rejection?: string; fromStatusQuery?: boolean } = {}) {
+    const { message, uncertain = false } = result;
+    const capabilities = {
+      canResume: result.canResume === true,
+      canCancel: result.canCancel === true,
+      canStartNew: options.fromStatusQuery === true && result.canStartNew === true && message?.deliveryStatus === "uncertain",
+    };
+    if (!message) {
+      const error = capabilities.canCancel ? "El intento aún no está registrado. Puedes cancelarlo para volver a escribir." : "El servidor aún no registra este intento. Consulta otra vez antes de preparar otro.";
+      patchDraft(id, { ...attempt, ...capabilities, restored: false, outcome: "missing", error }); return;
+    }
+    if (!uncertain && message.deliveryStatus === "failed") {
+      releaseSend(id, attempt, options.rejection || message.deliveryError || "El mensaje no se envió.");
+      return;
+    }
     if (!uncertain && accepted.has(message.deliveryStatus)) {
       rememberSend(id, null);
       const remaining = attempt.welcomeText || attempt.storeInvitationSedeId !== undefined
@@ -423,20 +441,20 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
         : attempt.storeInvitationSedeId !== undefined ? "WhatsApp aceptó la invitación a tienda. La entrega se actualizará en la conversación."
         : "WhatsApp aceptó el mensaje. La entrega se actualizará en la conversación.");
     }
-    else patchDraft(id, { ...attempt, ...capabilities, outcome: message.deliveryStatus === "failed" ? "failed" : "pending", error: message.deliveryError || (message.deliveryStatus === "failed" ? "El mensaje no se envió." : "El envío sigue pendiente de confirmación. Consulta su estado antes de enviar otra vez.") });
+    else patchDraft(id, { ...attempt, ...capabilities, restored: false, outcome: "pending", error: message.deliveryError || "El envío sigue pendiente de confirmación. Consulta su estado antes de enviar otra vez." });
   }
   async function cancelSend(id: string, attempt: Draft, error = "") {
     const result = await operation(signal => api<{ cancelled?: boolean; ok?: boolean }>(`/api/crm/${encodeURIComponent(id)}/messages`, { method: "DELETE", body: JSON.stringify({ requestId: attempt.requestId }), signal }));
     if (result?.cancelled !== true && result?.ok !== true) throw new Error("No se confirmó la cancelación. Consulta el estado.");
-    rememberSend(id, null);
-    if (mounted.current && !accessBlocked.current) patchDraft(id, { ...attempt, welcomeText: undefined, storeInvitationSedeId: undefined, requestId: null, version: null, locked: false, outcome: null, error, canResume: false, canCancel: false });
+    if (mounted.current && !accessBlocked.current) releaseSend(id, attempt, error);
+    else rememberSend(id, null);
   }
   async function reconcileRejectedSend(id: string, attempt: Draft, rejection: ApiError) {
     try {
       const url = `/api/crm/${encodeURIComponent(id)}/messages?requestId=${encodeURIComponent(attempt.requestId!)}`;
       const result = await operation(signal => api<SendResult>(url, { signal }));
       if (!mounted.current || accessBlocked.current) return true;
-      if (result.message) recordResult(id, attempt, result);
+      if (result.message) recordResult(id, attempt, result, { rejection: rejection.message, fromStatusQuery: true });
       else if (result.canCancel === true) await cancelSend(id, attempt, rejection.message);
       else return false;
       if (selectedRef.current === id) await loadDetail(id, true);
@@ -469,15 +487,55 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
   async function resolveSend(action: "query" | "resume" | "cancel" = "query") {
     if (!selected || locked.current || !draft.locked || !draft.requestId) return;
     if (action === "resume" && !draft.canResume || action === "cancel" && !draft.canCancel) return;
+    recoveryRead.current?.abort();
     const id = selected, attempt = draft; locked.current = true; setBusy(true);
-    if (action !== "query") patchDraft(id, { canResume: false, canCancel: false });
+    if (action !== "query") patchDraft(id, { canResume: false, canCancel: false, canStartNew: false });
     try {
       const url = `/api/crm/${encodeURIComponent(id)}/messages?requestId=${encodeURIComponent(attempt.requestId!)}`;
       if (action === "cancel") await cancelSend(id, attempt);
-      else { const result = await operation(signal => api<SendResult>(action === "resume" ? `/api/crm/${encodeURIComponent(id)}/messages` : url, action === "resume" ? { method: "POST", body: JSON.stringify({ action: "resume", requestId: attempt.requestId }), signal } : { signal }), action === "resume" ? 60000 : 30000); if (mounted.current) recordResult(id, attempt, result); }
+      else { const result = await operation(signal => api<SendResult>(action === "resume" ? `/api/crm/${encodeURIComponent(id)}/messages` : url, action === "resume" ? { method: "POST", body: JSON.stringify({ action: "resume", requestId: attempt.requestId }), signal } : { signal }), action === "resume" ? 60000 : 30000); if (mounted.current) recordResult(id, attempt, result, { fromStatusQuery: action === "query" }); }
       if (mounted.current) await Promise.all([loadInbox(true), selectedRef.current === id ? loadDetail(id, true) : Promise.resolve()]);
-    } catch (failure) { if (mounted.current && !handleAccess(failure)) patchDraft(id, { ...attempt, canResume: false, canCancel: false, error: `${errorText(failure)} Consulta el estado antes de continuar.` }); }
+    } catch (failure) {
+      if (!mounted.current || handleAccess(failure)) return;
+      if (action === "resume" && isRejectedSend(failure) && await reconcileRejectedSend(id, attempt, failure)) return;
+      patchDraft(id, { ...attempt, restored: false, canResume: false, canCancel: false, canStartNew: false, error: `${errorText(failure)} Consulta el estado antes de continuar.` });
+    }
     finally { locked.current = false; if (mounted.current) setBusy(false); }
+  }
+  const checkRestoredSend = useEffectEvent(async (id: string, attempt: Draft, signal: AbortSignal) => {
+    const current = () => !signal.aborted && mounted.current && selectedRef.current === id && !locked.current && !accessBlocked.current;
+    if (!current()) return;
+    const read = new AbortController();
+    const stop = () => read.abort();
+    signal.addEventListener("abort", stop, { once: true });
+    const timeout = setTimeout(stop, 12000);
+    try {
+      const url = `/api/crm/${encodeURIComponent(id)}/messages?requestId=${encodeURIComponent(attempt.requestId!)}`;
+      const result = await api<SendResult>(url, { signal: read.signal });
+      if (!current()) return;
+      recordResult(id, attempt, result, { fromStatusQuery: true });
+      if (result.message && !result.uncertain && (result.message.deliveryStatus === "failed" || accepted.has(result.message.deliveryStatus))) void loadDetail(id, true);
+    } catch (failure) {
+      if (current() && !handleAccess(failure)) patchDraft(id, { restored: false, error: "No se pudo consultar el envío anterior. Usa Consultar envío para verificarlo." });
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", stop);
+    }
+  });
+  useEffect(() => {
+    if (!selected || !draft.restored || !draft.requestId || busy) return;
+    const controller = new AbortController();
+    recoveryRead.current = controller;
+    void checkRestoredSend(selected, draft, controller.signal);
+    return () => {
+      controller.abort();
+      if (recoveryRead.current === controller) recoveryRead.current = null;
+    };
+  }, [selected, draft, busy]);
+  function startDifferentMessage() {
+    if (!selected || selectedRef.current !== selected || locked.current || accessBlocked.current || !draft.canStartNew || !canReply || currentDetail.current?.welcome) return;
+    recoveryRead.current?.abort();
+    releaseSend(selected, emptyDraft, "El envío anterior sigue sin confirmarse. Escribe un mensaje diferente.");
   }
   function conversationDeleted(id: string) {
     rememberSend(id, null);
@@ -554,7 +612,7 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
                 {detail && currentActor.central && detail.permissions.canDelete && <DeleteConversation key={`${actor.key}:${selected}`} actorKey={actor.key} detail={detail} canDelete={currentActor.central && detail.permissions.canDelete} disabled={busy || draft.locked} deleted={conversationDeleted} denied={handleBoardDenied} checked={refresh} lockChanged={setDeletionLock} />}
               </div>
             </header>
-            {detailError && <p className={styles.errorText} role="alert">{detailError}</p>}{detailLoading && !detail ? <p className={styles.empty} role="status">Cargando historial…</p> : !detail ? <div className={styles.empty}><p>No se pudo abrir esta conversación.</p><Button variant="secondary" onClick={() => void loadDetail(selected)}>Reintentar</Button></div> : <><div className={styles.chatInfo}><span>{statusNames[detail.conversation.status]} · {detail.conversation.assigneeName || "Sin asignar"}</span>{detail.conversation.waitingSince && <span>Espera desde {date(detail.conversation.waitingSince)}</span>}</div><div ref={messages} className={styles.messages} role="log" aria-label="Mensajes" onScroll={event => { const el = event.currentTarget; followLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100; if (followLatest.current) markVisibleRead(); }}>{detail.historyTruncated && <p className={styles.historyNotice}>Se muestra la parte más reciente del historial.</p>}{!detail.messages.length && <p className={styles.empty}>Todavía no hay mensajes en esta conversación.</p>}{detail.messages.map((message, index) => <Fragment key={message.id}>{(index === 0 || messageDay(message.sentAt) !== messageDay(detail.messages[index - 1].sentAt)) && <p className={styles.day}>{messageDay(message.sentAt)}</p>}<article className={`${styles.message} ${message.direction === "outbound" ? styles.outbound : ""}`}><MessageBody message={message} openImage={setViewer} /><footer><time dateTime={message.sentAt}>{date(message.sentAt, true)}</time>{message.direction === "outbound" && <span title={message.deliveryError || deliveryNames[message.deliveryStatus]}>{deliveryNames[message.deliveryStatus] || message.deliveryStatus}</span>}{message.canReplyTo && canReply && <button type="button" disabled={busy || draft.locked} onClick={() => patchDraft(selected, { quote: message })} aria-label="Responder a este mensaje">Responder</button>}</footer></article></Fragment>)}</div><form className={styles.composer} onSubmit={event => { event.preventDefault(); void send(false, Boolean(detail.welcome)); }}>{!canReply && <p className={styles.blocked} role="status">{detail.messaging.reason || "La ventana de 24 horas terminó. Se requiere una plantilla aprobada para volver a contactar."}</p>}{detail.welcome && canReply && <details className={styles.welcomePreview}><summary>Vista previa de la bienvenida</summary><p>{detail.welcome.text}</p></details>}{draft.quote && <div className={styles.quote}><div><strong>Respondiendo a {draft.quote.author || detail.conversation.name}</strong><span>{draft.quote.text || draft.quote.attachment?.fileName || "Archivo"}</span></div><Button variant="ghost" aria-label="Cancelar respuesta" disabled={busy || draft.locked} onClick={() => patchDraft(selected, { quote: null })}><DashboardIcon name="close" /></Button></div>}{separateText(draft.file) && draft.text.trim() && <p className={styles.muted}>El texto se conservará como borrador para enviarlo después del audio o sticker.</p>}{draft.file && <FilePreview file={draft.file} remove={() => patchDraft(selected, { file: null, photoFromQr: false })} disabled={busy || draft.locked} />}{draft.error && <p className={styles.errorText} role="alert">{draft.error}</p>}{!draft.locked && validation(draft) && (draft.text || draft.file) && <p className={styles.errorText}>{validation(draft)}</p>}{draft.photoFromQr && draft.file && canReply && !draft.locked && (detail.welcome || !validation(draft)) && <p className={styles.muted} role="status">{detail.welcome ? "Foto lista. Envía la bienvenida para continuar." : "Foto lista. Pulsa Enter para enviar."}</p>}<label htmlFor="crm-reply" className={styles.srOnly}>Mensaje para el cliente</label><div className={`${styles.composerRow} ${styles.individualComposerRow}`} data-audio={Boolean(inbox?.integration?.canAudio)}><ComposerActions disabled={busy || draft.locked} emojiDisabled={!canReply} onEmoji={emoji => patchDraft(selected, { text: `${draft.text}${emoji}` })} attachments={reveal => <><label className={`${styles.attach} ${!canReply || busy || draft.locked ? styles.disabled : ""}`}><DashboardIcon name="document-add" />Adjuntar archivo<input type="file" accept={supportedTypes.join(",")} disabled={!canReply || busy || draft.locked} onChange={event => { const file = event.target.files?.[0]; if (file) { const error = receiveFiles([file]); if (error) patchDraft(selected, { error }); } event.target.value = ""; }} /></label><DesktopCamera key={`desktop-camera:${selected}`} conversationId={selected} disabled={!canReply || busy || draft.locked || Boolean(draft.file)} onUse={file => selectedRef.current === selected ? receiveFiles([file], true) : "Vuelve a abrir el chat donde tomaste la foto."} /><PhotoCapture key={`camera:${selected}`} kind="conversation" targetId={selected} sessions={photoSessions.current} disabled={!canReply || busy || draft.locked || Boolean(draft.file)} onRecovery={reveal} onUse={file => selectedRef.current === selected ? receiveFiles([file], true) : "Vuelve a abrir el chat donde tomaste la foto."} /></>} replies={<><label className={styles.quickReply}><span className={styles.srOnly}>Insertar respuesta rápida</span><select disabled={!canReply || busy || draft.locked || !inbox?.quickReplies.length} value="" onChange={event => { const reply = inbox?.quickReplies.find(item => item.id === event.target.value); if (reply) patchDraft(selected, { text: `${draft.text}${draft.text ? "\n" : ""}${renderCrmQuickReply(reply.text, currentActor.name)}` }); }}><option value="">Respuestas rápidas</option>{inbox?.quickReplies.map(item => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label>{inbox?.integration?.canTemplates && <TemplateComposer key={`${actor.key}:${selected}`} actorKey={actor.key} detail={detail} disabled={busy || draft.locked || Boolean(detail.welcome)} sent={() => { void loadInbox(true); if (selectedRef.current) void loadDetail(selectedRef.current, true); }} denied={message => clearAccess(message, true)} busyChanged={value => { locked.current = value; setBusy(value); }} />}</>} /><textarea id="crm-reply" rows={1} value={draft.text} maxLength={draft.file && !separateText(draft.file) ? 1024 : 4096} placeholder={canReply ? "Escribe un mensaje…" : "El envío no está disponible"} disabled={!canReply || busy || draft.locked} onChange={event => patchDraft(selected, { text: event.target.value, error: "" })} onKeyDown={canReply && !busy && !draft.locked && !detail.welcome && draft.photoFromQr && draft.file && !validation(draft) ? submitCrmPhotoOnEnter : undefined} onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); const error = receiveFiles(Array.from(event.clipboardData.files)); if (error) patchDraft(selected, { error }); } }} /><ComposerTools key={selected} inline emojiAvailable={false} audioAvailable={Boolean(inbox?.integration?.canAudio)} conversationId={selected} disabled={!canReply || busy || draft.locked} audioDisabled={Boolean(draft.file)} onAudio={file => patchDraft(selected, { file, photoFromQr: false, error: "" })} onEmoji={emoji => patchDraft(selected, { text: `${draft.text}${emoji}` })} /><Button type="submit" disabled={!canReply || busy || draft.locked || !detail.welcome && Boolean(validation(draft))}><DashboardIcon name="send" /><span>{busy ? "Enviando…" : detail.welcome ? "Enviar bienvenida" : "Enviar"}</span></Button></div>{draft.locked && <div className={styles.recovery}><Button variant="secondary" disabled={busy} onClick={() => void resolveSend()}>Consultar envío</Button>{draft.canResume && <Button variant="secondary" disabled={busy} onClick={() => void resolveSend("resume")}>Continuar envío</Button>}{draft.canCancel && <Button variant="ghost" disabled={busy} onClick={() => void resolveSend("cancel")}>Cancelar intento</Button>}{draft.outcome === "missing" && (draft.file || draft.text.trim() || draft.welcomeText || draft.storeInvitationSedeId !== undefined) && <Button variant="secondary" disabled={busy || !canReply} onClick={() => void send(true)}>Reintentar mismo envío</Button>}{draft.outcome === "failed" && <Button variant="secondary" disabled={busy} onClick={() => { rememberSend(selected, null); patchDraft(selected, { welcomeText: undefined, storeInvitationSedeId: undefined, requestId: null, version: null, locked: false, outcome: null, error: "" }); }}>Revisar borrador</Button>}</div>}</form></>}</>}
+            {detailError && <p className={styles.errorText} role="alert">{detailError}</p>}{detailLoading && !detail ? <p className={styles.empty} role="status">Cargando historial…</p> : !detail ? <div className={styles.empty}><p>No se pudo abrir esta conversación.</p><Button variant="secondary" onClick={() => void loadDetail(selected)}>Reintentar</Button></div> : <><div className={styles.chatInfo}><span>{statusNames[detail.conversation.status]} · {detail.conversation.assigneeName || "Sin asignar"}</span>{detail.conversation.waitingSince && <span>Espera desde {date(detail.conversation.waitingSince)}</span>}</div><div ref={messages} className={styles.messages} role="log" aria-label="Mensajes" onScroll={event => { const el = event.currentTarget; followLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100; if (followLatest.current) markVisibleRead(); }}>{detail.historyTruncated && <p className={styles.historyNotice}>Se muestra la parte más reciente del historial.</p>}{!detail.messages.length && <p className={styles.empty}>Todavía no hay mensajes en esta conversación.</p>}{detail.messages.map((message, index) => <Fragment key={message.id}>{(index === 0 || messageDay(message.sentAt) !== messageDay(detail.messages[index - 1].sentAt)) && <p className={styles.day}>{messageDay(message.sentAt)}</p>}<article className={`${styles.message} ${message.direction === "outbound" ? styles.outbound : ""}`}><MessageBody message={message} openImage={setViewer} /><footer><time dateTime={message.sentAt}>{date(message.sentAt, true)}</time>{message.direction === "outbound" && <span title={message.deliveryError || deliveryNames[message.deliveryStatus]}>{deliveryNames[message.deliveryStatus] || message.deliveryStatus}</span>}{message.canReplyTo && canReply && <button type="button" disabled={busy || draft.locked} onClick={() => patchDraft(selected, { quote: message })} aria-label="Responder a este mensaje">Responder</button>}</footer></article></Fragment>)}</div><form className={styles.composer} onSubmit={event => { event.preventDefault(); void send(false, Boolean(detail.welcome)); }}>{!canReply && <p className={styles.blocked} role="status">{detail.messaging.reason || "La ventana de 24 horas terminó. Se requiere una plantilla aprobada para volver a contactar."}</p>}{detail.welcome && canReply && <details className={styles.welcomePreview}><summary>Vista previa de la bienvenida</summary><p>{detail.welcome.text}</p></details>}{draft.quote && <div className={styles.quote}><div><strong>Respondiendo a {draft.quote.author || detail.conversation.name}</strong><span>{draft.quote.text || draft.quote.attachment?.fileName || "Archivo"}</span></div><Button variant="ghost" aria-label="Cancelar respuesta" disabled={busy || draft.locked} onClick={() => patchDraft(selected, { quote: null })}><DashboardIcon name="close" /></Button></div>}{separateText(draft.file) && draft.text.trim() && <p className={styles.muted}>El texto se conservará como borrador para enviarlo después del audio o sticker.</p>}{draft.file && <FilePreview file={draft.file} remove={() => patchDraft(selected, { file: null, photoFromQr: false })} disabled={busy || draft.locked} />}{draft.error && <p className={styles.errorText} role="alert">{draft.error}</p>}{!draft.locked && validation(draft) && (draft.text || draft.file) && <p className={styles.errorText}>{validation(draft)}</p>}{draft.photoFromQr && draft.file && canReply && !draft.locked && (detail.welcome || !validation(draft)) && <p className={styles.muted} role="status">{detail.welcome ? "Foto lista. Envía la bienvenida para continuar." : "Foto lista. Pulsa Enter para enviar."}</p>}<label htmlFor="crm-reply" className={styles.srOnly}>Mensaje para el cliente</label><div className={`${styles.composerRow} ${styles.individualComposerRow}`} data-audio={Boolean(inbox?.integration?.canAudio)}><ComposerActions disabled={busy || draft.locked} emojiDisabled={!canReply} onEmoji={emoji => patchDraft(selected, { text: `${draft.text}${emoji}` })} attachments={reveal => <><label className={`${styles.attach} ${!canReply || busy || draft.locked ? styles.disabled : ""}`}><DashboardIcon name="document-add" />Adjuntar archivo<input type="file" accept={supportedTypes.join(",")} disabled={!canReply || busy || draft.locked} onChange={event => { const file = event.target.files?.[0]; if (file) { const error = receiveFiles([file]); if (error) patchDraft(selected, { error }); } event.target.value = ""; }} /></label><DesktopCamera key={`desktop-camera:${selected}`} conversationId={selected} disabled={!canReply || busy || draft.locked || Boolean(draft.file)} onUse={file => selectedRef.current === selected ? receiveFiles([file], true) : "Vuelve a abrir el chat donde tomaste la foto."} /><PhotoCapture key={`camera:${selected}`} kind="conversation" targetId={selected} sessions={photoSessions.current} disabled={!canReply || busy || draft.locked || Boolean(draft.file)} onRecovery={reveal} onUse={file => selectedRef.current === selected ? receiveFiles([file], true) : "Vuelve a abrir el chat donde tomaste la foto."} /></>} replies={<><label className={styles.quickReply}><span className={styles.srOnly}>Insertar respuesta rápida</span><select disabled={!canReply || busy || draft.locked || !inbox?.quickReplies.length} value="" onChange={event => { const reply = inbox?.quickReplies.find(item => item.id === event.target.value); if (reply) patchDraft(selected, { text: `${draft.text}${draft.text ? "\n" : ""}${renderCrmQuickReply(reply.text, currentActor.name)}` }); }}><option value="">Respuestas rápidas</option>{inbox?.quickReplies.map(item => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label>{inbox?.integration?.canTemplates && <TemplateComposer key={`${actor.key}:${selected}`} actorKey={actor.key} detail={detail} disabled={busy || draft.locked || Boolean(detail.welcome)} sent={() => { void loadInbox(true); if (selectedRef.current) void loadDetail(selectedRef.current, true); }} denied={message => clearAccess(message, true)} busyChanged={value => { locked.current = value; setBusy(value); }} />}</>} /><textarea id="crm-reply" rows={1} value={draft.text} maxLength={draft.file && !separateText(draft.file) ? 1024 : 4096} placeholder={canReply ? "Escribe un mensaje…" : "El envío no está disponible"} disabled={!canReply || busy || draft.locked} onChange={event => patchDraft(selected, { text: event.target.value, error: "" })} onKeyDown={canReply && !busy && !draft.locked && !detail.welcome && draft.photoFromQr && draft.file && !validation(draft) ? submitCrmPhotoOnEnter : undefined} onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); const error = receiveFiles(Array.from(event.clipboardData.files)); if (error) patchDraft(selected, { error }); } }} /><ComposerTools key={selected} inline emojiAvailable={false} audioAvailable={Boolean(inbox?.integration?.canAudio)} conversationId={selected} disabled={!canReply || busy || draft.locked} audioDisabled={Boolean(draft.file)} onAudio={file => patchDraft(selected, { file, photoFromQr: false, error: "" })} onEmoji={emoji => patchDraft(selected, { text: `${draft.text}${emoji}` })} /><Button type="submit" disabled={!canReply || busy || draft.locked || !detail.welcome && Boolean(validation(draft))}><DashboardIcon name="send" /><span>{busy ? "Enviando…" : detail.welcome ? "Enviar bienvenida" : "Enviar"}</span></Button></div>{draft.locked && <div className={styles.recovery}><Button variant="secondary" disabled={busy} onClick={() => void resolveSend()}>Consultar envío</Button>{draft.canResume && <Button variant="secondary" disabled={busy} onClick={() => void resolveSend("resume")}>Continuar envío</Button>}{draft.canCancel && <Button variant="ghost" disabled={busy} onClick={() => void resolveSend("cancel")}>Cancelar intento</Button>}{draft.canStartNew && canReply && !detail.welcome && <Button variant="secondary" disabled={busy} onClick={startDifferentMessage}>Redactar otro mensaje</Button>}{draft.outcome === "missing" && (draft.file || draft.text.trim() || draft.welcomeText || draft.storeInvitationSedeId !== undefined) && <Button variant="secondary" disabled={busy || !canReply} onClick={() => void send(true)}>Reintentar mismo envío</Button>}</div>}</form></>}</>}
         </section>
         <aside id="crm-contact-panel" className={styles.contact} aria-label="Ficha del cliente" hidden={!showContact} data-open={showContact}><header><Button variant="ghost" className={styles.contactClose} aria-label="Volver al chat" title="Cerrar ficha" onClick={() => { setShowContact(false); document.querySelector<HTMLButtonElement>('[aria-controls="crm-contact-panel"]')?.focus(); }}><DashboardIcon name="close" /></Button><span className={styles.contactHeadingIcon}><DashboardIcon name="user" /></span><div><h2>Ficha del cliente</h2><p>Información y seguimiento</p></div></header>{detail ? <ContactPanel key={detail.conversation.id} detail={detail} team={inbox?.team || []} tagOptions={inbox?.tagOptions || []} tagOptionsError={inbox?.tagOptionsError || null} tagOptionsLoading={loading || !inbox?.schemaReady} retryTagOptions={() => void loadInbox()} busy={busy} mutate={mutate} /> : <p className={styles.empty}>Selecciona una conversación para consultar su ficha.</p>}</aside>
       </section>}

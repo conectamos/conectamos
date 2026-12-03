@@ -111,6 +111,96 @@ test("only GET retries a transient provider response",async()=>{
   let attempt=0;const mock=transport(url=>url.pathname.endsWith(`/${config.CRM_WHATSAPP_PHONE_NUMBER_ID}`)&&++attempt===1?json({error:{code:2}},503):undefined);
   await adapter({fetch:mock.fetch}).verifyConnection();assert.equal(attempt,2);assert.equal(mock.calls.filter(c=>c.init.method==="POST").length,0);
 });
+test("recent verified identity survives a WABA quota response and backs off without skipping send authorization",async()=>{
+  let current=instant,throttled=false,authorized=0;
+  const mock=transport((url,init)=>init.method==="GET"&&throttled
+    ?new Response(JSON.stringify({error:{code:80008,message:"private quota diagnostics"}}),{status:400,headers:{"Retry-After":"120"}})
+    :undefined);
+  const a=adapter({fetch:mock.fetch,now:()=>current}),reads=()=>mock.calls.filter(c=>c.init.method==="GET").length;
+  const send=()=>a.sendText(input,async()=>{authorized++;});
+  await a.verifyConnection();
+  current+=299_999;await a.verifyConnection();assert.equal(reads(),2);
+  current++;throttled=true;
+  await Promise.all([a.verifyConnection(),a.verifyConnection(),send()]);
+  assert.equal(reads(),4);assert.equal(authorized,1);
+  current+=119_999;assert.equal((await send()).providerMessageId,receipt);
+  assert.equal(reads(),4);assert.equal(authorized,2);
+  current++;
+  await send();assert.equal(reads(),6);assert.equal(authorized,3);
+  current=instant+900_000;
+  await assert.rejects(send(),error=>error.code==="META_ACCOUNT_RATE_LIMIT"&&!error.message.includes("private"));
+  assert.equal(authorized,3);assert.equal(mock.calls.filter(c=>c.init.method==="POST").length,3);
+});
+test("cold, wrong-scope and permanently denied verification never use a WABA quota fallback",async()=>{
+  for(const denial of ["cold","wrong-phone","wrong-membership","permission"]){
+    let current=instant,degraded=denial==="cold";
+    const mock=transport(url=>{
+      if(!degraded)return;
+      const membership=url.pathname.endsWith("/phone_numbers");
+      if(denial==="wrong-phone"&&!membership)return json({id:config.CRM_WHATSAPP_PHONE_NUMBER_ID,display_phone_number:"+12025550199"});
+      if(denial==="wrong-membership"&&membership)return json({data:[]});
+      if(denial==="permission"&&membership)return json({error:{code:190}},400);
+      return json({error:{code:80008}},400);
+    });
+    const a=adapter({fetch:mock.fetch,now:()=>current});
+    if(!degraded)await a.verifyConnection();
+    if(denial==="cold")await assert.rejects(a.verifyConnection(),{code:"META_ACCOUNT_RATE_LIMIT"});
+    current+=300_000;degraded=true;
+    const expected=denial==="cold"?"META_ACCOUNT_RATE_LIMIT":denial==="permission"?"META_PERMISSION_REQUIRED":"META_SCOPE_MISMATCH";
+    await assert.rejects(a.sendText(input,async()=>assert.fail("beforeSend reached without verified identity")),{code:expected});
+    assert.equal(mock.calls.filter(c=>c.init.method==="POST").length,0);
+  }
+});
+test("verification never falls back for an invalid TLS certificate or switched private config",async()=>{
+  let current=instant,failure=false;
+  const env={...config};
+  const mock=transport(url=>{
+    if(failure&&url.pathname.endsWith("/phone_numbers"))throw Object.assign(new TypeError("invalid TLS"),{cause:{code:"CERT_HAS_EXPIRED"}});
+    if(url.pathname.endsWith("/300000000020/phone_numbers"))return json({error:{code:80008}},400);
+  });
+  const a=adapter({env,fetch:mock.fetch,now:()=>current});
+  await a.verifyConnection();
+  env.CRM_WHATSAPP_BUSINESS_ACCOUNT_ID="300000000020";
+  await assert.rejects(a.verifyConnection(),{code:"META_ACCOUNT_RATE_LIMIT"});
+  env.CRM_WHATSAPP_BUSINESS_ACCOUNT_ID=config.CRM_WHATSAPP_BUSINESS_ACCOUNT_ID;
+  current+=300_000;failure=true;
+  await assert.rejects(a.verifyConnection(),{code:"META_UNAVAILABLE"});
+});
+test("a known temporary network failure reuses a verified line but never authorizes a cold cache",async()=>{
+  let current=instant,disconnected=false;
+  const mock=transport((url,init)=>{
+    if(disconnected&&init.method==="GET")throw Object.assign(new TypeError("provider reset"),{cause:{code:"ECONNRESET"}});
+  });
+  const options={fetch:mock.fetch,now:()=>current,timeoutMs:100};
+  const warmed=adapter(options);
+  await warmed.verifyConnection();
+  current+=300_000;disconnected=true;
+  assert.equal((await warmed.sendText(input,async()=>{})).providerMessageId,receipt);
+  await assert.rejects(adapter(options).sendText(input,async()=>{}),{code:"META_TEMPORARILY_UNAVAILABLE"});
+  assert.equal(mock.calls.filter(c=>c.init.method==="POST").length,1);
+});
+test("a provider permission rejection invalidates an otherwise recent cached identity",async()=>{
+  let revoked=false;
+  const mock=transport((url,init)=>{
+    if(init.method==="POST")return json({error:{code:190}},400);
+    if(revoked)return json({error:{code:80008}},400);
+  });
+  const a=adapter({fetch:mock.fetch});
+  await a.verifyConnection();
+  await assert.rejects(a.sendText(input,async()=>{}),{code:"META_PERMISSION_REQUIRED",uncertain:false});
+  revoked=true;
+  await assert.rejects(a.sendText(input,async()=>assert.fail("stale proof was used")), {code:"META_ACCOUNT_RATE_LIMIT"});
+  assert.equal(mock.calls.filter(c=>c.init.method==="POST").length,1);
+});
+test("send rejection and authorization changes do not retry a provider POST",async()=>{
+  const env={...config};let limited=true;
+  const mock=transport((url,init)=>init.method==="POST"&&limited?json({error:{code:80008}},400):undefined);
+  const a=adapter({env,fetch:mock.fetch});
+  await assert.rejects(a.sendText(input,async()=>{}),error=>error.code==="META_ACCOUNT_RATE_LIMIT"&&!error.uncertain);
+  limited=false;
+  await assert.rejects(a.sendText(input,async()=>{env.CRM_WHATSAPP_BUSINESS_ACCOUNT_ID="300000000020";}),{code:"META_SCOPE_CONFIG"});
+  assert.equal(mock.calls.filter(c=>c.init.method==="POST").length,1);
+});
 test("media requires actual file signatures, allowed MIME, matching extension and bounded size",()=>{
   const pdf=Buffer.from("%PDF-1.7\nfixture\n%%EOF\n");assert.equal(validateMetaAttentionMedia({bytes:pdf,mimeType:"application/pdf",fileName:"prueba.pdf"}).kind,"document");
   assert.throws(()=>validateMetaAttentionMedia({bytes:Buffer.from("<script>evil</script>"),mimeType:"application/pdf",fileName:"prueba.pdf"}),{code:"INVALID_MEDIA_CONTENT"});

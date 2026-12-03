@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import prisma from "@/lib/prisma";
-import { assertCrmActor, CrmError, crmTag, crmText, crmUuid, parseCrmAssignmentPolicy, parseCrmMutation, publicCrmActor, CRM_CONVERSION_WINDOW_DAYS } from "./crm-core";
+import { assertCrmActor, CrmError, crmDeliveryFailure, crmTag, crmText, crmUuid, parseCrmAssignmentPolicy, parseCrmMutation, publicCrmActor, CRM_CONVERSION_WINDOW_DAYS, CRM_REPLY_LEASE_MS } from "./crm-core";
 import type { CrmAccessRole } from "./crm-core";
 import { CRM_STAGES } from "./crm-types";
 import type { CrmActor, CrmAdvisor, CrmAdvisorCandidate, CrmAssignmentPolicy, CrmAssignmentPolicyInput, CrmBoard, CrmBoardColumn, CrmStage, CrmConversation, CrmDeleteInput, CrmDetail, CrmFilters, CrmInbox, CrmMessage, CrmMutation, CrmQuickReply, CrmReply, CrmReplyAttachment, CrmReplyInput, CrmTagOption } from "./crm-types";
@@ -82,7 +82,7 @@ function serializeConversation(row:ConversationRow):CrmConversation {
 }
 function serializeMessage(row:MessageRow):CrmMessage {
   return {id:row.id,direction:row.direction,text:row.text,author:row.author,sentAt:iso(row.sentAt),deliveryStatus:row.deliveryStatus,
-    deliveryError:row.deliveryStatus==="uncertain"?"Envío pendiente de confirmación. No lo reenvíes.":row.deliveryStatus==="failed"?"No fue posible enviar este mensaje.":null,
+    deliveryError:row.deliveryStatus==="uncertain"?"Envío pendiente de confirmación. No lo reenvíes.":row.deliveryStatus==="failed"?crmDeliveryFailure(row.errorCode):null,
     canReplyTo:Boolean(row.wamid&&!['queued','sending','failed','uncertain'].includes(row.deliveryStatus)),
     ...(row.attachment?{attachment:{id:row.id,kind:row.attachment.kind,mimeType:row.attachment.mimeType,fileName:row.attachment.fileName,
       url:`/api/crm/${row.conversationId}/messages/${row.id}/media`}}:{})};
@@ -274,6 +274,21 @@ async function assignmentTarget(tx:CrmDb,profileId:number) {
 async function cancelUnsent(tx:CrmDb,id:string,at:Date,code:string) {
   await tx.$queryRawUnsafe(`WITH cancelled AS (UPDATE "CrmReply" SET status='failed',"errorCode"=$3,"leaseToken"=NULL,"leaseUntil"=NULL,"updatedAt"=$2::timestamptz WHERE "conversationId"=$1::uuid AND status='queued' AND "sendStartedAt" IS NULL RETURNING "messageId")
     UPDATE "CrmMessage" m SET "deliveryStatus"='failed',"errorCode"=$3 FROM cancelled WHERE m.id=cancelled."messageId" RETURNING m.id`,id,at,code);
+}
+// Call with the conversation locked so a late delivery callback cannot race recovery.
+async function settleExpiredReplyLeases(tx:CrmDb,conversationId:string,at:Date,replyId:string|null,abandonIdle=false) {
+  await tx.$queryRawUnsafe(`WITH expired AS (
+    UPDATE "CrmReply" SET status=CASE WHEN "sendStartedAt" IS NULL THEN 'failed' ELSE 'uncertain' END,
+      "errorCode"=CASE WHEN "sendStartedAt" IS NOT NULL THEN 'LEASE_EXPIRED_AFTER_SEND'
+        WHEN "leaseUntil" IS NULL THEN 'ABANDONED_BEFORE_SEND' ELSE 'LEASE_EXPIRED_BEFORE_SEND' END,
+      "leaseToken"=NULL,"leaseUntil"=NULL,"updatedAt"=$2::timestamptz
+    WHERE "conversationId"=$1::uuid AND ($3::uuid IS NULL OR id=$3::uuid) AND status IN ('queued','sending')
+      AND ("leaseUntil"<=$2::timestamptz OR ($4::boolean AND status='queued' AND "leaseUntil" IS NULL
+        AND "sendStartedAt" IS NULL AND "createdAt"<=$5::timestamptz))
+    RETURNING "messageId",status,"errorCode"
+  )
+  UPDATE "CrmMessage" m SET "deliveryStatus"=expired.status,"errorCode"=expired."errorCode"
+  FROM expired WHERE m.id=expired."messageId" RETURNING m.id`,conversationId,at,replyId,abandonIdle,new Date(at.getTime()-CRM_REPLY_LEASE_MS));
 }
 async function quickReplies(tx:CrmDb):Promise<CrmQuickReply[]> {
   const rows=await tx.$queryRawUnsafe<(Omit<CrmQuickReply,"approvedAt">&{approvedAt:Date|string})[]>(`SELECT id,title,text,"approvedBy","approvedAt" FROM "CrmQuickReply" WHERE active=true ORDER BY title,id LIMIT 200`);
@@ -639,14 +654,23 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         const fingerprint=fingerprintFor(text);
         if(prior){if(prior.fingerprint!==fingerprint)throw new CrmError("El intento de envío ya contiene otros datos.",409,"IDEMPOTENCY_CONFLICT");return serializeReply(prior);}
         if(c.version!==input.version)throw new CrmError("La conversación cambió. Actualiza antes de enviar.",409,"VERSION_CONFLICT");
-        const can=capability(c,now());if(c.status==='closed'||!can.canReply&&!input.template)throw new CrmError(can.reason!,409,"WINDOW_CLOSED");
-        const [unresolved]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmReply" WHERE "conversationId"=$1::uuid AND status IN ('queued','sending','uncertain') LIMIT 1`,conversationId);
+        const at=now(),can=capability(c,at);if(c.status==='closed'||!can.canReply&&!input.template)throw new CrmError(can.reason!,409,"WINDOW_CLOSED");
+        await settleExpiredReplyLeases(tx,conversationId,at,null,true);
+        // An older unknown outcome remains reconcilable, without blocking a distinct new message.
+        const [unresolved]=await tx.$queryRawUnsafe<{agedDuplicate:boolean}[]>(`SELECT
+          status='uncertain' AND COALESCE("sendStartedAt","createdAt")<=$2::timestamptz AS "agedDuplicate"
+          FROM "CrmReply" WHERE "conversationId"=$1::uuid
+          AND (status IN ('queued','sending') OR (status='uncertain' AND (
+            COALESCE("sendStartedAt","createdAt")>$2::timestamptz
+            OR (text=$3 AND (attachment->>'sha256') IS NOT DISTINCT FROM $4::text))))
+          ORDER BY "agedDuplicate" LIMIT 1`,conversationId,new Date(at.getTime()-CRM_REPLY_LEASE_MS),text,attachment?.sha256??null);
+        if(unresolved?.agedDuplicate)throw new CrmError("WhatsApp todavía no confirma un intento con este contenido. Para evitar duplicados, escribe un mensaje diferente.",409,"UNCERTAIN_DUPLICATE");
         if(unresolved)throw new CrmError("Hay un envío pendiente de confirmación. Consulta su estado antes de enviar otro.",409,"UNRESOLVED_SEND");
         const welcome=await requiredWelcome(tx,actor,c,now(),welcomeEnabled());
         // Browser multipart encodes the welcome's line breaks as CRLF.
         if(welcome&&(input.template||attachment||text.replace(/\r\n/g,"\n")!==crmSignedText(authorName,welcome,4096)))throw new CrmError("Envía primero la bienvenida del asesor. Después podrás responder con tu mensaje o archivo.",409,"WELCOME_REQUIRED");
         let replyToWamid:string|null=null;if(input.replyToMessageId){const [source]=await tx.$queryRawUnsafe<MessageRow[]>(`SELECT * FROM "CrmMessage" WHERE id=$1::uuid AND "conversationId"=$2::uuid`,crmUuid(input.replyToMessageId),conversationId);if(!source?.wamid||['queued','sending','failed','uncertain'].includes(source.deliveryStatus))throw new CrmError("El mensaje citado ya no está disponible.",409,"INVALID_REPLY_CONTEXT");replyToWamid=source.wamid;}
-        const messageId=randomUUID(),id=randomUUID(),at=now();
+        const messageId=randomUUID(),id=randomUUID();
         await tx.$queryRawUnsafe(`INSERT INTO "CrmMessage"(id,"conversationId",scope,direction,text,author,"authorProfileId","sentAt","deliveryStatus",attachment,"attachmentBytes","replyToWamid") VALUES($1::uuid,$2::uuid,$3,'outbound',$4,$5,$6,$7::timestamptz,'queued',$8::jsonb,$9::bytea,$10) RETURNING id`,messageId,conversationId,c.scope,text,authorName,actor.profileId,at,attachment?JSON.stringify(attachment):null,bytes?Buffer.from(bytes):null,replyToWamid);
         const [reply]=await tx.$queryRawUnsafe<ReplyRow[]>(`INSERT INTO "CrmReply"(id,"conversationId","requestId","actorKey","userId","profileId","authorName",fingerprint,"conversationVersion","phoneNumberId","wabaId","contactId",text,attachment,"attachmentBytes","replyToWamid","messageId","createdAt","updatedAt",template)
           VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::bytea,$16,$17::uuid,$18::timestamptz,$18::timestamptz,$19::jsonb) RETURNING *`,id,conversationId,requestId,actor.key,actor.userId,actor.profileId,authorName,fingerprint,c.version,c.phoneNumberId,c.wabaId,c.contactId,text,attachment?JSON.stringify(attachment):null,bytes?Buffer.from(bytes):null,replyToWamid,messageId,at,input.template?JSON.stringify(input.template):null);
@@ -663,14 +687,26 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       });
     },
     reply:(actor:CrmActor,id:string,requestId:string)=>userTransaction(actor,async tx=>serializeReply(await loadReply(tx,actor,id,requestId))),
-    getReply:(actor:CrmActor,id:string,requestId:string)=>userTransaction(actor,async tx=>{await loadConversation(tx,actor,id);const [row]=await tx.$queryRawUnsafe<ReplyRow[]>(`SELECT * FROM "CrmReply" WHERE "conversationId"=$1::uuid AND "actorKey"=$2 AND "requestId"=$3::uuid`,crmUuid(id),actor.key,crmUuid(requestId));return row?serializeReply(row):null;}),
+    getReply:(actor:CrmActor,id:string,requestId:string)=>userTransaction(actor,async tx=>{
+      await loadConversation(tx,actor,id);
+      const at=now(),key=crmUuid(requestId);
+      const read=()=>tx.$queryRawUnsafe<ReplyRow[]>(`SELECT * FROM "CrmReply" WHERE "conversationId"=$1::uuid AND "actorKey"=$2 AND "requestId"=$3::uuid`,crmUuid(id),actor.key,key);
+      let [row]=await read();
+      if(!row)return null;
+      if(row.leaseUntil&&new Date(row.leaseUntil)<=at&&['queued','sending'].includes(row.status)){
+        await settleExpiredReplyLeases(tx,id,at,row.id);
+        [row]=await read();
+      }
+      const canStartNew=row.status==='uncertain'&&at.getTime()-new Date(row.sendStartedAt??row.createdAt).getTime()>=CRM_REPLY_LEASE_MS;
+      return {...serializeReply(row),canStartNew};
+    }),
     async claimReply(actor:CrmActor,id:string,requestId:string) {return userTransaction(actor,async tx=>{let row=await loadReply(tx,actor,id,requestId,true);const c=await loadConversation(tx,actor,id,true),at=now();
       if(row.leaseUntil&&new Date(row.leaseUntil)<=at&&['queued','sending'].includes(row.status)){
-        const uncertain=Boolean(row.sendStartedAt);[row]=await tx.$queryRawUnsafe<ReplyRow[]>(`UPDATE "CrmReply" SET status=$2,"errorCode"=$3,"leaseToken"=NULL,"leaseUntil"=NULL,"updatedAt"=$4::timestamptz WHERE id=$1::uuid RETURNING *`,row.id,uncertain?'uncertain':'failed',uncertain?'LEASE_EXPIRED_AFTER_SEND':'LEASE_EXPIRED_BEFORE_SEND',at);
-        await tx.$queryRawUnsafe(`UPDATE "CrmMessage" SET "deliveryStatus"=$2,"errorCode"=$3 WHERE id=$1::uuid RETURNING id`,row.messageId,row.status,row.errorCode);
+        await settleExpiredReplyLeases(tx,id,at,row.id);
+        row=await loadReply(tx,actor,id,requestId,true);
       }
       if(row.status!=='queued'||row.leaseUntil&&new Date(row.leaseUntil)>at)return {claimed:false,reply:{...serializeReply(row),leaseToken:null},lastInboundAt:c.lastInboundAt?iso(c.lastInboundAt):null};
-      const [claimed]=await tx.$queryRawUnsafe<ReplyRow[]>(`UPDATE "CrmReply" SET "leaseToken"=$2::uuid,"leaseUntil"=$3::timestamptz,attempts=attempts+1,"updatedAt"=$4::timestamptz WHERE id=$1::uuid RETURNING *`,row.id,randomUUID(),new Date(at.getTime()+120000),at);
+      const [claimed]=await tx.$queryRawUnsafe<ReplyRow[]>(`UPDATE "CrmReply" SET "leaseToken"=$2::uuid,"leaseUntil"=$3::timestamptz,attempts=attempts+1,"updatedAt"=$4::timestamptz WHERE id=$1::uuid RETURNING *`,row.id,randomUUID(),new Date(at.getTime()+CRM_REPLY_LEASE_MS),at);
       return {claimed:true,reply:serializeReply(claimed),lastInboundAt:c.lastInboundAt?iso(c.lastInboundAt):null};
     });},
     async setUploadedMedia(actor:CrmActor,id:string,leaseToken:string,mediaId:string){if(!/^\d{5,30}$/.test(mediaId))throw new CrmError("Archivo Meta inválido.");return userTransaction(actor,async tx=>{const {row}=await ownedReply(tx,actor,id,leaseToken);if(row.status!=='queued'||row.sendStartedAt||!row.attachment)throw new CrmError("El envío no admite un archivo nuevo.",409);const [updated]=await tx.$queryRawUnsafe<ReplyRow[]>(`UPDATE "CrmReply" SET "uploadedMediaId"=$2,"updatedAt"=$3::timestamptz WHERE id=$1::uuid RETURNING *`,id,mediaId,now());return serializeReply(updated);});},

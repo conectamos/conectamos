@@ -37,8 +37,8 @@ function visit(node, predicate) {
 const text = node => Array.isArray(node) ? node.map(text).join("") : node && typeof node === "object" ? text(node.props?.children) : typeof node === "string" || typeof node === "number" ? String(node) : "";
 function probe(path, seeds, props, respond, rawRequests = false, refSeeds = []) {
   const states = new Map(Object.entries(seeds).map(([key, value]) => [Number(key), value])), refs = [...refSeeds], calls = [], storage = new Map();
-  let stateIndex = 0, refIndex = 0;
-  const hooks = { ...React, useState(initial) { const key = stateIndex++; if (!states.has(key)) states.set(key, typeof initial === "function" ? initial() : initial); return [states.get(key), value => states.set(key, typeof value === "function" ? value(states.get(key)) : value)]; }, useRef(initial) { const key = refIndex++; return refs[key] ||= { current: initial }; }, useEffect() {}, useCallback: callback => callback };
+  let stateIndex = 0, refIndex = 0, effects = [];
+  const hooks = { ...React, useState(initial) { const key = stateIndex++; if (!states.has(key)) states.set(key, typeof initial === "function" ? initial() : initial); return [states.get(key), value => states.set(key, typeof value === "function" ? value(states.get(key)) : value)]; }, useRef(initial) { const key = refIndex++; return refs[key] ||= { current: initial }; }, useEffect(callback, deps) { effects.push({ callback, deps }); }, useEffectEvent: callback => callback, useCallback: callback => callback };
   const imports = { react: hooks, "react/jsx-runtime": jsx, "next/link": Link, "next/image": Image, "../_components/dashboard-icon": Icon, "@/lib/crm-types": constants, "@/lib/crm-template-types": templateTypes };
   imports["./crm-ui"] = compile("app/dashboard/crm/crm-ui.tsx", imports);
   imports["@/lib/crm-quick-replies"] = compile("lib/crm-quick-replies.ts", imports);
@@ -50,18 +50,21 @@ function probe(path, seeds, props, respond, rawRequests = false, refSeeds = []) 
     const response = rawRequests ? await respond(request) : url.startsWith("/api/crm?") ? inbox : url === `/api/crm/${id}` && request.method === "GET" ? detail : await respond(request);
     return response instanceof Response ? response : Response.json(response);
   } }).default;
-  const tree = () => { stateIndex = 0; refIndex = 0; return Component(props); };
+  const tree = () => { stateIndex = 0; refIndex = 0; effects = []; return Component(props); };
   return { calls, states, storage, tree, html: () => renderToStaticMarkup(tree()), nodes: predicate => visit(tree(), predicate),
     updateProps(next) { Object.assign(props, next); return tree(); },
     async click(label) { const matches = visit(tree(), node => typeof node.props?.onClick === "function" && text(node.props.children) === label); assert.equal(matches.length, 1, `Expected one button ${label}`); assert.ok(!matches[0].props.disabled, `Button ${label} must be available`); matches[0].props.onClick(); await this.flush(); },
+    async runEffect(dependency) { tree(); const matches = effects.filter(effect => effect.deps?.includes(dependency)); assert.equal(matches.length, 1, "Expected the selected effect"); const cleanup = matches[0].callback(); await this.flush(); cleanup?.(); },
     async flush() { for (let index = 0; index < 4; index++) await new Promise(resolve => setImmediate(resolve)); },
   };
 }
-export function workspaceComposerProbe({ canResume = false, canCancel = false, respond = () => ({ message: pendingMessage, uncertain: true, canResume: false, canCancel: false }) } = {}) {
-  const draft = { text: "Texto conservado", file: new File(["audio-prueba"], "audio-prueba.ogg", { type: "audio/ogg" }), quote: null, requestId, version: 4, locked: true, outcome: "pending", error: "La identificación del archivo está pendiente de confirmación.", canResume, canCancel };
+export function workspaceComposerProbe({ canResume = false, canCancel = false, restored = false, respond = () => ({ message: pendingMessage, uncertain: true, canResume: false, canCancel: false }) } = {}) {
+  const draft = { text: restored ? "" : "Texto conservado", file: restored ? null : new File(["audio-prueba"], "audio-prueba.ogg", { type: "audio/ogg" }), quote: null, requestId, version: 4, locked: true, restored, outcome: "pending", error: "La identificación del archivo está pendiente de confirmación.", canResume, canCancel };
   const chat = { ...detail, messages: [{ ...pendingMessage, id: "99999999-9999-4999-8999-999999999999", text: `Asesor: ${actors.advisor.name}`, deliveryStatus: canResume ? "accepted" : "uncertain" },
     { ...pendingMessage, attachment: { id: pendingMessage.id, kind: "audio", mimeType: "audio/ogg", fileName: "audio-prueba.ogg", url: `/api/crm/${id}/messages/${pendingMessage.id}/media` } }] };
-  return probe("app/dashboard/crm/workspace.tsx", { 0: inbox, 1: chat, 2: id, 10: false, 11: false, 16: { [id]: draft } }, { actor: actors.advisor }, respond);
+  const p = probe("app/dashboard/crm/workspace.tsx", { 0: inbox, 1: chat, 2: id, 10: false, 11: false, 16: { [id]: draft } }, { actor: actors.advisor }, respond, false, [{ current: id }]);
+  p.storage.set(`conectamos-crm-send:${actors.advisor.key}:${id}`, JSON.stringify({ requestId, version: 4 }));
+  return { ...p, runRestore: () => p.runEffect(draft) };
 }
 export function workspaceWelcomeProbe({ file = null, respond = () => ({ message: { ...pendingMessage, deliveryStatus: "accepted" }, uncertain: false }), updatedVersion = null } = {}) {
   const text = `¡Hola! 👋\n\nMi nombre es ${actors.advisor.name}.`;

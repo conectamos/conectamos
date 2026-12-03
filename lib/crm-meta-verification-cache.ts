@@ -3,32 +3,56 @@ import "server-only";
 
 export type AttentionVerifiedMetaConnection = { phoneNumberId: string; wabaId: string; displayPhone: string };
 
-/** Only provider identity checks are reused. Permissions, message contents and
- * customer data never enter this process-local, short-lived cache. */
-export function createAttentionMetaVerificationCache({ ttlMs = 5_000, limit = 8 }: { ttlMs?: number; limit?: number } = {}) {
-  const lifetime = Number.isFinite(ttlMs) ? Math.max(0, Math.min(ttlMs, 5_000)) : 5_000;
+/** Store only a recent provider identity proof, keyed by the private config
+ * fingerprint. A throttled refresh must never extend the proof's lifetime. */
+export function createAttentionMetaVerificationCache({ ttlMs = 300_000, limit = 8 }: { ttlMs?: number; limit?: number } = {}) {
+  const lifetime = Number.isFinite(ttlMs) ? Math.max(0, Math.min(ttlMs, 300_000)) : 300_000;
+  const maximumAge = 900_000;
   const capacity = Number.isSafeInteger(limit) ? Math.max(1, Math.min(limit, 8)) : 8;
-  type Entry = { checkedAt?: number; value?: AttentionVerifiedMetaConnection; pending?: Promise<AttentionVerifiedMetaConnection> };
+  type Entry = {
+    verified?: { at: number; value: AttentionVerifiedMetaConnection };
+    retry?: { at: number; until: number; error: unknown };
+    pending?: Promise<AttentionVerifiedMetaConnection>;
+  };
   const entries = new Map<string, Entry>();
+  function recent(entry: Entry, instant: number, age: number) {
+    const proof = entry.verified;
+    return proof && instant >= proof.at && instant - proof.at < age ? proof.value : undefined;
+  }
   return {
-    async verify(key: string, now: () => number, read: () => Promise<AttentionVerifiedMetaConnection>): Promise<AttentionVerifiedMetaConnection> {
+    invalidate(key: string) { entries.delete(key); },
+    async verify(key: string, now: () => number, read: () => Promise<AttentionVerifiedMetaConnection>,
+      retryDelay: (error: unknown) => number | null = () => null): Promise<AttentionVerifiedMetaConnection> {
       const instant = now();
-      const existing = entries.get(key);
-      if (existing?.value && existing.checkedAt !== undefined && instant >= existing.checkedAt && instant - existing.checkedAt < lifetime) {
-        entries.delete(key); entries.set(key, existing);
-        return { ...existing.value };
-      }
-      if (existing?.pending) return { ...await existing.pending };
-      if (existing) entries.delete(key);
+      const entry = entries.get(key) ?? {};
+      entries.delete(key);
       while (entries.size >= capacity) entries.delete(entries.keys().next().value!);
-      const entry: Entry = {};
       entries.set(key, entry);
-      const pending = read().then(value => {
-        if (entries.get(key) === entry) { entry.value = { ...value }; entry.checkedAt = now(); delete entry.pending; }
+      const fresh = recent(entry, instant, lifetime);
+      if (fresh) return { ...fresh };
+      if (entry.pending) return { ...await entry.pending };
+      if (entry.retry && instant >= entry.retry.at && instant < entry.retry.until) {
+        const cached = recent(entry, instant, maximumAge);
+        if (cached) return { ...cached };
+        throw entry.retry.error;
+      }
+      const pending = Promise.resolve().then(read).then(value => {
+        entry.verified = { at: now(), value: { ...value } };
+        delete entry.retry;
         return value;
       }, error => {
-        if (entries.get(key) === entry) entries.delete(key);
+        const delay = retryDelay(error);
+        if (delay !== null && entries.get(key) === entry) {
+          const at = now();
+          entry.retry = { at, until: at + delay, error };
+          const cached = recent(entry, at, maximumAge);
+          if (cached) return cached;
+        } else if (entries.get(key) === entry) {
+          entries.delete(key);
+        }
         throw error;
+      }).finally(() => {
+        delete entry.pending;
       });
       entry.pending = pending;
       return { ...await pending };
@@ -36,6 +60,6 @@ export function createAttentionMetaVerificationCache({ ttlMs = 5_000, limit = 8 
   };
 }
 
-/** Default adapters share only successful checks for an identical private
- * configuration. Injected transports get isolated caches unless opted in. */
+/** Default adapters share checks and cooldowns for an identical configuration.
+ * Injected transports get isolated caches unless opted in. */
 export const sharedAttentionMetaVerificationCache = createAttentionMetaVerificationCache();

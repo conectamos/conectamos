@@ -95,6 +95,106 @@ test('leased outbox is idempotent; rejects changed conversation/session and neve
   await assert.rejects(f.store.queueReply(advisor,c.id,{...input,version:current.version,requestId:randomUUID()}),{code:'UNRESOLVED_SEND'});
   await f.db.query(`UPDATE "PerfilVendedor" SET "activeSessionKey"='replacement-session' WHERE id=10`);await assert.rejects(f.store.authorize(advisor),{status:401});
 });
+test('consulting an expired lease before dispatch marks the attempt definitively unposted', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  await f.ingest([f.inbound()]);
+  const conversation = await assignFirst(f);
+  const input = {version: conversation.version, requestId: randomUUID(), text: 'Respuesta de prueba'};
+  const original = await f.store.queueReply(advisor, conversation.id, input);
+  const {reply: claim} = await f.store.claimReply(advisor, conversation.id, input.requestId);
+
+  f.advance(119_999);
+  assert.equal((await f.store.getReply(advisor, conversation.id, input.requestId)).status, 'queued');
+  f.advance(2);
+  const expired = await f.store.getReply(advisor, conversation.id, input.requestId);
+  assert.equal(expired.status, 'failed');
+  assert.equal(expired.errorCode, 'LEASE_EXPIRED_BEFORE_SEND');
+  assert.equal(expired.sendStartedAt, null);
+  assert.equal(expired.leaseToken, null);
+  await assert.rejects(f.store.beforeSend(advisor, original.id, claim.leaseToken), {code: 'LEASE_EXPIRED'});
+  const {messages} = await f.store.detail(advisor, conversation.id);
+  assert.equal(messages.find(message => message.id === original.messageId).deliveryStatus, 'failed');
+  assert.equal((await f.store.queueReply(advisor, conversation.id, {...input, requestId: randomUUID()})).status, 'queued');
+});
+test('an expired dispatched attempt stays uncertain while distinct text and a late verified receipt can proceed', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  await f.ingest([f.inbound()]);
+  const conversation = await assignFirst(f);
+  const input = {version: conversation.version, requestId: randomUUID(), text: 'Primera respuesta'};
+  const original = await f.store.queueReply(advisor, conversation.id, input);
+  const {reply: claim} = await f.store.claimReply(advisor, conversation.id, input.requestId);
+  await f.store.beforeSend(advisor, original.id, claim.leaseToken);
+  const distinct = {...input, text: 'Otra consulta', requestId: randomUUID()};
+
+  f.advance(119_999);
+  assert.equal((await f.store.getReply(advisor, conversation.id, input.requestId)).status, 'sending');
+  await assert.rejects(f.store.queueReply(advisor, conversation.id, distinct), {code: 'UNRESOLVED_SEND'});
+  f.advance(2);
+  const expired = await f.store.getReply(advisor, conversation.id, input.requestId);
+  assert.equal(expired.status, 'uncertain');
+  assert.equal(expired.errorCode, 'LEASE_EXPIRED_AFTER_SEND');
+  assert.ok(expired.sendStartedAt);
+  assert.equal(expired.leaseToken, null);
+  assert.equal((await f.store.claimReply(advisor, conversation.id, input.requestId)).claimed, false);
+  await assert.rejects(f.store.queueReply(advisor, conversation.id, {...input, requestId: randomUUID()}), {code: 'UNCERTAIN_DUPLICATE'});
+  const next = await f.store.queueReply(advisor, conversation.id, distinct);
+  assert.notEqual(next.id, original.id);
+  assert.equal(next.status, 'queued');
+
+  await f.ingest([], {statuses: [{id: 'wamid.lease_delayed', recipient: conversation.contactId,
+    timestamp: f.now().toISOString(), status: 'delivered', errorCodes: [], requestId: original.id}]});
+  const reconciled = await f.store.getReply(advisor, conversation.id, input.requestId);
+  assert.equal(reconciled.status, 'delivered');
+  assert.equal(reconciled.wamid, 'wamid.lease_delayed');
+  assert.equal((await f.store.getReply(advisor, conversation.id, distinct.requestId)).status, 'queued');
+});
+test('recent uncertainty blocks new attempts and the same signed file remains protected after the hold', async t => {
+  const f = await fixture(t);
+  await f.connect();
+  await f.ingest([f.inbound()]);
+  const conversation = await assignFirst(f);
+  const bytes = Buffer.from('%PDF-1.4\n%%EOF');
+  const attachment = {kind: 'document', mimeType: 'application/pdf', fileName: 'archivo.pdf', bytes,
+    size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex')};
+  const input = {version: conversation.version, requestId: randomUUID(), text: 'Documento de prueba', attachment};
+  const original = await f.store.queueReply(advisor, conversation.id, input);
+  const {reply: claim} = await f.store.claimReply(advisor, conversation.id, input.requestId);
+  await f.store.beforeSend(advisor, original.id, claim.leaseToken);
+  await f.store.failReply(original.id, claim.leaseToken, {code: 'TIMEOUT', uncertain: true});
+
+  f.advance(119_999);
+  const distinct = {version: conversation.version, text: 'Confirmación por separado', requestId: randomUUID()};
+  await assert.rejects(f.store.queueReply(advisor, conversation.id, distinct), {code: 'UNRESOLVED_SEND'});
+  f.advance(2);
+  await f.ingest([f.inbound(conversation.contactId)]);
+  const {conversation: current} = await f.store.detail(advisor, conversation.id);
+  await assert.rejects(f.store.queueReply(advisor, conversation.id, {...input, version: current.version, requestId: randomUUID()}),
+    {code: 'UNCERTAIN_DUPLICATE'});
+  assert.equal((await f.store.queueReply(advisor, conversation.id, {...distinct, version: current.version})).status, 'queued');
+});
+test('the current owner can send a distinct reply after an old owner’s dispatched attempt expires', async t => {
+  const f = await fixture(t);
+  await f.connect(advisor);
+  await f.connect(other);
+  await f.ingest([f.inbound()]);
+  const conversation = await assignFirst(f);
+  const input = {version: conversation.version, requestId: randomUUID(), text: 'Respuesta anterior'};
+  const original = await f.store.queueReply(advisor, conversation.id, input);
+  const {reply: claim} = await f.store.claimReply(advisor, conversation.id, input.requestId);
+  await f.store.beforeSend(advisor, original.id, claim.leaseToken);
+  const {conversation: reassigned} = await f.act(admin, conversation.id, 'assign', {profileId: other.profileId});
+  const distinct = {version: reassigned.version, requestId: randomUUID(), text: 'Respuesta del nuevo asesor'};
+
+  await assert.rejects(f.store.getReply(advisor, conversation.id, input.requestId), {status: 404});
+  await assert.rejects(f.store.queueReply(other, conversation.id, distinct), {code: 'UNRESOLVED_SEND'});
+  f.advance(120_001);
+  const next = await f.store.queueReply(other, conversation.id, distinct);
+  assert.equal(next.authorName, other.name);
+  const {messages} = await f.store.detail(other, conversation.id);
+  assert.equal(messages.find(message => message.id === original.messageId).deliveryStatus, 'uncertain');
+});
 test('verified delivery reconciles uncertain sends; failed callbacks never count as response or erase waiting',async t=>{
   const f=await fixture(t);await f.connect();await f.ingest([f.inbound()]);const c=await assignFirst(f);
   f.advance(30000);

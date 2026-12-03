@@ -65,6 +65,10 @@ const PHONE = /^[1-9]\d{6,14}$/;
 const WAMID = /^wamid\.[A-Za-z0-9_+/=.-]{1,500}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_JSON = 1024 * 1024;
+const TRANSIENT_NETWORK_CODES = new Set(["EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET"]);
+const GRAPH_PERMISSION_CODES = new Set([10, 190, 200, 294, 131031]);
+const GRAPH_RATE_LIMIT_CODES = new Set([4, 17, 32, 613]);
 const MIME: Record<string, { kind: MetaMediaKind; extensions: string[]; max: number }> = {
   "image/jpeg": { kind: "image", extensions: ["jpg", "jpeg"], max: 5 * 1024 * 1024 },
   "image/png": { kind: "image", extensions: ["png"], max: 5 * 1024 * 1024 },
@@ -86,9 +90,15 @@ const RECEIVED_MIME = { [XLSX_MIME]: { kind: "document" as const, extensions: ["
 
 export class AttentionMetaError extends Error {
   constructor(public readonly code: string, message: string, public readonly status = 502,
-    public readonly uncertain = false, public readonly retryable = false) {
+    public readonly uncertain = false, public readonly retryable = false, public readonly retryAfterMs: number | null = null) {
     super(message); this.name = "AttentionMetaError";
   }
+}
+function identityRetryDelay(error: unknown): number | null {
+  if (!(error instanceof AttentionMetaError)) return null;
+  if (["META_ACCOUNT_RATE_LIMIT", "META_RATE_LIMIT"].includes(error.code)) return error.retryAfterMs ?? 60_000;
+  if (["META_TIMEOUT", "META_TEMPORARILY_UNAVAILABLE", "META_UPSTREAM_UNAVAILABLE"].includes(error.code)) return 10_000;
+  return null;
 }
 function fail(code: string, message: string, status = 400): never { throw new AttentionMetaError(code, message, status); }
 function dict(value: unknown): Dict { return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Dict : {}; }
@@ -310,9 +320,8 @@ export function validateMetaAttentionMedia(input: { bytes: Uint8Array; mimeType:
 export function createMetaAttentionAdapter(options: Options = {}) {
   const env = options.env ?? process.env; const transport = options.fetch ?? fetch; const now = options.now ?? Date.now;
   const timeoutMs = Math.max(100, Math.min(options.timeoutMs ?? 20_000, 30_000));
-  // Reuse provider identity within the existing five-second allowance.
-  // Sharing the positive check also coalesces simultaneous sends. A rotated
-  // token, version or business scope has a different opaque fingerprint.
+  // Sharing a recent proof coalesces identity reads. A rotated token, Graph
+  // version or business scope always gets a different opaque fingerprint.
   const verificationCache = options.verificationCache ?? (options.fetch ? createAttentionMetaVerificationCache() : sharedAttentionMetaVerificationCache);
   const sameConfig = (a: Config, b: Config) => a.token === b.token && a.version === b.version && a.phoneNumberId === b.phoneNumberId && a.wabaId === b.wabaId && a.displayPhone === b.displayPhone;
   const configKey = (cfg: Config) => createHash("sha256").update(JSON.stringify([cfg.token,cfg.version,cfg.phoneNumberId,cfg.wabaId,cfg.displayPhone])).digest("hex");
@@ -432,6 +441,35 @@ export function createMetaAttentionAdapter(options: Options = {}) {
       : url.pathname.endsWith("/phone_numbers") ? "waba_phones" : url.pathname.endsWith(`/${configuredLine(env)!.phoneNumberId}`) ? "phone"
       : method === "GET" && /^\/v\d{2}\.0\/\d{5,30}$/.test(url.pathname) ? "metadata" : "graph";
   }
+  function graphRejection(response: Response, bytes: Uint8Array, operation: string, sending: boolean): AttentionMetaError {
+    // Only a structured client-side Graph rejection confirms that a POST failed.
+    let providerError: Dict = {};
+    try { providerError = dict(dict(JSON.parse(Buffer.from(bytes).toString("utf8"))).error); } catch { /* Diagnostics never include provider bodies. */ }
+    const numeric = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+    const code = numeric(providerError.code) ? providerError.code : null;
+    console.warn("[crm-meta-http]", JSON.stringify({ operation, httpStatus: response.status,
+      ...(code === null ? {} : { graphCode: code }),
+      ...(numeric(providerError.error_subcode) ? { graphSubcode: providerError.error_subcode } : {}),
+      ...(typeof providerError.is_transient === "boolean" ? { isTransient: providerError.is_transient } : {}) }));
+    const uncertain = sending && !(response.status >= 400 && response.status < 500 && code !== null);
+    if ([401, 403].includes(response.status) || code !== null && GRAPH_PERMISSION_CODES.has(code)) {
+      return new AttentionMetaError("META_PERMISSION_REQUIRED", "Meta rechazó la autorización del canal de WhatsApp.", 503, uncertain);
+    }
+    if (code === 200008) return new AttentionMetaError("META_SCOPE_MISMATCH", "Meta no confirmó que la línea pertenezca a la cuenta autorizada.", 503, uncertain);
+    // Meta reports the WABA management quota as Graph 80008, often with HTTP 400.
+    // https://developers.facebook.com/docs/graph-api/overview/rate-limiting/
+    if (code === 80008 || response.status === 429 || code !== null && GRAPH_RATE_LIMIT_CODES.has(code)) {
+      const header = response.headers.get("retry-after")?.trim();
+      const delay = header ? (/^\d+$/.test(header) ? Number(header) * 1_000 : Date.parse(header) - now()) : NaN;
+      const retryAfter = Number.isFinite(delay) && delay > 0 ? Math.max(10_000, Math.min(delay, 3_600_000)) : null;
+      return new AttentionMetaError(code === 80008 ? "META_ACCOUNT_RATE_LIMIT" : "META_RATE_LIMIT",
+        "Meta limitó temporalmente las solicitudes de WhatsApp.", 429, uncertain, false, retryAfter);
+    }
+    const upstream = response.status >= 500 && (code === null || code === 1 || code === 2 || code === 131000);
+    return new AttentionMetaError(upstream ? "META_UPSTREAM_UNAVAILABLE" : "META_HTTP_ERROR",
+      upstream ? "El servicio de WhatsApp no está disponible temporalmente." : "Meta no pudo completar la solicitud.",
+      502, uncertain, !sending && upstream);
+  }
   async function requestOnce(url: URL, init: RequestInit, max: number, sending: boolean, budgetMs: number): Promise<{ response: Response; bytes: Uint8Array }> {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -441,6 +479,7 @@ export function createMetaAttentionAdapter(options: Options = {}) {
         controller.abort();
       }, budgetMs);
     });
+    let result: { response: Response; bytes: Uint8Array };
     try {
       const work = (async () => {
         const response = await transport(url, { ...init, redirect: "error", cache: "no-store", signal: controller.signal });
@@ -448,39 +487,25 @@ export function createMetaAttentionAdapter(options: Options = {}) {
         const bytes = await readBytes(response, max, controller.signal);
         return { response, bytes };
       })();
-      const { response, bytes } = await Promise.race([work, deadline]);
-      if (!response.ok) {
-        // Only a structured Graph rejection proves a send was not accepted.
-        let graphError = false;
-        let providerError: Dict = {};
-        try { providerError = dict(dict(JSON.parse(Buffer.from(bytes).toString("utf8"))).error); graphError = Number.isInteger(providerError.code); } catch { /* no raw provider payload in errors */ }
-        // Provider descriptions can contain credentials or customer data. Only
-        // fixed stages and bounded numeric/boolean diagnostics reach the log.
-        const numeric = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-        console.warn("[crm-meta-http]", JSON.stringify({ operation: requestOperation(url, sending, init.method), httpStatus: response.status,
-          ...(numeric(providerError.code) ? { graphCode: providerError.code } : {}),
-          ...(numeric(providerError.error_subcode) ? { graphSubcode: providerError.error_subcode } : {}),
-          ...(typeof providerError.is_transient === "boolean" ? { isTransient: providerError.is_transient } : {}) }));
-        throw new AttentionMetaError("META_HTTP_ERROR", "Meta no pudo completar la solicitud.", response.status === 401 || response.status === 403 ? 503 : 502,
-          sending && !(response.status >= 400 && response.status < 500 && graphError), !sending && (response.status === 429 || response.status >= 500));
-      }
-      return { response, bytes };
+      result = await Promise.race([work, deadline]);
     } catch (error) {
       if (error instanceof AttentionMetaError) {
-        if (sending && !error.uncertain && error.code !== "META_HTTP_ERROR") throw new AttentionMetaError(error.code, error.message, error.status, true, false);
+        if (sending && !error.uncertain) throw new AttentionMetaError(error.code, error.message, error.status, true);
         throw error;
       }
       // Transport diagnostics must never include raw errors, signed URLs,
       // headers, credentials or customer identifiers.
       const cause=dict(dict(error).cause),code=str(cause.code)||str(dict(error).code);
-      const safeCodes=new Set(["ENOTFOUND","EAI_AGAIN","ENETUNREACH","EHOSTUNREACH","ECONNRESET","ECONNREFUSED","ETIMEDOUT","EPIPE","ERR_INVALID_URL","ERR_INVALID_ARG_TYPE",
-        "ERR_INVALID_CHAR","ERR_INVALID_HTTP_TOKEN","ERR_SSL_WRONG_VERSION_NUMBER","ERR_TLS_CERT_ALTNAME_INVALID","CERT_HAS_EXPIRED","DEPTH_ZERO_SELF_SIGNED_CERT",
-        "UNABLE_TO_VERIFY_LEAF_SIGNATURE","UND_ERR_CONNECT_TIMEOUT","UND_ERR_HEADERS_TIMEOUT","UND_ERR_BODY_TIMEOUT","UND_ERR_SOCKET"]);
+      const diagnosticCodes=["ENOTFOUND","ERR_INVALID_URL","ERR_INVALID_ARG_TYPE","ERR_INVALID_CHAR","ERR_INVALID_HTTP_TOKEN","ERR_SSL_WRONG_VERSION_NUMBER",
+        "ERR_TLS_CERT_ALTNAME_INVALID","CERT_HAS_EXPIRED","DEPTH_ZERO_SELF_SIGNED_CERT","UNABLE_TO_VERIFY_LEAF_SIGNATURE"];
       const name=str(dict(error).name),operation=requestOperation(url,sending,init.method);
       console.warn("[crm-meta-transport]",JSON.stringify({operation,error:["TypeError","ReferenceError","AbortError","TimeoutError","Error"].includes(name)?name:"UnknownError",
-        cause:safeCodes.has(code)?code:"UNKNOWN",aborted:controller.signal.aborted}));
-      throw new AttentionMetaError("META_UNAVAILABLE", "No fue posible completar la conexión con Meta.", 502, sending, !sending);
+        cause:TRANSIENT_NETWORK_CODES.has(code)||diagnosticCodes.includes(code)?code:"UNKNOWN",aborted:controller.signal.aborted}));
+      const issue = controller.signal.aborted ? "META_TIMEOUT" : TRANSIENT_NETWORK_CODES.has(code) ? "META_TEMPORARILY_UNAVAILABLE" : "META_UNAVAILABLE";
+      throw new AttentionMetaError(issue, "No fue posible completar la conexión con Meta.", 502, sending, !sending && issue !== "META_UNAVAILABLE");
     } finally { if (timer) clearTimeout(timer); }
+    if (!result.response.ok) throw graphRejection(result.response, result.bytes, requestOperation(url, sending, init.method), sending);
+    return result;
   }
   async function request(url: URL, init: RequestInit, max: number, sending = false): Promise<{ response: Response; bytes: Uint8Array }> {
     // Reads may recover once from a transient connection failure. Uploads and
@@ -502,34 +527,41 @@ export function createMetaAttentionAdapter(options: Options = {}) {
     for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
     const headers: Record<string, string> = { Authorization: `Bearer ${cfg.token}` };
     if (body && !(body instanceof FormData)) headers["Content-Type"] = "application/json";
-    const { bytes } = await request(url, { method: body ? "POST" : "GET", headers, ...(body ? { body: body instanceof FormData ? body : JSON.stringify(body) } : {}) }, MAX_JSON, sending);
+    const { bytes } = await request(url, { method: body ? "POST" : "GET", headers, ...(body ? { body: body instanceof FormData ? body : JSON.stringify(body) } : {}) }, MAX_JSON, sending).catch(error => {
+      if (error instanceof AttentionMetaError && ["META_PERMISSION_REQUIRED", "META_SCOPE_MISMATCH"].includes(error.code)) verificationCache.invalidate(configKey(cfg));
+      throw error;
+    });
     try { const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.error) throw new Error(); return parsed; }
     catch { throw new AttentionMetaError("INVALID_RESPONSE", "Meta devolvió una respuesta no válida.", 502, sending); }
   }
   async function verifyConnection() {
     const cfg = config();
-    const key = configKey(cfg);
-    const value = await verificationCache.verify(key, now, async (): Promise<AttentionVerifiedMetaConnection> => {
-      const [phone, firstPage] = await Promise.all([
-        graph(cfg.phoneNumberId, { fields: "id,display_phone_number" }),
-        graph(`${cfg.wabaId}/phone_numbers`, { fields: "id,display_phone_number", limit: "100" }),
-      ]);
-      const matches = (item: Dict) => item.id === cfg.phoneNumberId && str(item.display_phone_number).replace(/[+\s()-]/g, "") === configuredLine(env)!.displayPhone.slice(1);
-      if (!matches(phone)) fail("META_SCOPE_MISMATCH", "Meta no confirmó la línea autorizada de CRM CONECTAMOS.", 503);
-      let result = firstPage; const seen = new Set<string>();
-      for (let page = 0; page < 10; page++) {
-        if (list(result.data).some(item => matches(dict(item)))) {
-          if (!sameConfig(cfg, config())) fail("META_SCOPE_CONFIG", "La configuración del canal cambió. Vuelve a verificar la conexión.", 503);
-          const value = { phoneNumberId: cfg.phoneNumberId, wabaId: cfg.wabaId, displayPhone: cfg.displayPhone };
-          return value;
-        }
-        const paging = dict(result.paging), next = str(dict(paging.cursors).after);
-        if (page === 9 || !paging.next || !next || next.length > 2048 || seen.has(next)) break;
-        seen.add(next);
-        result = await graph(`${cfg.wabaId}/phone_numbers`, { fields: "id,display_phone_number", limit: "100", after: next });
+    const value = await verificationCache.verify(configKey(cfg), now, async (): Promise<AttentionVerifiedMetaConnection> => {
+      const matches = (item: Dict) => item.id === cfg.phoneNumberId && str(item.display_phone_number).replace(/[+\s()-]/g, "") === cfg.displayPhone.slice(1);
+      async function verifyPhone() {
+        const phone = await graph(cfg.phoneNumberId, { fields: "id,display_phone_number" });
+        if (!matches(phone)) fail("META_SCOPE_MISMATCH", "Meta no confirmó la línea autorizada de CRM CONECTAMOS.", 503);
       }
-      fail("META_SCOPE_MISMATCH", "Meta no confirmó que la línea pertenezca a la cuenta autorizada.", 503);
-    });
+      async function verifyMembership() {
+        const seen = new Set<string>(); let after = "";
+        for (let page = 0; page < 10; page++) {
+          const result = await graph(`${cfg.wabaId}/phone_numbers`, { fields: "id,display_phone_number", limit: "100", ...(after ? { after } : {}) });
+          if (list(result.data).some(item => matches(dict(item)))) return;
+          const paging = dict(result.paging), next = str(dict(paging.cursors).after);
+          if (!paging.next || !next || next.length > 2048 || seen.has(next)) break;
+          seen.add(next); after = next;
+        }
+        fail("META_SCOPE_MISMATCH", "Meta no confirmó que la línea pertenezca a la cuenta autorizada.", 503);
+      }
+      // If just one read was throttled, still honor a scope mismatch or
+      // permission failure from the other read before using a cached proof.
+      const checks = await Promise.allSettled([verifyPhone(), verifyMembership()]);
+      const failures = checks.filter(check => check.status === "rejected");
+      const failure = failures.find(check => identityRetryDelay(check.reason) === null) ?? failures[0];
+      if (failure) throw failure.reason;
+      if (!sameConfig(cfg, config())) fail("META_SCOPE_CONFIG", "La configuración del canal cambió. Vuelve a verificar la conexión.", 503);
+      return { phoneNumberId: cfg.phoneNumberId, wabaId: cfg.wabaId, displayPhone: cfg.displayPhone };
+    }, identityRetryDelay);
     // Each waiter checks its own current configuration, even when another
     // request supplied the shared successful verification.
     if (!sameConfig(cfg, config())) fail("META_SCOPE_CONFIG", "La configuración del canal cambió. Vuelve a verificar la conexión.", 503);
@@ -562,21 +594,23 @@ export function createMetaAttentionAdapter(options: Options = {}) {
     fail("TEMPLATE_CATALOGUE_INCOMPLETE","No fue posible consultar el catálogo completo de plantillas. Actualízalo antes de enviar.",503);
   }
   async function sendTemplate(input:Omit<MetaSendInput,"lastInboundAt">&{snapshot:MetaTemplateSnapshot},beforeSend:BeforeSend):Promise<MetaSendReceipt> {
-    const to=validateSendBase(input,beforeSend),expected=input.snapshot.definition;
+    const cfg=config(),to=validateSendBase(input,beforeSend),expected=input.snapshot.definition;
     const matches=(await listManualTemplates(expected.name)).filter(template=>template.key===expected.key);
     if(matches.length!==1||matches[0].revision!==expected.revision)fail("TEMPLATE_CHANGED","La plantilla cambió o dejó de estar aprobada. Revisa el catálogo antes de confirmar.",409);
     const compiled=compileMetaTemplate({...input.snapshot,definition:matches[0]});
     validateSendBase(input,beforeSend);await beforeSend();validateSendBase(input,beforeSend);
-    const result=await graph(`${scope().phoneNumberId}/messages`,{},{messaging_product:"whatsapp",recipient_type:"individual",...recipientPayload(to),
+    if (!sameConfig(cfg, config())) fail("META_SCOPE_CONFIG", "La configuración del canal cambió. Vuelve a verificar la conexión.", 503);
+    const result=await graph(`${cfg.phoneNumberId}/messages`,{},{messaging_product:"whatsapp",recipient_type:"individual",...recipientPayload(to),
       type:"template",template:compiled.template,biz_opaque_callback_data:input.attemptId},true);
     return sendReceipt(result,to);
   }
   async function send(input: MetaSendInput, body: Dict, beforeSend: BeforeSend): Promise<MetaSendReceipt> {
     if (input.replyToId !== undefined && !WAMID.test(input.replyToId)) fail("INVALID_REPLY_CONTEXT", "El mensaje de respuesta no es válido.");
-    const to = validateSend(input, beforeSend); await verifyConnection();
+    const cfg = config(), to = validateSend(input, beforeSend); await verifyConnection();
     // Last check and persisted outbox claim are immediately before the only POST.
     validateSend(input, beforeSend); await beforeSend(); validateSend(input, beforeSend);
-    const result = await graph(`${scope().phoneNumberId}/messages`, {}, { messaging_product: "whatsapp", recipient_type: "individual", ...recipientPayload(to),
+    if (!sameConfig(cfg, config())) fail("META_SCOPE_CONFIG", "La configuración del canal cambió. Vuelve a verificar la conexión.", 503);
+    const result = await graph(`${cfg.phoneNumberId}/messages`, {}, { messaging_product: "whatsapp", recipient_type: "individual", ...recipientPayload(to),
       biz_opaque_callback_data: input.attemptId, ...(input.replyToId ? { context: { message_id: input.replyToId } } : {}), ...body }, true);
     return sendReceipt(result,to);
   }
