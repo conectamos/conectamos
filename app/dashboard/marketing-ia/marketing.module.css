@@ -1,4 +1,4 @@
-.page { min-height:100dvh; background:#f5f6f8; color:#0f172a; font-family:Arial,Helvetica,sans-serif; font-size:14px; }
+.page { --marketing-border:#dbe2eb; --marketing-muted:#526174; min-height:100dvh; background:#f5f6f8; color:#0f172a; font-family:Arial,Helvetica,sans-serif; font-size:14px; }
 .page * { box-sizing:border-box; }
 .workspace { min-width:0; margin-left:252px; }
 .main { max-width:1800px; margin:auto; padding:28px; }
@@ -20,11 +20,12 @@
 .danger { color:#991b1b; background:#fef2f2; border-color:#fecaca; }
 .button:disabled { opacity:.55; cursor:not-allowed; }
 .page :is(button,a,input,textarea,select,summary):focus-visible { outline:3px solid #e30613; outline-offset:3px; }
-.tabs { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 20px; padding:6px; border:1px solid #e2e8f0; border-radius:14px; background:#fff; }
-.tabs button { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:44px; padding:10px 14px; border:0; border-radius:10px; background:transparent; color:#475569; font:700 14px/1.4 Arial,Helvetica,sans-serif; cursor:pointer; }
-.tabs button:hover { background:#f1f5f9; }
-.tabs button[aria-pressed=true] { background:#11161d; color:#fff; }
-.tabs svg { width:19px; height:19px; }
+.tabs { display:flex; flex-wrap:nowrap; gap:8px; margin:0 0 22px; padding:0; overflow-x:auto; border-bottom:1px solid var(--marketing-border); scrollbar-width:thin; }
+.tabs button { display:inline-flex; flex:0 0 auto; align-items:center; justify-content:center; gap:8px; min-height:48px; padding:10px 13px; border:0; border-bottom:3px solid transparent; border-radius:7px 7px 0 0; background:transparent; color:#475569; font:700 14px/1.4 Arial,Helvetica,sans-serif; white-space:nowrap; cursor:pointer; }
+.tabs button:hover { background:#edf0f4; }
+.tabs button:focus-visible { outline-offset:-3px; }
+.tabs button[aria-pressed=true] { border-bottom-color:#e30613; color:#a8121c; }
+.tabs svg { flex:0 0 18px; width:18px; height:18px; }
 .panel { min-width:0; padding:22px; border:1px solid #e2e8f0; border-radius:16px; background:#fff; box-shadow:0 8px 24px #0f172a05; }
 .panel + .panel { margin-top:20px; }
 .sectionHeader { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; margin-bottom:18px; }
@@ -96,8 +97,70 @@
 .revokeAccess { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin-top:20px; padding-top:16px; border-top:1px solid #e2e8f0; }
 .pagination { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-top:16px; color:#64748b; font-size:12px; }
 .srOnly { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+
+/* Campañas uses the real synchronized catalogue and the shared marketing controls. */
+.campaignPanel { --campaign-gutter:clamp(16px, 2vw, 26px); padding:0; border-color:var(--marketing-border); }
+.campaignPanel > .sectionHeader { flex-wrap:wrap; align-items:center; gap:12px; margin:0; padding:20px var(--campaign-gutter) 16px; }
+.campaignPanel > .sectionHeader h2 { margin-bottom:3px; font-size:22px; }
+.catalogActions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px 12px; min-width:0; }
+.catalogActions .button { white-space:nowrap; }
+.catalogSyncStatus { display:inline-flex; align-items:center; gap:7px; max-width:100%; min-height:38px; color:var(--marketing-muted); font-size:12px; font-weight:700; line-height:1.4; overflow-wrap:anywhere; }
+.catalogSyncStatus svg { flex:0 0 16px; width:16px; height:16px; }
+.catalogSyncStatus[data-tone=positive] { color:#166534; }
+.catalogSyncStatus[data-tone=warning] { color:#92400e; }
+.catalogSyncStatus[data-tone=danger] { color:#991b1b; }
+.catalogSyncStatus time { font-variant-numeric:tabular-nums; }
+.campaignFilters { gap:8px 12px; margin:0; padding:0 var(--campaign-gutter) 16px; }
+.campaignFilters label { flex:0 1 165px; max-width:none; }
+.campaignFilters select { min-width:140px; }
+.campaignContext { display:inline-flex; align-items:center; align-self:flex-end; gap:6px; min-height:44px; margin-inline-start:auto; color:var(--marketing-muted); font-size:12px; white-space:nowrap; }
+.campaignContext svg { flex:0 0 16px; width:16px; height:16px; }
+.campaignPanel > .source { margin:0 var(--campaign-gutter) 14px; padding:8px 0; border:0; border-radius:0; color:var(--marketing-muted); background:transparent; }
+.campaignPanel > .empty { padding:20px var(--campaign-gutter) 28px; }
+.campaignPanel .tableScroll,.draftsBody .tableScroll { position:relative; border:1px solid var(--marketing-border); border-radius:11px; scrollbar-width:thin; }
+.campaignPanel > .tableScroll { margin:0 var(--campaign-gutter); }
+.campaignPanel > .pagination { padding:12px var(--campaign-gutter) 16px; }
+.campaignTable { min-width:690px; }
+.campaignTable td { vertical-align:middle; }
+.campaignTable th { color:#344254; background:#f4f6f8; }
+.campaignTable tbody tr:hover { background:#fafbfc; }
+.campaignTable .nameCell { min-width:185px; }
+.campaignTable .nameCell strong { font-size:14px; }
+.campaignTable .status { border-radius:6px; }
+.statusValue { white-space:nowrap; }
+.rowActions { position:relative; min-width:44px; }
+.rowActionTrigger { width:44px; min-height:44px; padding:9px; }
+.rowActionTrigger[aria-expanded=true] { background:#f1f5f9; border-color:#cbd5e1; }
+.rowActionMenu { position:absolute; z-index:5; inset:calc(100% + 5px) 0 auto auto; display:grid; gap:2px; min-width:188px; padding:5px; border:1px solid var(--marketing-border); border-radius:10px; background:#fff; box-shadow:0 10px 24px #0f172a20; }
+.rowActionMenu :is(a,button) { justify-content:flex-start; width:100%; min-height:44px; padding:8px 10px; text-align:start; }
+.tableScroll:has(.rowActionMenu) { padding-bottom:106px; }
+.draftsPanel { margin-top:16px; padding:0; border-color:var(--marketing-border); }
+.draftsSummary { display:flex; align-items:center; gap:10px; min-height:62px; margin:0; padding:12px clamp(16px, 2vw, 26px); border-radius:16px; list-style:none; color:#11161d; cursor:pointer; }
+.draftsSummary::-webkit-details-marker { display:none; }
+.draftsSummary:hover { background:#f8fafc; }
+.draftsSummary > :is(h2,strong) { margin:0; font-size:17px; }
+.draftsSummary svg { flex:0 0 18px; width:18px; height:18px; color:#475569; }
+.draftsSummary > svg:last-child { margin-inline-start:auto; }
+.draftsPanel[open] > .draftsSummary > svg:last-child { transform:rotate(180deg); }
+.draftsBody { padding:0 clamp(16px, 2vw, 26px) 20px; }
+.draftsBody > p { margin:0 0 12px; color:var(--marketing-muted); }
+.draftsBody table { min-width:660px; }
+.reviewNotice { margin:0 var(--campaign-gutter) 14px; }
+
 @media(min-width:1500px) { .main { padding:32px; } }
 @media(max-width:1200px) { .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .header { flex-wrap:wrap; } .headerActions { justify-content:flex-start; } }
 @media(max-width:1023px) { .workspace { margin-left:0; } .main { padding:20px; } }
 @media(max-width:640px) { .main { padding:16px; } .header h1 { font-size:28px; } .headerActions { width:100%; } .identity { flex:1; text-align:left; } .tabs { flex-wrap:nowrap; overflow-x:auto; } .tabs button { flex:0 0 auto; padding:10px 12px; } .panel { padding:17px; } .grid,.formGrid,.permissionOptions { grid-template-columns:1fr; } .full { grid-column:auto; } .metrics { gap:10px; } .metric { padding:14px; } .metric strong { font-size:23px; } .sectionHeader { flex-wrap:wrap; } .sectionHeader > .button { width:100%; } .filters label { max-width:none; } .formActions .button { width:100%; } .details { grid-template-columns:minmax(95px,.7fr) minmax(0,1fr); } .chat article[data-role=user] { margin-left:10px; } }
+@media (max-width:640px) {
+  .campaignPanel,.draftsPanel { padding:0; }
+  .campaignPanel > .sectionHeader { padding-top:16px; }
+  .catalogActions { justify-content:flex-start; }
+  .campaignFilters label { flex:1 1 125px; }
+  .campaignFilters select { min-width:0; }
+  .campaignContext { margin-inline-start:0; }
+  .campaignPanel > .pagination { flex-wrap:wrap; }
+  .campaignTable :is(th,td):last-child { position:sticky; inset-inline-end:0; z-index:1; border-inline-start:1px solid var(--marketing-border); background:#fff; }
+  .campaignTable th:last-child { background:#f4f6f8; }
+  .campaignTable td:last-child:has(.rowActionMenu) { z-index:3; }
+}
 @media(prefers-reduced-motion:reduce) { .page * { scroll-behavior:auto; } }

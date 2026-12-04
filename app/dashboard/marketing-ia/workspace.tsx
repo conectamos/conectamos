@@ -11,14 +11,18 @@ import styles from "./marketing.module.css";
 type Tab = "dashboard" | "campaigns" | "create" | "rules" | "agent" | "integrations";
 type Snapshot = NonNullable<MarketingOverview["snapshot"]>;
 const tabs:{id:Tab;label:string;icon:DashboardIconName}[] = [
-  {id:"dashboard",label:"Dashboard",icon:"pie"},{id:"campaigns",label:"Campañas",icon:"catalog"},{id:"create",label:"Crear campaña",icon:"document-add"},
+  {id:"dashboard",label:"Dashboard",icon:"pie"},{id:"campaigns",label:"Campañas",icon:"catalog"},
   {id:"rules",label:"Automatizaciones",icon:"shield"},{id:"agent",label:"Agente IA",icon:"send"},{id:"integrations",label:"Integraciones",icon:"settings"},
 ];
-const navigation:NavigationItem[] = [{href:"/dashboard",label:"Inicio",icon:"home"},{href:"/dashboard/marketing-ia",label:"MARKETING IA",icon:"trend"}];
+const navigation:NavigationItem[] = [{href:"/dashboard",label:"Inicio",icon:"home"},{href:"/dashboard/marketing-ia",label:"Marketing IA",icon:"trend"}];
 const number = (value:number|null|undefined) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("es-CO",{maximumFractionDigits:2}) : "Sin datos";
 const money = (value:number|null|undefined) => typeof value === "number" && Number.isFinite(value) ? `${value.toLocaleString("es-CO",{maximumFractionDigits:2})} COP` : "Sin datos";
+const budget = (value:number|null|undefined) => typeof value === "number" && Number.isFinite(value) ? `$${number(value)}` : "Sin datos";
 const date = (value:string|null|undefined) => !value || !Number.isFinite(Date.parse(value)) ? "Sin sincronización" : new Intl.DateTimeFormat("es-CO",{timeZone:"America/Bogota",dateStyle:"medium",timeStyle:"short"}).format(new Date(value));
 const sameRange = (a:MarketingRange,b:MarketingRange) => a.since === b.since && a.until === b.until;
+function currentSnapshot(overview:MarketingOverview) {
+  return overview.snapshot && sameRange(overview.snapshot.range,overview.range) ? overview.snapshot : null;
+}
 function isOverview(value:unknown):value is MarketingOverview {
   if (!value || typeof value !== "object") return false;
   const data=value as MarketingOverview;
@@ -33,12 +37,21 @@ async function readResponse(response:Response) {
 function Empty({title,children}:{title:string;children:ReactNode}) { return <div className={styles.empty}><h3>{title}</h3><p>{children}</p></div>; }
 function Metric({label,value,detail}:{label:string;value:string;detail:string}) { return <article className={styles.metric}><span>{label}</span><strong>{value}</strong><small>{detail}</small></article>; }
 
+type DateInputs = { range:MarketingRange; changeRange:(field:keyof MarketingRange,value:string)=>void; readingLocked:boolean };
+function dateInputs({range,changeRange,readingLocked}:DateInputs) {
+  return <>
+    <label className={styles.field}>Desde<input type="date" value={range.since} max={range.until} required disabled={readingLocked} onChange={event=>changeRange("since",event.target.value)}/></label>
+    <label className={styles.field}>Hasta<input type="date" value={range.until} min={range.since} required disabled={readingLocked} onChange={event=>changeRange("until",event.target.value)}/></label>
+  </>;
+}
+
 export default function MarketingWorkspace({initial}:{initial:MarketingOverview}) {
   const [overview,setOverview]=useState<MarketingOverview|null>(initial),[tab,setTab]=useState<Tab>("dashboard");
   const [range,setRange]=useState(initial.range),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [uncertain,setUncertain]=useState(false),[editing,setEditing]=useState<MarketingDraft|null>(null);
+  const [syncProblem,setSyncProblem]=useState(false);
   const busyRef=useRef(false),alive=useRef(true),generation=useRef(0),reader=useRef<AbortController|null>(null);
-  const attempt=useRef<{body:string;action:string}|null>(null);
+  const attempt=useRef<{body:string;action:string;range:MarketingRange}|null>(null);
   const data=useRef(overview); data.current=overview;
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;reader.current?.abort();};},[]);
   const handleAccess=useCallback((failure:unknown)=>{
@@ -52,8 +65,8 @@ export default function MarketingWorkspace({initial}:{initial:MarketingOverview}
     setLoading(true);setError("");setNotice("");
     try {
       const result=await readResponse(await fetch(`/api/marketing-ia?${new URLSearchParams(target)}`,{credentials:"same-origin",cache:"no-store",signal:controller.signal}));
-      if (!isOverview(result)) throw new Error("La respuesta del panel no contiene los datos esperados.");
-      if (alive.current && id===generation.current && !controller.signal.aborted) {setOverview(result);setRange(result.range);}
+      if (!isOverview(result)||!sameRange(result.range,target)) throw new Error("El servidor no confirmó el periodo solicitado.");
+      if (alive.current && id===generation.current && !controller.signal.aborted) {setOverview(result);setRange(result.range);setNotice("Consulta actualizada para el periodo solicitado.");}
     } catch(failure) {
       if (alive.current && id===generation.current && !controller.signal.aborted) {handleAccess(failure);setError(failure instanceof Error?failure.message:"No se pudo consultar el panel.");}
     } finally {if(alive.current && id===generation.current) setLoading(false);}
@@ -61,19 +74,32 @@ export default function MarketingWorkspace({initial}:{initial:MarketingOverview}
   async function mutate(payload:Record<string,unknown>|null,success:string) {
     if (busyRef.current || !data.current) return false;
     if (payload && attempt.current) return false;
-    const intent=attempt.current ?? (payload ? {body:JSON.stringify({...payload,range:data.current.range,requestId:crypto.randomUUID()}),action:String(payload.action)} : null);
+    const selectedRange=data.current.range;
+    const intent=attempt.current ?? (payload ? {body:JSON.stringify({...payload,range:selectedRange,requestId:crypto.randomUUID()}),action:String(payload.action),range:selectedRange} : null);
     if (!intent) return false;
     attempt.current=intent; busyRef.current=true; generation.current++; reader.current?.abort();setLoading(false);setBusy(true);setError("");setNotice("");
     try {
       const result=await readResponse(await fetch("/api/marketing-ia",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:intent.body}));
       if(result?.ok!==true || !isOverview(result.overview)) throw new Error("El servidor no confirmó el resultado. Reintenta la misma operación para comprobarlo.");
-      if(alive.current) {setOverview(result.overview);setRange(result.overview.range);setNotice(success);setUncertain(false);if(intent.action==="draft"){setEditing(null);setTab("campaigns");}}
+      if(intent.action==="sync"){
+        const confirmed=currentSnapshot(result.overview);
+        if(!sameRange(result.overview.range,intent.range)||!confirmed||!Number.isFinite(Date.parse(confirmed.syncedAt))
+            ||result.overview.integration.status!=="ready"||confirmed.account.accountId!==result.overview.integration.accountId){
+          throw new Error("El servidor no confirmó una sincronización para este periodo. Reintenta la misma operación para comprobarla.");
+        }
+      }
+      if(alive.current) {
+        setOverview(result.overview);setRange(result.overview.range);setNotice(success);setUncertain(false);
+        if(intent.action==="sync")setSyncProblem(false);
+        if(intent.action==="draft"){setEditing(null);setTab("campaigns");}
+      }
       attempt.current=null;return true;
     } catch(failure) {
       if(alive.current) {
         const revoked=handleAccess(failure);
         const definitive=failure instanceof RequestError && failure.status>=400 && failure.status<500 && ![408,429].includes(failure.status);
         if(definitive || revoked) {attempt.current=null;setUncertain(false);} else setUncertain(true);
+        if(intent.action==="sync")setSyncProblem(true);
         setError(failure instanceof Error?failure.message:"No se confirmó el resultado de la operación.");
       }
       return false;
@@ -86,26 +112,40 @@ export default function MarketingWorkspace({initial}:{initial:MarketingOverview}
     if(ok && alive.current){setEditing(null);setTab("campaigns");}return ok;
   }
   function submitRange(event:FormEvent<HTMLFormElement>) {event.preventDefault();if(!readingLocked && range.since<=range.until)void load(range);}
-  return <div className={styles.page}>
+  function changeRange(field:keyof MarketingRange,value:string) { setRange(current=>({...current,[field]:value})); }
+  function sync() { return mutate({action:"sync"},"Sincronización de Meta completada para el periodo consultado."); }
+  const campaignView=tab==="campaigns";
+  return <div className={styles.page} data-view={tab}>
     <DashboardSidebar activeHref="/dashboard/marketing-ia" items={navigation} coverageLabel="Marketing autorizado" panelLabel="MARKETING IA" footerMode="logout" />
     <div className={styles.workspace}><main className={styles.main}>
-      <header className={styles.header}><div><p className={styles.eyebrow}>Decisiones con evidencia</p><h1>MARKETING IA</h1><p>Consulta la inversión y prepara campañas con límites definidos y resultados verificables.</p></div><div className={styles.headerActions}><div className={styles.identity}><strong>{overview?.actor.name||"Acceso restringido"}</strong><span>Gestión de marketing</span></div><button className={styles.button} disabled={!overview||readingLocked} onClick={()=>overview&&void load(overview.range)}><DashboardIcon name="refresh" />Actualizar</button></div></header>
+      <header className={styles.header}>
+        <h1>Marketing IA</h1>
+        <div className={styles.headerActions}>
+          {!campaignView&&<button className={styles.button} disabled={!overview||readingLocked} onClick={()=>overview&&void load(overview.range)}><DashboardIcon name="refresh" />Actualizar</button>}
+          {overview?.capabilities.canDraft&&tab!=="create"&&<button className={`${styles.button} ${styles.primary}`} type="button" disabled={locked} onClick={()=>{setEditing(null);setTab("create");setNotice("");}}><DashboardIcon name="plus"/>Crear campaña</button>}
+        </div>
+      </header>
       {error&&<div className={styles.alert} role="alert"><DashboardIcon name="warning"/><p>{error}</p></div>}
       {uncertain&&<div className={`${styles.info} ${styles.warning}`}><p>La operación sigue pendiente de confirmación. Se conservaron sus datos y su identificador.</p><button className={styles.button} disabled={busy} onClick={()=>void mutate(null,"El servidor confirmó la operación pendiente.")}>Reintentar la misma operación</button></div>}
       {notice&&<p className={styles.notice} role="status">{notice}</p>}
       {!overview?<section className={styles.panel}><Empty title="El panel ya no está disponible para esta sesión">Vuelve al inicio y accede con un usuario o perfil autorizado.</Empty></section>:<>
         {!overview.schemaReady&&<p className={`${styles.info} ${styles.warning}`}>La base de datos de MARKETING IA está pendiente de preparación. Las acciones se habilitarán cuando termine la configuración.</p>}
-        <nav className={styles.tabs} aria-label="Secciones de MARKETING IA">{tabs.map(item=><button key={item.id} aria-pressed={tab===item.id} onClick={()=>{setTab(item.id);if(item.id==="create")setEditing(null);setNotice("");}}><DashboardIcon name={item.icon}/>{item.label}</button>)}</nav>
-        <form className={styles.filters} onSubmit={submitRange}><label className={styles.field}>Desde<input type="date" value={range.since} max={range.until} required disabled={readingLocked} onChange={event=>setRange(current=>({...current,since:event.target.value}))}/></label><label className={styles.field}>Hasta<input type="date" value={range.until} min={range.since} required disabled={readingLocked} onChange={event=>setRange(current=>({...current,until:event.target.value}))}/></label><button className={styles.button} disabled={readingLocked} type="submit">{loading?"Consultando…":"Consultar periodo"}</button></form>
-        <div className={styles.source}><span><strong>Periodo consultado:</strong> {overview.range.since} a {overview.range.until}</span><span><strong>Zona del informe:</strong> {overview.snapshot?.account.timezoneName||"Pendiente de verificar"}</span><span><strong>Última sincronización:</strong> {date(overview.integration.lastSyncedAt)}</span><span><strong>Moneda:</strong> COP</span></div>
-        {loading&&<p className={styles.loading} role="status">Consultando el periodo. Los datos visibles corresponden al periodo indicado arriba.</p>}
+        <nav className={styles.tabs} aria-label="Secciones de MARKETING IA">{tabs.map(item=><button type="button" key={item.id} aria-pressed={tab===item.id||tab==="create"&&item.id==="campaigns"} onClick={()=>{setTab(item.id);setNotice("");}}><DashboardIcon name={item.icon}/>{item.label}</button>)}</nav>
+        {!campaignView&&<>
+          <form className={styles.filters} onSubmit={submitRange}>
+            {dateInputs({range,changeRange,readingLocked})}
+            <button className={styles.button} disabled={readingLocked} type="submit">{loading?"Consultando…":"Consultar periodo"}</button>
+          </form>
+          <div className={styles.source}><span><strong>Periodo consultado:</strong> {overview.range.since} a {overview.range.until}</span><span><strong>Zona del informe:</strong> {overview.snapshot?.account.timezoneName||"Pendiente de verificar"}</span><span><strong>Última sincronización:</strong> {date(overview.integration.lastSyncedAt)}</span><span><strong>Moneda:</strong> COP</span></div>
+          {loading&&<p className={styles.loading} role="status">Consultando el periodo. Los datos visibles corresponden al periodo indicado arriba.</p>}
+        </>}
         <div aria-busy={busy||loading}>
           {tab==="dashboard"&&<Dashboard overview={overview}/>}
-          {tab==="campaigns"&&<Campaigns overview={overview} locked={locked} edit={draft=>{setEditing(draft);setTab("create");}} sync={()=>void mutate({action:"sync"},"Sincronización de Meta completada para el periodo consultado.")}/>}
+          {campaignView&&<Campaigns overview={overview} range={range} changeRange={changeRange} submitRange={submitRange} readingLocked={readingLocked} loading={loading} locked={locked} syncing={busy&&attempt.current?.action==="sync"} syncProblem={syncProblem} edit={draft=>{setEditing(draft);setTab("create");}} sync={sync}/>}
           {tab==="create"&&(overview.capabilities.canDraft?<CampaignDraftForm key={editing?.id||"new"} draft={editing} disabled={locked} busy={busy} dailyLimitCop={overview.dailyLimitCop} save={saveDraft} uploaded={failure=>{if(handleAccess(failure))setError("La sesión ya no tiene acceso a esta operación.");}}/>:<section className={styles.panel}><Empty title="Creación de borradores restringida">Tu acceso actual permite consultar el módulo. Un administrador puede autorizar la preparación de campañas.</Empty></section>)}
           {tab==="rules"&&<Rules key={JSON.stringify(overview.rules)} overview={overview} locked={locked} save={rules=>mutate({action:"rules",rules},"Reglas de simulación guardadas.")} simulate={()=>void mutate({action:"simulate"},"Simulación registrada. No se ejecutaron cambios en Meta.")}/>}
           {tab==="agent"&&<Agent overview={overview} locked={locked} analyze={question=>mutate({action:"analyze",question},"Análisis guardado con el periodo consultado.")}/>}
-          {tab==="integrations"&&<><Integrations overview={overview} locked={locked} sync={()=>void mutate({action:"sync"},"Sincronización de Meta completada para el periodo consultado.")}/>{overview.capabilities.canManageAccess&&<AccessPanel grants={overview.grants} disabled={locked} denied={handleAccess} save={(target,permissions)=>mutate({action:"access",userId:target.userId,profileId:target.profileId,permissions},permissions?"Permisos de MARKETING IA guardados.":"Acceso a MARKETING IA retirado.")}/>}</>}
+          {tab==="integrations"&&<><Integrations overview={overview} locked={locked} sync={()=>void sync()}/>{overview.capabilities.canManageAccess&&<AccessPanel grants={overview.grants} disabled={locked} denied={handleAccess} save={(target,permissions)=>mutate({action:"access",userId:target.userId,profileId:target.profileId,permissions},permissions?"Permisos de MARKETING IA guardados.":"Acceso a MARKETING IA retirado.")}/>}</>}
         </div>
       </>}
     </main></div>
@@ -136,25 +176,165 @@ function Dashboard({overview}:{overview:MarketingOverview}) {
   </>;
 }
 
-function Campaigns({overview,locked,edit,sync}:{overview:MarketingOverview;locked:boolean;edit:(draft:MarketingDraft)=>void;sync:()=>void}) {
-  const [level,setLevel]=useState("campaign"),[page,setPage]=useState(1);
-  const objects=overview.snapshot?.objects.filter(item=>item.level===level)||[],pageSize=20,pages=Math.max(1,Math.ceil(objects.length/pageSize)),currentPage=Math.min(page,pages);
-  const accountId=overview.snapshot?.account.accountId ?? "";
-  const canOpenPause=level==="campaign"&&overview.capabilities.canManageAccess&&accountId===overview.integration.accountId&&/^\d{5,30}$/.test(accountId);
-  return <><section className={styles.panel}><div className={styles.sectionHeader}><div><h2>Catálogo sincronizado de Meta</h2><p>{objects.length} registros del catálogo guardado. Los presupuestos corresponden a la configuración informada por Meta.</p></div>{overview.capabilities.canSync&&<button className={styles.button} disabled={locked||!overview.integration.configured} onClick={sync}><DashboardIcon name="refresh"/>Sincronizar Meta</button>}</div>
-    <label className={styles.field}>Nivel del catálogo<select value={level} onChange={event=>{setLevel(event.target.value);setPage(1);}}><option value="campaign">Campañas</option><option value="adset">Conjuntos de anuncios</option><option value="ad">Anuncios</option></select></label>
-    {!objects.length?<Empty title="Sin registros sincronizados para este nivel">Configura la integración y sincroniza la cuenta para consultar su catálogo real.</Empty>:<><div className={styles.tableScroll}><table className={styles.table}><thead><tr><th>Nombre</th><th>Estado en Meta</th><th>Objetivo</th><th className={styles.number}>Presupuesto diario</th><th className={styles.number}>Presupuesto total</th></tr></thead><tbody>{objects.slice((currentPage-1)*pageSize,currentPage*pageSize).map(item=><tr key={item.id}>
-      <td className={styles.nameCell}>
-        <strong>{item.name}</strong><small>ID: {item.id}</small>
-        {canOpenPause&&/^\d{5,30}$/.test(item.id)&&item.status!=="ARCHIVED"&&item.status!=="DELETED"&&<div className={styles.tableActions}>
-          <a className={styles.button} href={`https://adsmanager.facebook.com/adsmanager/manage/campaigns?${new URLSearchParams({act:accountId,selected_campaign_ids:item.id})}`} target="_blank" rel="noopener noreferrer" aria-label={`Pausar en Meta ${item.name}`}>
-            Pausar en Meta
-          </a>
-        </div>}
-      </td>
-      <td><span className={styles.status}>{item.effectiveStatus||item.status||"Sin información"}</span></td><td>{item.objective||"Sin información"}</td><td className={styles.number}>{money(item.dailyBudgetCop)}</td><td className={styles.number}>{money(item.lifetimeBudgetCop)}</td>
-    </tr>)}</tbody></table></div><div className={styles.pagination}><button className={styles.button} disabled={currentPage===1} onClick={()=>setPage(value=>value-1)}>Anterior</button><span>Página {currentPage} de {pages} · {objects.length} registros</span><button className={styles.button} disabled={currentPage===pages} onClick={()=>setPage(value=>value+1)}>Siguiente</button></div></>}
-  </section><section className={styles.panel}><h2>Borradores de CONECTAMOS</h2><p>Propuestas guardadas localmente. Su presupuesto no representa inversión ejecutada.</p>{!overview.drafts.length?<Empty title="Todavía no hay borradores">Prepara una propuesta en Crear campaña y guárdala para revisión.</Empty>:<div className={styles.tableScroll}><table className={styles.table}><thead><tr><th>Propuesta</th><th>Estado</th><th className={styles.number}>Presupuesto diario</th><th>Duración</th><th>Actualización</th>{overview.capabilities.canDraft&&<th>Acción</th>}</tr></thead><tbody>{overview.drafts.map(draft=><tr key={draft.id}><td className={styles.nameCell}><strong>{draft.name}</strong><small>{draft.city}, {draft.department}</small></td><td><span className={styles.status}>Borrador local</span></td><td className={styles.number}>{money(draft.dailyBudgetCop)}</td><td>{draft.days} días</td><td>{date(draft.updatedAt)}</td>{overview.capabilities.canDraft&&<td><button className={styles.button} disabled={locked} onClick={()=>edit(draft)}>Editar borrador</button></td>}</tr>)}</tbody></table></div>}</section></>;
+const catalogueLevels = [
+  {id:"campaign",label:"Campañas",column:"Campaña"},
+  {id:"adset",label:"Conjuntos de anuncios",column:"Conjunto de anuncios"},
+  {id:"ad",label:"Anuncios",column:"Anuncio"},
+] as const;
+const metaStatuses = new Map<string,{label:string;tone?:string}>([
+  ["ACTIVE",{label:"Activa",tone:"positive"}],
+  ["PAUSED",{label:"En pausa"}],
+  ["CAMPAIGN_PAUSED",{label:"Campaña pausada",tone:"warning"}],
+  ["ADSET_PAUSED",{label:"Conjunto pausado",tone:"warning"}],
+  ["ARCHIVED",{label:"Archivada"}],
+  ["DELETED",{label:"Eliminada"}],
+  ["IN_PROCESS",{label:"En proceso",tone:"warning"}],
+  ["PENDING_REVIEW",{label:"En revisión",tone:"warning"}],
+  ["PENDING_BILLING_INFO",{label:"Facturación pendiente",tone:"warning"}],
+  ["PREAPPROVED",{label:"Preaprobada"}],
+  ["DISAPPROVED",{label:"Rechazada",tone:"danger"}],
+  ["WITH_ISSUES",{label:"Con incidencias",tone:"danger"}],
+]);
+const metaObjectives = new Map([
+  ["OUTCOME_AWARENESS","Reconocimiento"],["BRAND_AWARENESS","Reconocimiento de marca"],["REACH","Alcance"],
+  ["OUTCOME_TRAFFIC","Tráfico"],["LINK_CLICKS","Tráfico"],
+  ["OUTCOME_ENGAGEMENT","Interacción"],["POST_ENGAGEMENT","Interacción"],["PAGE_LIKES","Me gusta de la página"],
+  ["MESSAGES","Mensajes"],["VIDEO_VIEWS","Reproducciones de video"],["EVENT_RESPONSES","Respuestas a eventos"],
+  ["OUTCOME_LEADS","Clientes potenciales"],["LEAD_GENERATION","Clientes potenciales"],
+  ["OUTCOME_APP_PROMOTION","Promoción de aplicaciones"],["APP_INSTALLS","Instalaciones de aplicaciones"],
+  ["OUTCOME_SALES","Ventas"],["PRODUCT_CATALOG_SALES","Ventas del catálogo"],["CONVERSIONS","Conversiones"],
+  ["STORE_VISITS","Visitas a tienda"],["LOCAL_AWARENESS","Reconocimiento local"],
+]);
+const metaId = /^\d{5,30}$/;
+type PauseReview = {id:string;name:string;accountId:string;syncedAt:string};
+type CampaignProps = DateInputs & {
+  overview:MarketingOverview;
+  locked:boolean;
+  loading:boolean;
+  syncing:boolean;
+  syncProblem:boolean;
+  submitRange:(event:FormEvent<HTMLFormElement>)=>void;
+  edit:(draft:MarketingDraft)=>void;
+  sync:()=>void;
+};
+
+function Campaigns({
+  overview,range=overview.range,changeRange,submitRange,readingLocked,loading,locked,syncing,syncProblem,edit,sync,
+}:CampaignProps) {
+  const [level,setLevel]=useState<(typeof catalogueLevels)[number]["id"]>("campaign"),[page,setPage]=useState(1);
+  const [review,setReview]=useState<PauseReview|null>(null),[openActions,setOpenActions]=useState<string|null>(null);
+  const snapshot=currentSnapshot(overview),{integration}=overview;
+  const objects=snapshot?.objects.filter(item=>item.level===level)??[],column=catalogueLevels.find(item=>item.id===level)?.column??"Nombre";
+  const pageSize=20,pages=Math.max(1,Math.ceil(objects.length/pageSize)),currentPage=Math.min(page,pages);
+  const accountId=snapshot?.account.accountId??"";
+  const canOpenMeta=level==="campaign"&&overview.capabilities.canManageAccess&&accountId===integration.accountId&&metaId.test(accountId);
+  const canSync=overview.capabilities.canSync&&integration.configured&&!locked;
+  const currentSyncAt=snapshot?.syncedAt??null;
+  const latestSyncAt=integration.lastSyncedAt??currentSyncAt;
+  const failedSync=syncProblem||integration.status==="error";
+  const synchronized=!syncing&&!failedSync&&integration.status==="ready"&&currentSyncAt&&Number.isFinite(Date.parse(currentSyncAt));
+  const shownSyncAt=synchronized?currentSyncAt:latestSyncAt;
+  const syncLabel=syncing?"Sincronizando…":failedSync?"Sincronización sin confirmar":synchronized?"Sincronizado":integration.configured?"Periodo sin sincronizar":"Meta sin configurar";
+  const checkedReview=review&&snapshot&&snapshot.account.accountId===review.accountId&&!failedSync
+    &&Date.parse(snapshot.syncedAt)>Date.parse(review.syncedAt);
+  const reviewedCampaign=checkedReview?snapshot?.objects.find(item=>item.level==="campaign"&&item.id===review.id):null;
+  const reviewedStatus=reviewedCampaign?.effectiveStatus||reviewedCampaign?.status;
+  return <>
+    <section className={`${styles.panel} ${styles.campaignPanel}`} aria-labelledby="marketing-campaigns-title">
+      <div className={styles.sectionHeader}>
+        <h2 id="marketing-campaigns-title">Campañas de Meta</h2>
+        <div className={styles.catalogActions}>
+          <span className={styles.catalogSyncStatus} data-tone={synchronized?"positive":failedSync?"warning":undefined} role="status">
+            {synchronized&&<DashboardIcon name="check"/>}{syncLabel}
+            {shownSyncAt&&<span> · {synchronized?null:"Última exitosa "}<time dateTime={shownSyncAt}>{date(shownSyncAt)}</time></span>}
+          </span>
+          {overview.capabilities.canSync&&<button className={styles.button} type="button" disabled={!canSync} onClick={()=>void sync()}><DashboardIcon name="refresh"/>Sincronizar Meta</button>}
+        </div>
+      </div>
+      <form className={`${styles.filters} ${styles.campaignFilters}`} onSubmit={event=>{setPage(1);setOpenActions(null);submitRange(event);}} aria-label="Consultar periodo del catálogo">
+        {dateInputs({range,changeRange,readingLocked})}
+        <button className={styles.button} disabled={readingLocked} type="submit">{loading?"Consultando…":"Consultar"}</button>
+        <label className={styles.field}>Nivel<select value={level} onChange={event=>{
+          setLevel(event.target.value as typeof level);setPage(1);setOpenActions(null);
+        }}>{catalogueLevels.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+        <span className={styles.campaignContext}><DashboardIcon name="clock"/>Hora de Colombia · COP</span>
+      </form>
+      <div className={styles.source}>
+        <span><strong>Periodo consultado</strong> <time dateTime={overview.range.since}>{overview.range.since}</time> a <time dateTime={overview.range.until}>{overview.range.until}</time></span>
+        {snapshot&&snapshot.account.timezoneName!=="America/Bogota"&&<span>Zona de la cuenta {snapshot.account.timezoneName}</span>}
+        {loading&&<span role="status">Consultando el periodo seleccionado…</span>}
+      </div>
+      {review&&review.accountId===accountId&&<div className={`${styles.info} ${styles.reviewNotice}`}>
+        <p role="status">{checkedReview
+          ? reviewedCampaign
+            ? <><strong>{review.name}</strong> figura en Meta con estado <strong>{metaStatuses.get(reviewedStatus??"")?.label??"Sin información"}</strong>.</>
+            : <>Meta no devolvió <strong>{review.name}</strong> en la última comprobación.</>
+          : <>Al regresar de Meta, comprueba el estado de <strong>{review.name}</strong>.</>}</p>
+        {!checkedReview&&overview.capabilities.canSync&&<button className={styles.button} type="button" disabled={!canSync} onClick={()=>void sync()}>Verificar estado en Meta</button>}
+      </div>}
+      {!objects.length?<Empty title={snapshot?"Sin registros para este nivel":"Sin datos sincronizados para el periodo"}>
+        {snapshot?"Meta no devolvió registros de este nivel en el catálogo consultado.":integration.configured?"Sincroniza Meta para consultar el catálogo de este periodo.":"La integración con Meta está pendiente de configuración."}
+      </Empty>:<>
+        <div className={styles.tableScroll} role="region" aria-label="Catálogo de Meta" tabIndex={0}>
+          <table className={`${styles.table} ${styles.campaignTable}`}>
+            <thead><tr><th scope="col">{column}</th><th scope="col">Estado en Meta</th><th scope="col">Objetivo</th><th scope="col" className={styles.number}>Presupuesto diario</th><th scope="col" className={styles.number}>Presupuesto total</th><th scope="col">Acciones</th></tr></thead>
+            <tbody>{objects.slice((currentPage-1)*pageSize,currentPage*pageSize).map(item=>{
+              const statusCode=item.effectiveStatus||item.status||"";
+              const status=metaStatuses.get(statusCode);
+              const canView=canOpenMeta&&metaId.test(item.id)&&![statusCode,item.status].includes("DELETED");
+              const canPause=canView&&item.status==="ACTIVE"&&item.effectiveStatus==="ACTIVE";
+              const href=`https://adsmanager.facebook.com/adsmanager/manage/campaigns?${new URLSearchParams({act:accountId,selected_campaign_ids:item.id})}`;
+              const menuOpen=openActions===item.id;
+              const menuId=`marketing-campaign-actions-${item.id}`;
+              return <tr key={item.id}>
+                <td className={styles.nameCell}><strong>{item.name}</strong><small>ID {item.id}</small></td>
+                <td><span className={styles.status} data-tone={status?.tone} title={!status&&statusCode?statusCode:undefined}>{status?.label||(statusCode?"Otro estado de Meta":"Sin información")}</span></td>
+                <td title={item.objective??undefined}>{item.objective?metaObjectives.get(item.objective)||"Otro objetivo de Meta":"Sin datos"}</td>
+                <td className={styles.number}>{budget(item.dailyBudgetCop)}</td>
+                <td className={styles.number}>{budget(item.lifetimeBudgetCop)}</td>
+                <td>{canView?<div className={styles.rowActions} onBlur={event=>{
+                  if(event.relatedTarget&&!event.currentTarget.contains(event.relatedTarget))setOpenActions(null);
+                }} onKeyDown={event=>{
+                  if(event.key!=="Escape"||!menuOpen)return;
+                  event.stopPropagation();setOpenActions(null);event.currentTarget.querySelector("button")?.focus();
+                }}>
+                  <button className={`${styles.button} ${styles.rowActionTrigger}`} type="button" aria-label={`Acciones de ${item.name}`} aria-expanded={menuOpen} aria-controls={menuOpen?menuId:undefined} onClick={()=>setOpenActions(menuOpen?null:item.id)}>
+                    <span aria-hidden="true">•••</span>
+                  </button>
+                  {menuOpen&&<div id={menuId} className={styles.rowActionMenu} role="group" aria-label={`Acciones para ${item.name}`}>
+                    <a className={styles.button} href={href} target="_blank" rel="noopener noreferrer" onClick={()=>setOpenActions(null)}>Abrir en Meta</a>
+                    {canPause&&currentSyncAt&&<a className={styles.button} href={href} target="_blank" rel="noopener noreferrer" aria-label={`Pausar en Meta ${item.name}`} onClick={()=>{
+                      setReview({id:item.id,name:item.name,accountId,syncedAt:currentSyncAt});setOpenActions(null);
+                    }}>Pausar en Meta</a>}
+                  </div>}
+                </div>:<><span aria-hidden="true">—</span><span className={styles.srOnly}>Sin acciones disponibles</span></>}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>
+        <div className={styles.pagination}>
+          <button className={styles.button} disabled={currentPage===1} onClick={()=>{setPage(currentPage-1);setOpenActions(null);}}>Anterior</button>
+          <span>Página {currentPage} de {pages} · {objects.length} registros</span>
+          <button className={styles.button} disabled={currentPage===pages} onClick={()=>{setPage(currentPage+1);setOpenActions(null);}}>Siguiente</button>
+        </div>
+      </>}
+    </section>
+    <details className={`${styles.panel} ${styles.draftsPanel}`}>
+      <summary className={styles.draftsSummary}><DashboardIcon name="document"/><strong>Borradores de CONECTAMOS</strong><DashboardIcon name="chevron"/></summary>
+      <div className={styles.draftsBody}>
+        {!overview.drafts.length?<Empty title="Todavía no hay borradores">Prepara una propuesta en Crear campaña y guárdala para revisión.</Empty>
+          :<div className={styles.tableScroll} role="region" aria-label="Borradores" tabIndex={0}><table className={styles.table}>
+            <thead><tr><th scope="col">Propuesta</th><th scope="col">Estado</th><th scope="col" className={styles.number}>Presupuesto diario</th><th scope="col">Duración</th><th scope="col">Actualización</th>{overview.capabilities.canDraft&&<th scope="col">Acción</th>}</tr></thead>
+            <tbody>{overview.drafts.map(draft=><tr key={draft.id}>
+              <td className={styles.nameCell}><strong>{draft.name}</strong><small>{draft.city}, {draft.department}</small></td>
+              <td><span className={styles.status}>Borrador local</span></td><td className={styles.number}>{budget(draft.dailyBudgetCop)}</td>
+              <td>{draft.days} días</td><td>{date(draft.updatedAt)}</td>
+              {overview.capabilities.canDraft&&<td><button className={styles.button} type="button" disabled={locked} onClick={()=>edit(draft)}>Editar borrador</button></td>}
+            </tr>)}</tbody>
+          </table></div>}
+      </div>
+    </details>
+  </>;
 }
 
 const outcomes={within_limit:"Dentro del límite",insufficient:"Evidencia insuficiente",stale:"Datos desactualizados",review:"Revisión necesaria",would_pause:"Propondría pausar"};
