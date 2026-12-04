@@ -127,7 +127,7 @@ export function hookProbe(path, props, seeds = {}, globals = {}, refSeeds = [], 
   imports["./composer-tools"]={...compile(`${uiRoot}composer-tools.tsx`,imports),__esModule:true,default:()=>null};
   imports["./composer-actions"]=compile(`${uiRoot}composer-actions.tsx`,imports);
   const Component=compile(path,{...imports,...extraImports},globals)[exportName];
-  const tree=()=>{stateIndex=0;refIndex=0;effectIndex=0;callbackIndex=0;return Component(props);};
+  const tree=()=>{stateIndex=0;refIndex=0;effectIndex=0;callbackIndex=0;const view=Component(props);effects.length=effectIndex;return view;};
   return {states,refs,effects,tree,nodes:predicate=>visit(tree(),predicate),html:()=>renderToStaticMarkup(tree()),updateProps(next){Object.assign(props,next);return tree();},async flush(){for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));},
     async click(label){const node=visit(tree(),node=>typeof node.props?.onClick==="function"&&text(node.props.children)===label)[0];if(!node||node.props.disabled)throw new Error(`Unavailable button: ${label}`);node.props.onClick();await this.flush();},
   };
@@ -203,5 +203,117 @@ export function workspaceSectionProbe({role="advisor",view="inbox",status=view==
     openBoardCard(status){p.nodes(node=>typeof node.props?.openChat==="function")[0].props.openChat(id,status);p.tree();},
     openTeamInbox(profileId){p.nodes(node=>typeof node.props?.openInbox==="function")[0].props.openInbox(profileId);p.tree();},
     selectCurrent(){const button=p.nodes(node=>node.type==="button"&&typeof node.props?.["aria-pressed"]==="boolean"&&text(node.props.children).includes(conversation.name))[0];button.props.onClick();p.tree();},
+  };
+}
+
+export function workspaceConversationProbe({ role = "admin", pageSize = 40, respond = (_request, body) => body } = {}) {
+  const actor = actors[role], calls = [], streams = [], effects = new Map(), timers = new Map();
+  const makeDetail = (id, messageId, name, phone, preview, unreadCount, waitingSince, assigneeName) => ({
+    ...detail(actor.central),
+    conversation: { ...conversation, id, name, phone, preview, unreadCount, waitingSince, assigneeName, assigneeProfileId: assigneeName ? 2 : null },
+    messages: [{ ...detail(actor.central).messages[0], id: messageId, text: preview }],
+    readThrough: messageId,
+  });
+  const first = makeDetail(id, "44444444-4444-4444-8444-444444444444", "Cliente Uno", "+573000000091", "Mensaje del cliente uno", 1, null, "Asesora A");
+  const second = makeDetail("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "55555555-5555-4555-8555-555555555555", "Cliente Dos", "+573000000092", "Mensaje del cliente dos", 0, conversation.waitingSince, "Asesor B");
+  const third = makeDetail("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "66666666-6666-4666-8666-666666666666", "Cliente Tres", "+573000000093", "Mensaje del cliente tres", 0, conversation.waitingSince, null);
+  const details = new Map([first, second, third].map(item => [item.conversation.id, item]));
+  function inboxResponse(query) {
+    const all = [...details.values()].map(item => item.conversation);
+    const term = query.get("search")?.toLowerCase() || "";
+    const filter = query.get("filter");
+    const stage = query.get("stage");
+    const rows = all.filter(row => (!term || row.name.toLowerCase().includes(term) || row.phone.includes(term)) &&
+      (!stage || row.stage === stage) && (filter !== "unread" || row.unreadCount > 0) &&
+      (filter !== "unanswered" || Boolean(row.waitingSince)) && (filter !== "unassigned" || row.assigneeProfileId === null));
+    const page = Number(query.get("page") || 1);
+    return {
+      ...inbox(actor), page, pageSize, total: rows.length, conversations: rows.slice((page - 1) * pageSize, page * pageSize),
+      metrics: { ...inbox(actor).metrics, unread: all.filter(x => x.unreadCount > 0).length, unanswered: all.filter(x => x.waitingSince).length, activeUnassigned: 1 },
+      integration: { ...inbox(actor).integration, canAudio: true },
+    };
+  }
+  const scrolls = [], focusedRows = [];
+  const log = {
+    scrollHeight: 1000, clientHeight: 300, scrollTop: 700, getClientRects: () => [{}],
+    scrollTo({ top }) { this.scrollTop = Math.min(top, this.scrollHeight - this.clientHeight); scrolls.push(this.scrollTop); },
+  };
+  const list = {
+    scrollHeight: 950, clientHeight: 240, scrollTop: 0, getClientRects: () => [{}],
+    scrollTo({ top }) { this.scrollTop = top; }, querySelector: () => ({ focus() {} }),
+  };
+  let clock = 0, token = 0;
+  const timeout = (callback, delay = 0) => { const key = ++token; timers.set(key, { callback, at: clock + delay }); return key; };
+  class Stream {
+    constructor(url) { this.url = url; this.listeners = new Map(); streams.push(this); }
+    addEventListener(event, handler) { this.listeners.set(event, [...this.listeners.get(event) || [], handler]); }
+    close() { this.closed = true; }
+    emit(event, data) {
+      if (event === "open") this.onopen?.();
+      else for (const handler of this.listeners.get(event) || []) handler({ data });
+    }
+  }
+  const noop = () => {};
+  const focusTarget = { focus: noop };
+  const p = hookProbe(`${uiRoot}workspace.tsx`, { actor }, { 0: inboxResponse(new URLSearchParams()), 10: false, 21: now }, {
+    EventSource: Stream, setTimeout: timeout, clearTimeout: key => timers.delete(key), setInterval: () => ++token, clearInterval: noop,
+    requestAnimationFrame: callback => timeout(callback), cancelAnimationFrame: key => timers.delete(key),
+    document: { visibilityState: "visible", addEventListener: noop, removeEventListener: noop, querySelector: () => focusTarget, getElementById: () => ({ querySelector: () => focusTarget }) },
+    window: { addEventListener: noop, removeEventListener: noop, matchMedia: () => ({ matches: true }) },
+    navigator: { onLine: true }, sessionStorage: { getItem: () => null, setItem: noop, removeItem: noop },
+    async fetch(url, init = {}) {
+      const request = { url, ...init, method: init.method || "GET" };
+      calls.push(request);
+      const parsed = new URL(url, "https://crm.test"), [, , , conversationId, operation] = parsed.pathname.split("/");
+      const item = details.get(conversationId);
+      let body;
+      if (parsed.pathname === "/api/crm") body = inboxResponse(parsed.searchParams);
+      else if (operation === "read") {
+        if (item?.readThrough === JSON.parse(request.body).readThrough) item.conversation.unreadCount = 0;
+        body = { ok: true, unreadCount: item?.conversation.unreadCount ?? 0 };
+      } else if (operation === "messages" && request.method === "POST") {
+        body = { message: { ...item.messages[0], direction: "outbound", deliveryStatus: "accepted" } };
+      } else if (parsed.pathname === "/api/crm/store-invitations") body = { sedes: [{ id: 2, nombre: "Sede de prueba" }] };
+      else body = item;
+      const result = await respond(request, structuredClone(body));
+      return result instanceof Response ? result : Response.json(result ?? null);
+    },
+  });
+  const same = (a, b) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+  function commit() {
+    p.tree();
+    const messages = p.nodes(node => node.props?.role === "log")[0];
+    if (messages?.props.ref) messages.props.ref.current = log;
+    const conversations = p.nodes(node => node.props?.["aria-label"] === "Lista de conversaciones")[0];
+    if (conversations?.props.ref) conversations.props.ref.current = list;
+    for (const [index, effect] of p.effects.entries()) {
+      const previous = effects.get(index);
+      if (same(previous?.deps, effect.deps)) continue;
+      previous?.cleanup?.();
+      effects.set(index, { deps: effect.deps, cleanup: effect.callback() });
+    }
+  }
+  return {
+    ...p, calls, first, second, third, log, list, scrolls, focusedRows,
+    stream: () => streams.at(-1),
+    async advance(ms = 0) {
+      await p.flush();
+      commit();
+      const end = clock + ms;
+      while (true) {
+        const next = [...timers.entries()].filter(([, task]) => task.at <= end).sort(([, a], [, b]) => a.at - b.at)[0];
+        if (!next) break;
+        const [key, task] = next;
+        clock = task.at; timers.delete(key); task.callback();
+        await p.flush(); commit();
+      }
+      clock = end;
+    },
+    select(item) {
+      const row = p.nodes(node => node.type === "button" && typeof node.props?.["aria-pressed"] === "boolean" && text(node.props.children).includes(item.conversation.name))[0];
+      if (!row) throw new Error(`Missing fixture conversation ${item.conversation.name}`);
+      row.props.onClick({ currentTarget: { isConnected: true, focus: () => focusedRows.push(item.conversation.id) } });
+    },
+    dispose() { for (const effect of [...effects.values()].reverse()) effect.cleanup?.(); timers.clear(); },
   };
 }

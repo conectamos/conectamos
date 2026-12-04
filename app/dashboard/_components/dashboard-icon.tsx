@@ -20,6 +20,8 @@ export type DashboardIconName =
   | "search"
   | "send"
   | "message"
+  | "ellipsis"
+  | "paperclip"
   | "plus"
   | "document"
   | "download"
@@ -64,6 +66,10 @@ export default function DashboardIcon({
   };
 
   switch (name) {
+    case "ellipsis":
+      return <svg {...common}><path d="M5 12h.1M12 12h.1M19 12h.1" strokeWidth="3" /></svg>;
+    case "paperclip":
+      return <svg {...common}><path d="m9 13 6-6a2.1 2.1 0 0 1 3 3l-8 8a4 4 0 0 1-5.7-5.7l8.3-8.3a5.9 5.9 0 1 1 8.3 8.3l-8.1 8.1" /></svg>;
     case "check":
       return <svg {...common}><path d="m5 12 4 4L19 6" /></svg>;
     case "message":

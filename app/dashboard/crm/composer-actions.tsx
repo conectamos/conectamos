@@ -77,15 +77,13 @@ export default function ComposerActions({ disabled, emojiDisabled, attachments, 
     }}>
       <summary
         ref={trigger}
-        aria-label="Más acciones del chat"
-        title="Más acciones del chat"
+        aria-label="Adjuntar y más opciones"
+        title="Adjuntar y más opciones"
         aria-controls={id}
         aria-disabled={disabled}
         onClick={event => { if (disabled) event.preventDefault(); }}
       >
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-          <path d="M12 5v14M5 12h14" />
-        </svg>
+        <DashboardIcon name="paperclip" />
       </summary>
       <div id={id} className={styles.panel} style={position} onChange={event => {
         const target = event.target as HTMLElement;

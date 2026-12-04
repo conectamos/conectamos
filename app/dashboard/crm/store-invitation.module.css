@@ -1,13 +1,14 @@
 .chatHeader { position: relative; }
 .chatHeader > .actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .anchor { position: relative; flex: 0 0 auto; }
-.trigger { white-space: nowrap; }
-.trigger .label { color: inherit; font-size: inherit; }
-.panel { position: absolute; z-index: 5; inset: calc(100% + 8px) 0 auto auto; width: min(288px, calc(100vw - 24px)); padding: 8px; border: 1px solid #3b4b58; border-radius: 12px; background: #202e39; color: #f1f5f9; box-shadow: 0 12px 28px rgba(0, 0, 0, .35); }
-.panel > p { margin: 0; padding: 8px; color: #d3dfe8; font-size: 13px; line-height: 1.4; }
+.chatHeader .trigger { white-space: nowrap; border-color:#e30613; color:#a8121c; }
+.chatHeader .trigger:hover:not(:disabled) { border-color:#c80510; background:#fef2f2; }
+.chatHeader .trigger .label { color: inherit; font-size: inherit; }
+.panel { position: absolute; z-index: 5; inset: calc(100% + 8px) 0 auto auto; width: min(288px, calc(100vw - 24px)); padding: 8px; border: 1px solid #d7dee7; border-radius: 12px; background: #fff; color: #11161d; box-shadow: 0 12px 28px #0f172a25; }
+.panel > p { margin: 0; padding: 8px; color: #475569; font-size: 13px; line-height: 1.4; }
 .panel > ul { display: grid; gap: 2px; max-height: min(250px, 40dvh); margin: 0; padding: 2px; overflow-y: auto; list-style: none; }
 .panel li > button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 8px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: inherit; font-size: 13px; font-weight: 700; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
-.panel li > button:hover:not(:disabled) { border-color: #596b7b; background: #30424f; }
+.panel li > button:hover:not(:disabled) { border-color: #f4d0d3; background: #fef2f2; }
 .panel li > button:disabled { opacity: .5; cursor: not-allowed; }
 .panel li svg { width: 18px; height: 18px; flex: 0 0 auto; }
 
