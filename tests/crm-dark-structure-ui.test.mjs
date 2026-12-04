@@ -16,7 +16,11 @@ test('conversation summary holds one set of metrics and leaves availability/live
   assert.ok(summary>=0&&metrics>summary&&metrics<summaryEnd);assert.equal((html.match(/aria-label="Indicadores de conversaciones"/g)||[]).length,1);
   assert.match(html.slice(summary,metrics),/>Resumen<\/span>/);assert.doesNotMatch(html.slice(summary,html.indexOf('>',summary)),/ open/);
   assert.ok(html.indexOf('aria-label="Actualizar conversaciones"')<summary);assert.ok(html.indexOf('type="checkbox"')<summary);assert.ok(html.indexOf('Actualización en vivo')<summary);
-  const team=renderWorkspace('admin-team');assert.doesNotMatch(team,/data-chat-theme="light"/);assert.match(team,/<h1>Equipo comercial<\/h1>/);assert.equal((team.match(/aria-label="Indicadores de conversaciones"/g)||[]).length,1);
+  const team=renderWorkspace('admin-team');assert.doesNotMatch(team,/data-chat-theme="light"/);
+  const teamHeading=team.search(/<h1[^>]*>Asesores del CRM<\/h1>/),teamMetrics=team.indexOf('aria-label="Indicadores de conversaciones"');
+  assert.ok(teamMetrics>=0&&teamMetrics<teamHeading);assert.equal((team.match(/aria-label="Indicadores de conversaciones"/g)||[]).length,1);
+  assert.equal((team.slice(teamMetrics,teamHeading).match(/<article/g)||[]).length,4);
+  assert.match(team,/\/branding\/conectamos-logo\.png/);
 });
 
 test('customer panel is on demand at every width, restores focus, and the composer keeps the message input outside its accessible action menu',async()=>{

@@ -34,16 +34,17 @@ test("auditor accede a bandejas, asignación y candidatos para gestionar equipo,
   assert.match(chat,/<option value="unassigned">Sin asignar<\/option>/);
   assert.match(team,/Ver bandeja/);assert.match(team,/Atendidos/);
   assert.doesNotMatch(team,/>Deshabilitar<\/button>/);assert.doesNotMatch(team,/>Habilitar<\/button>/);
-  assert.match(team,/>Retirar<\/button>/);assert.match(team,/Agregar asesor al CRM/);
+  assert.match(team,/>Retirar<\/button>/);assert.match(team,/Seleccionar asesor/);
   assert.match(team,/<option value="4">Asesora por incorporar · prueba<\/option>/);
   assert.doesNotMatch(team,/Crear respuesta|Guardar respuesta|Archivar<\/button>/);
 });
 
-test("gestores ven asignación manual y métricas sin controles ni textos de reparto automático",()=>{
+test("gestores conservan las métricas de 30 días y las explicaciones de asignación manual",()=>{
   for(const role of ["admin","auditor"]){
     const html=renderWorkspace(`${role}-team`);
     assert.match(html,/Los chats nuevos quedan pendientes hasta que administración o auditoría los asigne/);
-    assert.match(html,/Atendidos · 30 días/);assert.match(html,/Conversión · 30 días/);
+    assert.match(html,/Ranking de conversión · 30 días/);
+    assert.match(html,/<th[^>]*>Atendidos<\/th>/);assert.match(html,/<th[^>]*>Conversión<\/th>/);
     assert.match(html,/clientes únicos con respuesta confirmada/);
     assert.match(html,/Asignados muestra la cartera actual/);
     assert.doesNotMatch(html,/Peso de reparto|Round Robin|reparto considera|parte entera|pasar el turno|peso es/);
@@ -77,6 +78,7 @@ test("un retiro rechazado conserva el modal y el integrante para poder corregir 
   await p.click("Retirar");await p.click("Confirmar retiro");
   assert.deepEqual(p.actions,[{profileId:2,enabled:false}]);assert.match(p.html(),/<dialog/);
   assert.match(p.html(),/<th scope="row">Asesora del equipo · prueba/);
+  assert.match(p.html(),/<dialog[\s\S]*role="alert">No fue posible retirar al asesor[\s\S]*<\/dialog>/);
 });
 test("sin capacidad para gestionar equipo sólo se consultan las bandejas, sin incorporación ni retiro",async()=>{
   const p=teamPanelProbe({canManage:false});
