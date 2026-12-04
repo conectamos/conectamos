@@ -1,3 +1,4 @@
+import Image from "next/image";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth";
@@ -5,6 +6,7 @@ import { CrmError, crmActor } from "@/lib/crm-core";
 import { loadCrmReportRange, type CrmReportRange } from "@/lib/crm-daily-report";
 import { BOGOTA_TIMEZONE, getBogotaDateKey } from "@/lib/ventas-utils";
 import DashboardIcon from "../../_components/dashboard-icon";
+import ReportFilters from "./report-filters";
 import styles from "./report.module.css";
 
 export const metadata = { title: "Informe diario del CRM | CONECTAMOS" };
@@ -55,46 +57,49 @@ export default async function CrmDailyReportPage({ searchParams }: {
   }
   const singleDay = report && report.from === report.to;
 
-  return <main className={styles.shell}>
-    <header className={styles.header}>
-      <Link href="/dashboard/crm" className={styles.back}>Volver al CRM</Link>
-      <h1>Informe diario del CRM</h1>
-      <form method="get" action="/dashboard/crm/informe-diario" className={styles.filters} aria-label="Rango de fechas en hora de Bogotá">
-        <div className={styles.dateField}>
-          <label htmlFor="report-from">Desde</label>
-          <input type="date" id="report-from" name="desde" defaultValue={from} max={today} required />
-        </div>
-        <div className={styles.dateField}>
-          <label htmlFor="report-to">Hasta</label>
-          <input type="date" id="report-to" name="hasta" defaultValue={to} max={today} required />
-        </div>
-        <button type="submit">Consultar</button>
-      </form>
+  return <div className={styles.shell}>
+    <header className={styles.brandBar}>
+      <div className={styles.brand}>
+        <Image src="/branding/conectamos-logo.png" alt="" width={32} height={32} className={styles.logo} />
+        <span>CONECTAMOS</span>
+      </div>
     </header>
-    {errorMessage && <p className={styles.error} role="alert">{errorMessage}</p>}
-    {report && <section aria-label="Resultados del informe diario" data-report-date={singleDay ? report.from : undefined}>
-      <p className={styles.cutoff}>
-        {singleDay ? <>Fecha del informe <time dateTime={report.from}>{report.from}</time></>
-          : <>Periodo del informe del <time dateTime={report.from}>{report.from}</time> al <time dateTime={report.to}>{report.to}</time></>}
-        {" · Corte "}<time dateTime={report.asOf}>{cutoffFormat.format(new Date(report.asOf))}</time> (Bogotá)
-      </p>
-      <dl className={styles.metrics}>
-        <div><dt>Chats asignados</dt><dd>{report.totals.assigned.toLocaleString("es-CO")}</dd></div>
-        <div><dt>Ventas concretadas</dt><dd>{report.totals.sales.toLocaleString("es-CO")}</dd></div>
-        <div><dt>Chats sin respuesta del asesor</dt><dd>{report.totals.unanswered.toLocaleString("es-CO")}</dd></div>
-      </dl>
-      <section className={styles.card} aria-labelledby="report-advisors">
-        <h2 id="report-advisors"><DashboardIcon name="reports" />Por asesor</h2>
-        {report.advisors.length > 0 ? <div className={styles.tableScroll} role="region" aria-labelledby="report-advisors" tabIndex={0}>
-          <table>
-            <thead><tr><th scope="col">Asesor</th><th scope="col">Asignados</th><th scope="col">Ventas</th><th scope="col">Sin respuesta</th></tr></thead>
-            <tbody>{report.advisors.map(advisor => <tr key={advisor.profileId ?? "unassigned"}>
-              <th scope="row">{advisor.name}</th><td>{advisor.assigned}</td><td>{advisor.sales}</td><td>{advisor.unanswered}</td>
-            </tr>)}</tbody>
-          </table>
-        </div> : <p>No hay asignaciones ni ventas registradas para el periodo seleccionado.</p>}
-      </section>
-      <p className={styles.help}>Las asignaciones incluyen el reparto automático y el manual. Cada chat se cuenta una vez y se atribuye al último asesor al que se asignó en el periodo. Las ventas se cuentan cuando se registra la etapa «Venta realizada». «Sin respuesta» indica que el asesor asignado no había enviado una respuesta confirmada después de recibir el chat y antes del corte.</p>
-    </section>}
-  </main>;
+    <main className={styles.content}>
+      <Link href="/dashboard/crm" className={styles.back}><DashboardIcon name="arrow" />Volver al CRM</Link>
+      <div className={styles.header}>
+        <div className={styles.heading}>
+          <h1>Informe diario del CRM</h1>
+          {report && <p className={styles.cutoff}>
+            Corte <time dateTime={report.asOf}>{cutoffFormat.format(new Date(report.asOf))}</time> · Bogotá
+          </p>}
+        </div>
+        <ReportFilters key={JSON.stringify([from, to])} from={from} to={to} today={today} />
+      </div>
+      {errorMessage && <p className={styles.error} role="alert">{errorMessage}</p>}
+      {report && <section aria-label="Resultados del informe diario" data-report-date={singleDay ? report.from : undefined}>
+        <p className={styles.period}>
+          {singleDay ? <>Fecha del informe <time dateTime={report.from}>{report.from}</time></>
+            : <>Periodo del informe del <time dateTime={report.from}>{report.from}</time> al <time dateTime={report.to}>{report.to}</time></>}
+        </p>
+        <dl className={styles.metrics}>
+          <div><dt>Chats asignados</dt><dd>{report.totals.assigned.toLocaleString("es-CO")}</dd></div>
+          <div><dt>Ventas concretadas</dt><dd>{report.totals.sales.toLocaleString("es-CO")}</dd></div>
+          <div><dt>Chats sin respuesta del asesor</dt><dd className={report.totals.unanswered > 0 ? styles.unanswered : undefined}>{report.totals.unanswered.toLocaleString("es-CO")}</dd></div>
+        </dl>
+        <section className={styles.card} aria-labelledby="report-advisors">
+          <h2 id="report-advisors">Por asesor</h2>
+          {report.advisors.length > 0 ? <div className={styles.tableScroll} role="region" aria-labelledby="report-advisors" tabIndex={0}>
+            <table>
+              <thead><tr><th scope="col">Asesor</th><th scope="col">Asignados</th><th scope="col">Ventas</th><th scope="col">Sin respuesta</th></tr></thead>
+              <tbody>{report.advisors.map(advisor => <tr key={advisor.profileId ?? "unassigned"}>
+                <th scope="row">{advisor.name}</th><td>{advisor.assigned}</td><td>{advisor.sales}</td>
+                <td className={advisor.unanswered > 0 ? styles.unanswered : undefined}>{advisor.unanswered}</td>
+              </tr>)}</tbody>
+            </table>
+          </div> : <p className={styles.empty}>No hay asignaciones ni ventas registradas para el periodo seleccionado.</p>}
+        </section>
+        <p className={styles.help}>Las asignaciones incluyen el reparto automático y el manual. Cada chat se cuenta una vez y se atribuye al último asesor al que se asignó en el periodo. Las ventas se cuentan cuando se registra la etapa «Venta realizada». «Sin respuesta» indica que el asesor asignado no había enviado una respuesta confirmada después de recibir el chat y antes del corte.</p>
+      </section>}
+    </main>
+  </div>;
 }
