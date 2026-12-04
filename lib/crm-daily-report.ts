@@ -7,28 +7,33 @@ import { BOGOTA_TIMEZONE, getBogotaDateKey, getBogotaDayRangeFromInput } from ".
 type DailyCounts = { assigned: number; sales: number; unanswered: number };
 type DailyAdvisor = DailyCounts & { profileId: number | null; name: string };
 
-export type CrmDailyReport = {
-  date: string;
+export type CrmReportRange = {
+  from: string;
+  to: string;
   timeZone: typeof BOGOTA_TIMEZONE;
   asOf: string;
   totals: DailyCounts;
   advisors: DailyAdvisor[];
 };
 
-export async function loadCrmDailyReport(
+export type CrmDailyReport = Omit<CrmReportRange, "from" | "to"> & { date: string };
+
+export async function loadCrmReportRange(
   actor: CrmActor,
-  date?: string,
+  from: string,
+  to: string,
   database: CrmDatabase = prisma,
   now = new Date(),
-): Promise<CrmDailyReport> {
+): Promise<CrmReportRange> {
   if (!actor.central) throw new CrmError("Solo administración o auditoría pueden consultar el informe diario.", 403, "FORBIDDEN");
   const today = getBogotaDateKey(now);
-  const day = date ?? today;
-  const range = getBogotaDayRangeFromInput(day);
-  if (!range || getBogotaDateKey(range.start) !== day || day > today) {
-    throw new CrmError("Elige una fecha válida hasta hoy, en hora de Bogotá.");
+  const firstDay = getBogotaDayRangeFromInput(from);
+  const lastDay = getBogotaDayRangeFromInput(to);
+  if (!firstDay || !lastDay || getBogotaDateKey(firstDay.start) !== from || getBogotaDateKey(lastDay.start) !== to || to > today) {
+    throw new CrmError("Elige fechas válidas hasta hoy, en hora de Bogotá.");
   }
-  const cutoff = day === today ? now : range.end;
+  if (from > to) throw new CrmError("La fecha Desde debe ser anterior o igual a la fecha Hasta.");
+  const cutoff = to === today ? now : lastDay.end;
 
   const advisors = await database.$transaction(async tx => {
     const role = await currentActor(tx, actor, now);
@@ -75,7 +80,7 @@ export async function loadCrmDailyReport(
           ))::integer AS unanswered
         FROM assignments
         GROUP BY assignments."profileId"
-      ), daily_stage AS (
+      ), report_stage AS (
         SELECT DISTINCT ON (event."conversationId")
           (event.metadata->>'assigneeProfileId')::integer AS "profileId",
           event.metadata->>'stage' AS stage
@@ -85,10 +90,10 @@ export async function loadCrmDailyReport(
           AND event.metadata->>'changed' = 'true'
           AND event."createdAt" >= $1::timestamptz AND event."createdAt" < $2::timestamptz
         ORDER BY event."conversationId", event."createdAt" DESC, event.id DESC
-      ), daily_counts AS (
+      ), report_counts AS (
         SELECT "profileId", assigned, unanswered, 0 AS sales FROM assignment_counts
         UNION ALL
-        SELECT "profileId", 0, 0, count(*)::integer FROM daily_stage
+        SELECT "profileId", 0, 0, count(*)::integer FROM report_stage
         WHERE stage = 'venta_realizada'
         GROUP BY "profileId"
       )
@@ -97,11 +102,11 @@ export async function loadCrmDailyReport(
         sum(counts.assigned)::integer AS assigned,
         sum(counts.sales)::integer AS sales,
         sum(counts.unanswered)::integer AS unanswered
-      FROM daily_counts counts
+      FROM report_counts counts
       LEFT JOIN "PerfilVendedor" profile ON profile.id = counts."profileId"
       GROUP BY counts."profileId", profile.nombre
       ORDER BY counts."profileId" IS NULL, sales DESC, assigned DESC, name, counts."profileId"
-    `, range.start, cutoff);
+    `, firstDay.start, cutoff);
   });
 
   const totals = advisors.reduce<DailyCounts>((total, advisor) => ({
@@ -110,5 +115,16 @@ export async function loadCrmDailyReport(
     unanswered: total.unanswered + advisor.unanswered,
   }), { assigned: 0, sales: 0, unanswered: 0 });
 
-  return { date: day, timeZone: BOGOTA_TIMEZONE, asOf: cutoff.toISOString(), totals, advisors };
+  return { from, to, timeZone: BOGOTA_TIMEZONE, asOf: cutoff.toISOString(), totals, advisors };
+}
+
+export async function loadCrmDailyReport(
+  actor: CrmActor,
+  date?: string,
+  database: CrmDatabase = prisma,
+  now = new Date(),
+): Promise<CrmDailyReport> {
+  const day = date ?? getBogotaDateKey(now);
+  const { timeZone, asOf, totals, advisors } = await loadCrmReportRange(actor, day, day, database, now);
+  return { date: day, timeZone, asOf, totals, advisors };
 }

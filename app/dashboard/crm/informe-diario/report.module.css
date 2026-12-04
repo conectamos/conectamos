@@ -11,10 +11,11 @@
 .back { display: inline-flex; align-items: center; min-height: 44px; font-weight: 700; }
 .back:hover { text-decoration: underline; }
 .header h1 { margin: 8px 0 20px; font-size: clamp(28px, 4vw, 34px); font-weight: 800; line-height: 1.2; }
-.filters label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 700; }
-.filters > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.dateField { min-width: 0; }
+.dateField label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 700; }
 .filters :is(input, button) { min-height: 44px; padding: 8px 14px; border: 1px solid #cbd5e1; border-radius: 10px; font: inherit; }
-.filters input { background: #fff; color: #0f172a; }
+.filters input { display: block; width: 100%; min-width: 0; background: #fff; color: #0f172a; }
 .filters button { border-color: #11161d; background: #11161d; color: #fff; font-weight: 700; cursor: pointer; }
 .filters button:hover { background: #27313c; }
 .cutoff, .help { font-size: 14px; line-height: 1.55; color: #475569; }
@@ -35,6 +36,8 @@
 .error { padding: 12px 16px; border: 1px solid #fecaca; border-radius: 10px; background: #fef2f2; color: #991b1b; }
 
 @media (max-width: 560px) {
+  .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .filters button { justify-self: start; }
   .metrics { grid-template-columns: 1fr; gap: 8px; }
   .metrics > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; }
   .metrics dd { margin: 0; font-size: 24px; }
