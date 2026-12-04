@@ -1,11 +1,12 @@
 import "server-only";
 
-// Primary Meta contracts, reviewed before implementing this read-only client:
+// Primary Meta contracts:
 // https://developers.facebook.com/documentation/ads-commerce/marketing-api/reference/ad-account
 // https://developers.facebook.com/documentation/ads-commerce/marketing-api/reference/ad-account/insights
 // https://developers.facebook.com/docs/marketing-api/reference/ads-action-stats/?locale=de_DE
 // https://developers.facebook.com/docs/graph-api/results/
 // https://developers.facebook.com/documentation/ads-commerce/marketing-api/currencies
+// https://developers.facebook.com/docs/graph-api/reference/adcampaigngroup/
 type Env = Record<string, string | undefined>;
 type Dict = Record<string, unknown>;
 export type MarketingMetaLevel = "account" | "campaign" | "adset" | "ad";
@@ -17,7 +18,12 @@ export type MarketingMetaInsight = { level:MarketingMetaLevel; objectId:string; 
   since:string; until:string; currency:"COP"; breakdowns:Record<string,string>; spendCop:number|null; impressions:number|null; reach:number|null; clicks:number|null;
   frequency:number|null; cpcCop:number|null; cpmCop:number|null; cppCop:number|null; ctr:number|null; conversationsStarted:number|null; newMessagingContacts:number|null;
   costPerConversationCop:number|null; attributionSetting:string|null };
-export type MarketingMetaSnapshot = { account:MarketingMetaAccount; objects:MarketingMetaObject[]; insights:MarketingMetaInsight[]; syncedAt:string; range:{since:string;until:string} };
+export type MarketingMetaSnapshot = { account:MarketingMetaAccount; objects:MarketingMetaObject[]; insights:MarketingMetaInsight[]; syncedAt:string; catalogueStartedAt?:string; range:{since:string;until:string} };
+export type MarketingCampaignStatus = "ACTIVE" | "PAUSED";
+export type MarketingCampaignTarget = { accountId: string; campaignId: string };
+export type MarketingCampaignChange = MarketingCampaignTarget & { expectedStatus: MarketingCampaignStatus; status: MarketingCampaignStatus };
+export type MarketingCampaignState = { id: string; status: string; effectiveStatus: string; observedAt: string };
+export type MarketingCampaignResult = { outcome: "confirmed" | "conflict"; campaign: MarketingCampaignState } | { outcome: "pending" };
 export type MarketingInsightQuery = { since:string;until:string;level:MarketingMetaLevel;breakdowns?:string[];timeIncrement?:"all_days"|1 };
 type Options = { env?:Env; fetch?:typeof fetch; now?:()=>number; timeoutMs?:number; maxPages?:number };
 const GRAPH="https://graph.facebook.com", ID=/^\d{5,30}$/, VERSION=/^v\d{2}\.0$/, MAX_NUMBER=1_000_000_000_000;
@@ -26,6 +32,14 @@ export const MARKETING_NEW_CONTACT_ACTION="onsite_conversion.messaging_first_rep
 const object=(value:unknown):Dict=>value!==null&&typeof value==="object"&&!Array.isArray(value)?value as Dict:{};
 const text=(value:unknown,max=512):string|null=>typeof value==="string"&&value.trim()&&value.length<=max&&!/[\u0000-\u001f\u007f]/.test(value)?value:null;
 const numericId=(value:unknown):value is string=>typeof value==="string"&&ID.test(value);
+const validToken=(value:string)=>value.length>=8&&value.length<=8192&&!/[\s\u0000-\u001f\u007f]/.test(value);
+function campaignAccessToken(env:Env) {
+  const token=env.MARKETING_META_CAMPAIGN_ACCESS_TOKEN||"";
+  return validToken(token)?token:null;
+}
+export function marketingCampaignStateConfigured(env:Env=process.env) {
+  return Boolean(readMarketingMetaConfig(env)&&campaignAccessToken(env));
+}
 export class MarketingMetaError extends Error {
   constructor(public code:string,message:string,public status=503,public retryable=false,public retryAfterMs:number|null=null){super(message);this.name="MarketingMetaError";}
 }
@@ -34,7 +48,7 @@ function invalid(message="Meta devolvió datos que no se pueden verificar."):nev
 export function readMarketingMetaConfig(env:Env=process.env):MarketingMetaConfig|null {
   const businessId=env.MARKETING_META_BUSINESS_ID?.trim()||"",adAccountId=(env.MARKETING_META_AD_ACCOUNT_ID?.trim()||"").replace(/^act_/,""),accessToken=env.MARKETING_META_ACCESS_TOKEN||"",graphVersion=env.MARKETING_META_GRAPH_API_VERSION||"";
   const pageId=env.MARKETING_META_PAGE_ID?.trim()||null,instagramId=env.MARKETING_META_INSTAGRAM_ID?.trim()||null;
-  if(!ID.test(businessId)||!ID.test(adAccountId)||!VERSION.test(graphVersion)||accessToken.length<8||accessToken.length>8192||/[\s\u0000-\u001f\u007f]/.test(accessToken)||pageId&&!ID.test(pageId)||instagramId&&!ID.test(instagramId))return null;
+  if(!ID.test(businessId)||!ID.test(adAccountId)||!VERSION.test(graphVersion)||!validToken(accessToken)||pageId&&!ID.test(pageId)||instagramId&&!ID.test(instagramId))return null;
   const verifiedAccountScope=env.MARKETING_META_VERIFIED_ACCOUNT_SCOPE??null;
   if(verifiedAccountScope!==null&&verifiedAccountScope!==`${businessId}:${adAccountId}`)return null;
   return {businessId,adAccountId,accessToken,graphVersion,pageId,instagramId,verifiedAccountScope};
@@ -99,19 +113,28 @@ export function createMarketingMetaAdapter(options:Options={}){
   const timeout=Math.max(10,Math.min(options.timeoutMs??20000,30000)),maxPages=Math.max(1,Math.min(options.maxPages??30,100));
   function config(){const result=readMarketingMetaConfig(env);if(!result)throw new MarketingMetaError("MARKETING_META_NOT_CONFIGURED","Falta configurar la conexión privada de Marketing con Meta.");return result;}
   function stillCurrent(selected:MarketingMetaConfig){const current=readMarketingMetaConfig(env);if(!current||Object.keys(selected).some(key=>selected[key as keyof MarketingMetaConfig]!==current[key as keyof MarketingMetaConfig]))throw new MarketingMetaError("META_SCOPE_CHANGED","La conexión cambió durante la consulta. Sincroniza nuevamente.",409);}
-  async function get(selected:MarketingMetaConfig,path:string,query:Record<string,string>,expires:number):Promise<Dict>{
-    stillCurrent(selected);const remaining=Math.min(timeout,expires-Date.now());if(remaining<=0)throw new MarketingMetaError("META_TIMEOUT","La consulta a Meta tardó demasiado.",503,true);
+  async function request(selected:MarketingMetaConfig,path:string,query:Record<string,string>,expires:number,accessToken?:string,bodyParameters?:URLSearchParams):Promise<Dict>{
+    const writing=Boolean(bodyParameters);
+    function assertCurrent() {
+      stillCurrent(selected);
+      if(accessToken&&campaignAccessToken(env)!==accessToken)throw new MarketingMetaError("META_SCOPE_CHANGED","La conexión cambió durante la operación.",409);
+    }
+    assertCurrent();const remaining=Math.min(timeout,expires-Date.now());if(remaining<=0)throw new MarketingMetaError("META_TIMEOUT","La consulta a Meta tardó demasiado.",503,true);
     const url=new URL(`${GRAPH}/${selected.graphVersion}/${path}`);for(const [key,value]of Object.entries(query))url.searchParams.set(key,value);
     const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
     const deadline=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new MarketingMetaError("META_TIMEOUT","La consulta a Meta tardó demasiado.",503,true));},remaining);});
-    const work=(async()=>{const response=await transport(url,{method:"GET",headers:{Authorization:`Bearer ${selected.accessToken}`},signal:controller.signal,redirect:"error",cache:"no-store",credentials:"omit"});
-      const body=await readResponse(response,controller.signal);stillCurrent(selected);
+    const work=(async()=>{const response=await transport(url,{method:writing?"POST":"GET",headers:{Authorization:`Bearer ${accessToken??selected.accessToken}`},body:bodyParameters,signal:controller.signal,redirect:"error",cache:"no-store",credentials:"omit"});
+      const body=await readResponse(response,controller.signal);assertCurrent();
       if(!response.ok||body.error){const error=object(body.error),code=marketingNumber(error.code,true),retryAfter=response.headers.get("retry-after"),seconds=retryAfter&&/^\d+$/.test(retryAfter)?Number(retryAfter):null;
         const limited=response.status===429||[4,17,32,613,80004].includes(code??-1),auth=[190,10,200,294].includes(code??-1)||[401,403].includes(response.status);
-        throw new MarketingMetaError(limited?"META_RATE_LIMIT":auth?"META_PERMISSION_REQUIRED":"META_READ_FAILED",limited?"Meta limitó temporalmente las consultas.":auth?"Revisa la credencial y los permisos de la cuenta publicitaria.":"Meta no pudo completar la consulta.",503,limited||response.status>=500||error.is_transient===true,seconds===null?null:Math.min(seconds*1000,3600000));
+        const retryable=limited||response.status>=500||error.is_transient===true||writing&&response.status===408;
+        if(accessToken&&auth&&!retryable)throw new MarketingMetaError("META_CAMPAIGN_PERMISSION_REQUIRED","Meta no autorizó la gestión de esta campaña. Revisa el permiso ads_management y el acceso a la cuenta publicitaria de CONECTAMOS.",502);
+        if(writing)throw new MarketingMetaError("META_CAMPAIGN_WRITE_FAILED","Meta rechazó el cambio de estado de la campaña. Revisa el estado de la cuenta y de la campaña.",502,retryable);
+        throw new MarketingMetaError(limited?"META_RATE_LIMIT":auth?"META_PERMISSION_REQUIRED":"META_READ_FAILED",limited?"Meta limitó temporalmente las consultas.":auth?"Revisa la credencial y los permisos de la cuenta publicitaria.":"Meta no pudo completar la consulta.",503,retryable,seconds===null?null:Math.min(seconds*1000,3600000));
       }return body;})();
     try{return await Promise.race([work,deadline]);}catch(error){if(error instanceof MarketingMetaError)throw error;throw new MarketingMetaError("META_UNAVAILABLE","No fue posible consultar Meta. Intenta nuevamente.",503,true);}finally{if(timer)clearTimeout(timer);}
   }
+  const get=(selected:MarketingMetaConfig,path:string,query:Record<string,string>,expires:number)=>request(selected,path,query,expires);
   async function pages(selected:MarketingMetaConfig,path:string,query:Record<string,string>,expires:number):Promise<unknown[]>{
     const result:unknown[]=[],seen=new Set<string>();let after="";
     for(let page=0;page<maxPages;page++){
@@ -128,17 +151,31 @@ export function createMarketingMetaAdapter(options:Options={}){
     }
     throw new MarketingMetaError("META_PAGE_LIMIT","La consulta requiere más páginas. Usa un periodo menor.",503);
   }
-  async function verify(selected:MarketingMetaConfig,expires:number):Promise<MarketingMetaAccount>{
+  async function verify(selected:MarketingMetaConfig,expires:number,accessToken?:string):Promise<MarketingMetaAccount>{
     // This exact server-side binding is recorded only after ownership is
     // independently verified in Business Suite. It does not grant Meta access
     // or relax account, currency, timezone or response-scope validation.
     const verified=selected.verifiedAccountScope===`${selected.businessId}:${selected.adAccountId}`;
-    const row=await get(selected,`act_${selected.adAccountId}`,{fields:`id,account_id,name,currency,timezone_name,account_status${verified?"":",business{id}"}`},expires);
+    const row=await request(selected,`act_${selected.adAccountId}`,{fields:`id,account_id,name,currency,timezone_name,account_status${verified?"":",business{id}"}`},expires,accessToken);
     const businessMatches=verified&&row.business==null||object(row.business).id===selected.businessId;
     if(row.id!==`act_${selected.adAccountId}`||row.account_id!==selected.adAccountId||!businessMatches)throw new MarketingMetaError("META_ACCOUNT_SCOPE_MISMATCH","La cuenta publicitaria no pertenece al portafolio autorizado de CONECTAMOS.",403);
     const name=text(row.name),timezoneName=text(row.timezone_name,100);if(row.currency!=="COP")throw new MarketingMetaError("META_CURRENCY_MISMATCH","La cuenta autorizada debe usar COP para aplicar estos presupuestos y reglas.",409);
     if(!name||!timezoneName)invalid();try{new Intl.DateTimeFormat("en",{timeZone:timezoneName}).format();}catch{invalid();}
     return {id:row.id as string,accountId:selected.adAccountId,businessId:selected.businessId,name,currency:"COP",timezoneName,accountStatus:marketingNumber(row.account_status,true)};
+  }
+  function campaignConfig(target:MarketingCampaignTarget) {
+    if(!numericId(target.campaignId)||!numericId(target.accountId))throw new MarketingMetaError("INVALID_CAMPAIGN","Identificador de campaña o cuenta inválido.",400);
+    const selected=config();
+    if(target.accountId!==selected.adAccountId)throw new MarketingMetaError("META_CAMPAIGN_SCOPE_MISMATCH","La campaña no pertenece a la cuenta publicitaria configurada.",409);
+    return selected;
+  }
+  async function readCampaign(selected:MarketingMetaConfig,id:string,expires:number) {
+    const row=await get(selected,id,{fields:"id,account_id,objective,status,effective_status,stop_time"},expires);
+    if(row.id!==id||row.account_id!==selected.adAccountId||!text(row.objective,80))throw new MarketingMetaError("META_CAMPAIGN_SCOPE_MISMATCH","No se pudo verificar esta campaña en la cuenta publicitaria de CONECTAMOS.",409);
+    const status=text(row.status,60),effectiveStatus=text(row.effective_status,60);
+    if(!status||!effectiveStatus)invalid();
+    const campaign:MarketingCampaignState={id,status,effectiveStatus,observedAt:new Date(now()).toISOString()};
+    return {campaign,stopTime:row.stop_time};
   }
   async function objects(selected:MarketingMetaConfig,level:MarketingMetaObject["level"],expires:number){
     const fields=level==="campaign"?"id,account_id,name,status,effective_status,objective,daily_budget,lifetime_budget":level==="adset"?"id,account_id,campaign_id,name,status,effective_status,daily_budget,lifetime_budget":"id,account_id,campaign_id,adset_id,name,status,effective_status";
@@ -155,6 +192,40 @@ export function createMarketingMetaAdapter(options:Options={}){
   const deadline=()=>Date.now()+180000;
   return {
     async verifyAccount(){const selected=config();return verify(selected,deadline());},
+    async campaignState(target:MarketingCampaignTarget) {
+      const selected=campaignConfig(target),expires=Date.now()+8000;
+      await verify(selected,expires);
+      return (await readCampaign(selected,target.campaignId,expires)).campaign;
+    },
+    async changeCampaignState(input:MarketingCampaignChange):Promise<MarketingCampaignResult> {
+      const selected=campaignConfig(input),accessToken=campaignAccessToken(env),expires=Date.now()+12000;
+      if(!accessToken)throw new MarketingMetaError("META_CAMPAIGN_NOT_CONFIGURED","Falta configurar la credencial para gestionar campañas de CONECTAMOS.",409);
+      if(!["ACTIVE","PAUSED"].includes(input.status)||!["ACTIVE","PAUSED"].includes(input.expectedStatus)||input.status===input.expectedStatus)
+        throw new MarketingMetaError("INVALID_CAMPAIGN_STATUS","El cambio de estado solicitado es inválido.",400);
+      const account=await verify(selected,expires,accessToken);
+      const {campaign,stopTime}=await readCampaign(selected,input.campaignId,expires);
+      if(["DELETED","ARCHIVED"].includes(campaign.effectiveStatus))return {outcome:"conflict",campaign};
+      if(campaign.status===input.status)return {outcome:"confirmed",campaign};
+      if(campaign.status!==input.expectedStatus)return {outcome:"conflict",campaign};
+      if(input.status==="ACTIVE"&&(account.accountStatus!==1||stopTime!=null&&(typeof stopTime!=="string"||!Number.isFinite(Date.parse(stopTime))||Date.parse(stopTime)<=now())))
+        throw new MarketingMetaError("META_CAMPAIGN_CANNOT_ACTIVATE","Revisa la vigencia de la campaña y el estado activo de la cuenta publicitaria en Meta.",409);
+      const writeExpires=Math.min(expires-3000,Date.now()+5000);
+      if(writeExpires<=Date.now())throw new MarketingMetaError("META_TIMEOUT","La comprobación previa en Meta tardó demasiado. Intenta nuevamente.",503,true);
+      try {
+        const written=await request(selected,input.campaignId,{},writeExpires,accessToken,new URLSearchParams({status:input.status}));
+        if(written.success===false)throw new MarketingMetaError("META_CAMPAIGN_WRITE_FAILED","Meta rechazó el cambio de estado de la campaña.",502);
+      } catch(error) {
+        if(error instanceof MarketingMetaError&&!error.retryable&&["META_CAMPAIGN_PERMISSION_REQUIRED","META_CAMPAIGN_WRITE_FAILED"].includes(error.code))throw error;
+        // A lost acknowledgement can still mean Meta applied the write. Only read it back.
+      }
+      try {
+        const actual=(await readCampaign(selected,input.campaignId,expires)).campaign;
+        if(actual.status===input.status)return {outcome:"confirmed",campaign:actual};
+      } catch {
+        // A new read is safe. Repeating an unconfirmed mutation is not.
+      }
+      return {outcome:"pending"};
+    },
     async activeCampaignAdIds(adIds: readonly string[], requireComplete = false): Promise<Set<string>> {
       const ids = [...new Set(adIds.filter(numericId))];
       const active = new Set<string>();
@@ -209,10 +280,10 @@ export function createMarketingMetaAdapter(options:Options={}){
     async ads(){const selected=config(),expires=deadline();await verify(selected,expires);return objects(selected,"ad",expires);},
     async insights(input:MarketingInsightQuery){insightQuery(input);const selected=config(),expires=deadline();await verify(selected,expires);return insights(selected,input,expires);},
     async snapshot(input:{since:string;until:string}):Promise<MarketingMetaSnapshot>{
-      const range=marketingRange(input),selected=config(),expires=deadline(),account=await verify(selected,expires);
+      const range=marketingRange(input),selected=config(),expires=deadline(),account=await verify(selected,expires),catalogueStartedAt=new Date(now()).toISOString();
       const [campaigns,adSets,ads,accountRows,campaignRows,adsetRows,adRows]=await Promise.all([objects(selected,"campaign",expires),objects(selected,"adset",expires),objects(selected,"ad",expires),
         ...(["account","campaign","adset","ad"] as const).map(level=>insights(selected,{...range,level},expires))]);
-      stillCurrent(selected);return {account,objects:[...campaigns,...adSets,...ads],insights:[...accountRows,...campaignRows,...adsetRows,...adRows],syncedAt:new Date(now()).toISOString(),range};
+      stillCurrent(selected);return {account,objects:[...campaigns,...adSets,...ads],insights:[...accountRows,...campaignRows,...adsetRows,...adRows],syncedAt:new Date(now()).toISOString(),catalogueStartedAt,range};
     },
   };
 }

@@ -68,6 +68,7 @@ export type MarketingIntegration = {
   message: string;
   lastSyncedAt: string | null;
   aiConfigured: boolean;
+  stateChangeConfigured: boolean;
 };
 
 export type MarketingDecision = {

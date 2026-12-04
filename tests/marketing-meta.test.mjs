@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import {createJiti} from 'jiti';
 const root=path.resolve(import.meta.dirname,'..'),jiti=createJiti(import.meta.url,{alias:{'server-only':path.join(root,'node_modules/next/dist/compiled/server-only/empty.js')}});
-const {createMarketingMetaAdapter,readMarketingMetaConfig,MARKETING_CONVERSATION_ACTION,MARKETING_NEW_CONTACT_ACTION}=await jiti.import('../lib/marketing-meta.ts');
+const {createMarketingMetaAdapter,marketingCampaignStateConfigured,readMarketingMetaConfig,MARKETING_CONVERSATION_ACTION,MARKETING_NEW_CONTACT_ACTION}=await jiti.import('../lib/marketing-meta.ts');
 const env={MARKETING_META_BUSINESS_ID:'55000000000001',MARKETING_META_AD_ACCOUNT_ID:'66000000000001',MARKETING_META_ACCESS_TOKEN:'isolated-marketing-test-token',MARKETING_META_GRAPH_API_VERSION:'v27.0'};
 const range={since:'2026-11-26',until:'2026-11-28'},campaign='77000000000001',adset='88000000000001',ad='99000000000001';
 const account=()=>({id:`act_${env.MARKETING_META_AD_ACCOUNT_ID}`,account_id:env.MARKETING_META_AD_ACCOUNT_ID,business:{id:env.MARKETING_META_BUSINESS_ID},name:'Cuenta aislada QA',currency:'COP',timezone_name:'America/Bogota',account_status:1});
@@ -242,4 +242,93 @@ test('fetch and response-body deadlines are bounded, and changing the selected a
   let calls=0;await assert.rejects(createMarketingMetaAdapter({env,timeoutMs:10,fetch:async()=>{calls++;return new Promise(()=>{});}}).verifyAccount(),{code:'META_TIMEOUT'});assert.equal(calls,1);
   await assert.rejects(createMarketingMetaAdapter({env,timeoutMs:10,fetch:async()=>new Response(new ReadableStream({start(){}}))}).verifyAccount(),{code:'META_TIMEOUT'});
   const w=wire(call=>{if(call.url.pathname.endsWith(`/act_${env.MARKETING_META_AD_ACCOUNT_ID}`)){w.settings.MARKETING_META_AD_ACCOUNT_ID='66000000000999';return account();}});await assert.rejects(w.adapter.snapshot(range),{code:'META_SCOPE_CHANGED'});assert.equal(w.calls.length,1);
+});
+
+const campaignToken='isolated-campaign-writer-token';
+const target={accountId:env.MARKETING_META_AD_ACCOUNT_ID,campaignId:campaign};
+
+function campaignTransport({start='ACTIVE',campaignFields={},accountFields={},write=(next,apply)=>{apply(next);return {success:true};},token=campaignToken}={}){
+  const settings={...env,MARKETING_META_CAMPAIGN_ACCESS_TOKEN:token},calls=[];
+  let status=start;
+  const apply=next=>{status=next;};
+  const transport=async(input,init)=>{
+    const url=new URL(input),atAccount=url.pathname===`/v27.0/act_${target.accountId}`;
+    assert.equal(url.origin,'https://graph.facebook.com');
+    assert.equal(init.redirect,'error');
+    assert.equal(init.cache,'no-store');
+    assert.equal(init.credentials,'omit');
+    assert.equal(url.searchParams.has('access_token'),false);
+    assert.ok(atAccount||url.pathname===`/v27.0/${campaign}`);
+    calls.push({url,init});
+    if(init.method==='POST') {
+      assert.equal(init.headers.Authorization,`Bearer ${campaignToken}`);
+      assert.ok(!url.search);
+      assert.deepEqual([...init.body.keys()],['status']);
+      const result=await write(init.body.get('status'),apply);
+      return result instanceof Response?result:Response.json(result);
+    }
+    assert.equal(init.method,'GET');
+    if(atAccount)return Response.json({...account(),...accountFields});
+    assert.equal(init.headers.Authorization,`Bearer ${env.MARKETING_META_ACCESS_TOKEN}`);
+    return Response.json({id:campaign,account_id:target.accountId,objective:'OUTCOME_ENGAGEMENT',status,effective_status:status,...campaignFields});
+  };
+  return {calls,settings,apply,adapter:createMarketingMetaAdapter({env:settings,fetch:transport,now:()=>Date.parse('2026-12-03T17:00:00Z')})};
+}
+
+test('only a private campaign writer can pause or reactivate a verified Meta campaign', async()=>{
+  const w=campaignTransport();
+  assert.equal(marketingCampaignStateConfigured(w.settings),true);
+  assert.equal(marketingCampaignStateConfigured(env),false);
+  for(const [expectedStatus,status] of [['ACTIVE','PAUSED'],['PAUSED','ACTIVE']]){
+    const result=await w.adapter.changeCampaignState({...target,expectedStatus,status});
+    assert.deepEqual(result,{outcome:'confirmed',campaign:{id:campaign,status,effectiveStatus:status,observedAt:'2026-12-03T17:00:00.000Z'}});
+    const [,before,update,after]=w.calls.slice(-4);
+    assert.equal(before.init.method,'GET');
+    assert.equal(update.init.body.get('status'),status);
+    assert.equal(after.init.method,'GET');
+    assert.equal(JSON.stringify(result).includes(campaignToken),false);
+  }
+  assert.equal(w.calls[0].init.headers.Authorization,`Bearer ${campaignToken}`);
+  const reader=campaignTransport({token:undefined});
+  delete reader.settings.MARKETING_META_CAMPAIGN_ACCESS_TOKEN;
+  await assert.rejects(reader.adapter.changeCampaignState({...target,expectedStatus:'ACTIVE',status:'PAUSED'}),{code:'META_CAMPAIGN_NOT_CONFIGURED'});
+  assert.equal(reader.calls.length,0);
+  assert.equal((await reader.adapter.campaignState(target)).status,'ACTIVE');
+  assert.equal(reader.calls[0].init.headers.Authorization,`Bearer ${env.MARKETING_META_ACCESS_TOKEN}`);
+});
+
+test('foreign objects, lost ownership, expired campaigns and unsupported states never reach a write',async()=>{
+  for(const [fixture,code] of [
+    [{campaignFields:{account_id:'66000000000999'}},'META_CAMPAIGN_SCOPE_MISMATCH'],
+    [{campaignFields:{id:ad}},'META_CAMPAIGN_SCOPE_MISMATCH'],
+    [{campaignFields:{objective:null}},'META_CAMPAIGN_SCOPE_MISMATCH'],
+    [{accountFields:{business:{id:'55000000000999'}}},'META_ACCOUNT_SCOPE_MISMATCH'],
+    [{start:'PAUSED',campaignFields:{stop_time:'2026-12-02T21:00:00-0500'}},'META_CAMPAIGN_CANNOT_ACTIVATE'],
+    [{start:'PAUSED',accountFields:{account_status:2}},'META_CAMPAIGN_CANNOT_ACTIVATE'],
+  ]){
+    const w=campaignTransport(fixture);
+    const expectedStatus=fixture.start||'ACTIVE';
+    await assert.rejects(w.adapter.changeCampaignState({...target,expectedStatus,status:expectedStatus==='ACTIVE'?'PAUSED':'ACTIVE'}),{code});
+    assert.ok(w.calls.every(call=>call.init.method==='GET'));
+  }
+  const archived=campaignTransport({start:'ARCHIVED'});
+  const result=await archived.adapter.changeCampaignState({...target,expectedStatus:'ACTIVE',status:'PAUSED'});
+  assert.equal(result.outcome,'conflict');
+  assert.equal(result.campaign.status,'ARCHIVED');
+  assert.ok(archived.calls.every(call=>call.init.method==='GET'));
+});
+
+test('provider acceptance alone cannot move the badge and a lost response is reconciled by reading, never by writing twice',async()=>{
+  const status={...target,expectedStatus:'ACTIVE',status:'PAUSED'};
+  const delayed=campaignTransport({write:()=>({success:true})});
+  assert.deepEqual(await delayed.adapter.changeCampaignState(status),{outcome:'pending'});
+  delayed.apply('PAUSED');
+  assert.equal((await delayed.adapter.campaignState(target)).status,'PAUSED');
+  assert.equal(delayed.calls.filter(call=>call.init.method==='POST').length,1);
+  const lost=campaignTransport({write:(next,apply)=>{apply(next);throw new Error('timeout after processing');}});
+  assert.equal((await lost.adapter.changeCampaignState(status)).outcome,'confirmed');
+  assert.equal(lost.calls.filter(call=>call.init.method==='POST').length,1);
+  const forbidden=campaignTransport({write:()=>Response.json({error:{code:200,message:campaignToken}},{status:403})});
+  await assert.rejects(forbidden.adapter.changeCampaignState(status),error=>error.code==='META_CAMPAIGN_PERMISSION_REQUIRED'&&!error.message.includes(campaignToken));
+  assert.equal(forbidden.calls.filter(call=>call.init.method==='POST').length,1);
 });

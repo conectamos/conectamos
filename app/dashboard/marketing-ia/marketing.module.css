@@ -146,6 +146,13 @@
 .draftsBody > p { margin:0 0 12px; color:var(--marketing-muted); }
 .draftsBody table { min-width:660px; }
 .reviewNotice { margin:0 var(--campaign-gutter) 14px; }
+.reviewNotice p { margin:0 0 8px; }
+.pendingActions { display:flex; flex-wrap:wrap; gap:8px; }
+.campaignDialog { width:min(440px, calc(100% - 32px)); max-height:calc(100% - 32px); padding:24px; border:1px solid var(--marketing-border); border-radius:16px; color:#0f172a; background:#fff; box-shadow:0 16px 48px #0f172a30; }
+.campaignDialog::backdrop { background:#11161d80; }
+.campaignDialog h2 { margin:0 0 12px; font-size:20px; }
+.campaignDialog p { margin:0; line-height:1.5; overflow-wrap:anywhere; }
+.campaignDialog .formActions { justify-content:flex-end; margin-top:20px; }
 
 @media(min-width:1500px) { .main { padding:32px; } }
 @media(max-width:1200px) { .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .header { flex-wrap:wrap; } .headerActions { justify-content:flex-start; } }

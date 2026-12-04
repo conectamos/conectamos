@@ -5,6 +5,7 @@ El menú administrativo abre `/dashboard/marketing-ia`. Los administradores cent
 ## Funciones de esta entrega
 
 - Consulta y sincronización de cuenta, campañas, conjuntos, anuncios e Insights por periodo. Las cifras son de Meta y muestran el momento de sincronización. El sistema conserva cada intervalo solicitado, con consultas de hasta 93 días.
+- Pausa y reactivación manual de campañas existentes desde **Campañas**, reservadas a administradores centrales. La tabla muestra el estado efectivo devuelto por Meta y cada comprobación de cambios se registra en la auditoría existente.
 - Borradores internos con versiones y una imagen privada JPG, PNG o WEBP de hasta 5 MB. El formulario puede cargar el borrador **iPhone a crédito · Tolima** para editarlo. Se aplica un máximo inicial de 50.000 COP diarios y el destino WhatsApp de CONECTAMOS.
 - Simulación de anuncios con reglas ajustables. Para evaluar una ventana de tres días, sincroniza ese intervalo completo. Las decisiones se conservan en el historial de simulación. El trabajador sólo lee de Meta y simula.
 - Exportación PDF y Excel de los periodos sincronizados.
@@ -22,6 +23,7 @@ El predespliegue habitual ejecuta `npm run db:apply-crm`, que también aplica `n
 | `MARKETING_META_AD_ACCOUNT_ID` | Cuenta publicitaria propia con moneda COP |
 | `MARKETING_META_GRAPH_API_VERSION` | Versión oficial de Graph habilitada en la aplicación |
 | `MARKETING_META_ACCESS_TOKEN` | Token privado del usuario técnico autorizado para la lectura de campañas e Insights |
+| `MARKETING_META_CAMPAIGN_ACCESS_TOKEN` | Token privado separado con `ads_management`, de un usuario técnico autorizado a administrar campañas únicamente en la cuenta publicitaria de CONECTAMOS |
 | `MARKETING_META_VERIFIED_ACCOUNT_SCOPE` | Vinculación opcional y exclusiva del servidor: `BUSINESS_ID:AD_ACCOUNT_ID`, con ambos IDs numéricos exactos, sin prefijo `act_` |
 | `MARKETING_META_PAGE_ID`, `MARKETING_META_INSTAGRAM_ID` | Identificadores opcionales de activos |
 | `MARKETING_OPENAI_API_KEY` | Credencial de servidor opcional y propia para análisis agregados |
@@ -34,8 +36,10 @@ Para un usuario técnico limitado a `ads_read` y **Ver rendimiento**, Meta puede
 
 Con esa vinculación comprobada, el conector omite únicamente solicitar `business{id}`. Sigue exigiendo que Meta devuelva los IDs exactos de la cuenta, COP y una zona horaria válida, y rechaza datos de otra cuenta o una propiedad contradictoria si Meta la devuelve. Sin la variable, se conserva la comprobación obligatoria de `business{id}`; ningún error de permisos activa esta alternativa automáticamente. Cambiar o retirar la vinculación durante una consulta invalida el resultado en curso. Los snapshots siguen separados por cuenta y portafolio. No se requieren permisos adicionales ni migración de base de datos para esta configuración.
 
+Para habilitar el cambio manual de estado, asigna al usuario técnico el permiso específico para administrar campañas de la cuenta publicitaria de CONECTAMOS en Meta y guarda su token `ads_management` como `MARKETING_META_CAMPAIGN_ACCESS_TOKEN` en Railway. El conector verifica la cuenta con esa credencial, comprueba el estado y la vigencia en Meta, envía exclusivamente el campo `status` y verifica la respuesta con una consulta de lectura. Una reactivación conserva los presupuestos y la programación de Meta. Si la confirmación se retrasa, **Comprobar estado** consulta sin repetir el cambio.
+
 Para sincronización periódica, configurar un servicio programado de Railway con `MARKETING_WORKER_SECRET` compartido y `npm run marketing:worker`. El intervalo propuesto es `0 */6 * * *` en UTC. Sin configuración de Meta, la ejecución informa que la cuenta está pendiente. El periodo móvil de 30 días y la ventana de simulación se sincronizan independientemente.
 
 ## Validación y pendientes
 
-Ejecutar `npm run test:marketing` y `npm run test:crm`. La operación real de Meta requiere los activos, la aplicación y los permisos que corresponden. Los borradores y simulaciones quedan en CONECTAMOS. La creación y modificación remota de anuncios, la ejecución automática de pausas, Conversions API, ventas atribuidas, biblioteca de video y generación de creativos quedan para las fases posteriores.
+Ejecutar `npm run test:marketing` y `npm run test:crm`. La operación real de Meta requiere los activos, la aplicación y los permisos que corresponden. Los borradores y simulaciones quedan en CONECTAMOS. La creación remota de anuncios, la ejecución automática de pausas, Conversions API, ventas atribuidas, biblioteca de video y generación de creativos quedan para las fases posteriores.

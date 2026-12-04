@@ -10,6 +10,10 @@ import styles from "./marketing.module.css";
 
 type Tab = "dashboard" | "campaigns" | "create" | "rules" | "agent" | "integrations";
 type Snapshot = NonNullable<MarketingOverview["snapshot"]>;
+type CampaignStatus = "ACTIVE" | "PAUSED";
+type CampaignChange = { campaignId:string; accountId:string; name:string; expectedStatus:CampaignStatus; status:CampaignStatus };
+type PendingCampaignChange = { change:CampaignChange; checksRemaining:number };
+const metaId = /^\d{5,30}$/;
 const tabs:{id:Tab;label:string;icon:DashboardIconName}[] = [
   {id:"dashboard",label:"Dashboard",icon:"pie"},{id:"campaigns",label:"Campañas",icon:"catalog"},
   {id:"rules",label:"Automatizaciones",icon:"shield"},{id:"agent",label:"Agente IA",icon:"send"},{id:"integrations",label:"Integraciones",icon:"settings"},
@@ -50,6 +54,8 @@ export default function MarketingWorkspace({initial}:{initial:MarketingOverview}
   const [range,setRange]=useState(initial.range),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [uncertain,setUncertain]=useState(false),[editing,setEditing]=useState<MarketingDraft|null>(null);
   const [syncProblem,setSyncProblem]=useState(false);
+  const [pendingCampaigns,setPendingCampaigns]=useState<Record<string,PendingCampaignChange>>({});
+  const [checkingCampaign,setCheckingCampaign]=useState<CampaignChange|null>(null);
   const busyRef=useRef(false),alive=useRef(true),generation=useRef(0),reader=useRef<AbortController|null>(null);
   const attempt=useRef<{body:string;action:string;range:MarketingRange}|null>(null);
   const data=useRef(overview); data.current=overview;
@@ -107,6 +113,79 @@ export default function MarketingWorkspace({initial}:{initial:MarketingOverview}
   }
   const readingLocked=busy||loading||uncertain;
   const locked=readingLocked||!overview?.schemaReady;
+  const finishCampaignTracking=useCallback((campaignId:string)=>{
+    setPendingCampaigns(previous=>{
+      if(!previous[campaignId])return previous;
+      const remaining={...previous};delete remaining[campaignId];return remaining;
+    });
+  },[]);
+  const changeCampaignState=useCallback(async(change:CampaignChange,verify=false)=>{
+    const current=data.current;
+    if(busyRef.current||attempt.current||!current?.capabilities.canManageAccess||current.integration.accountId!==change.accountId)return;
+    if(!verify&&(!current.integration.stateChangeConfigured||!currentSnapshot(current)?.objects.some(item=>
+      item.level==="campaign"&&item.id===change.campaignId&&item.status===change.expectedStatus&&item.effectiveStatus===change.expectedStatus)))return;
+
+    busyRef.current=true;generation.current++;reader.current?.abort();setLoading(false);setBusy(true);
+    setCheckingCampaign(change);setError("");setNotice("");
+    const finishTracking=()=>finishCampaignTracking(change.campaignId);
+    function track() {
+      setPendingCampaigns(previous=>({...previous,[change.campaignId]:{
+        change,checksRemaining:verify?Math.max(0,(previous[change.campaignId]?.checksRemaining??0)-1):3,
+      }}));
+    }
+    try {
+      const query=new URLSearchParams({campaignId:change.campaignId,accountId:change.accountId});
+      const response=verify
+        ?await fetch(`/api/marketing-ia/campaign-state?${query}`,{credentials:"same-origin",cache:"no-store"})
+        :await fetch("/api/marketing-ia/campaign-state",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({campaignId:change.campaignId,accountId:change.accountId,expectedStatus:change.expectedStatus,status:change.status,requestId:crypto.randomUUID()})});
+      const result=await response.json().catch(()=>null);
+      if(!alive.current)return;
+      const campaign=result?.campaign;
+      const verified=(response.ok||response.status===409)&&result?.confirmed===true&&result.accountId===change.accountId&&
+        campaign?.id===change.campaignId&&typeof campaign.status==="string"&&campaign.status.length>0&&
+        (campaign.effectiveStatus===null||typeof campaign.effectiveStatus==="string");
+      if(verified) {
+        setOverview(previous=>{
+          const snapshot=previous&&currentSnapshot(previous);
+          if(!previous||!snapshot||snapshot.account.accountId!==change.accountId)return previous;
+          return {...previous,snapshot:{...snapshot,objects:snapshot.objects.map(item=>item.level==="campaign"&&item.id===change.campaignId
+            ?{...item,status:campaign.status,effectiveStatus:campaign.effectiveStatus}:item)}};
+        });
+        if(!response.ok){finishTracking();setError(result.error||"La campaña cambió de estado en Meta.");return;}
+        if(campaign.status===change.status&&campaign.effectiveStatus===change.expectedStatus){
+          track();
+        } else if(campaign.status===change.status){
+          finishTracking();
+          const label=metaStatuses.get(campaign.effectiveStatus||campaign.status)?.label??"Otro estado de Meta";
+          setNotice(`Meta confirmó ${change.status==="PAUSED"?"la pausa":"la reactivación"} de «${change.name}». Estado de entrega ${label}.`);
+        } else if(verify&&campaign.status===change.expectedStatus) {
+          track();
+        } else {
+          finishTracking();setError("Meta devolvió un estado diferente para la campaña.");
+        }
+      } else if(!response.ok&&(!verify&&result?.definitive===true||response.status===401||response.status===403)) {
+        finishTracking();
+        if(response.status===401)handleAccess(new RequestError("Inicia sesión para continuar.",401));
+        setError(typeof result?.error==="string"?result.error:"Meta rechazó la operación.");
+      } else {
+        track();
+        if(verify)setError("No se pudo comprobar el estado en Meta. Puedes volver a consultarlo.");
+      }
+    } catch {
+      if(alive.current){track();if(verify)setError("No se pudo comprobar el estado en Meta. Puedes volver a consultarlo.");}
+    } finally {
+      busyRef.current=false;
+      if(alive.current){setBusy(false);setCheckingCampaign(null);}
+    }
+  },[finishCampaignTracking,handleAccess]);
+  useEffect(()=>{
+    if(readingLocked)return;
+    const next=Object.values(pendingCampaigns).find(item=>item.checksRemaining>0&&item.change.accountId===overview?.integration.accountId);
+    if(!next)return;
+    const timer=setTimeout(()=>void changeCampaignState(next.change,true),4000*2**(3-next.checksRemaining));
+    return ()=>clearTimeout(timer);
+  },[changeCampaignState,overview?.integration.accountId,pendingCampaigns,readingLocked]);
   async function saveDraft(input:MarketingDraftInput,mediaId:string|null,draft:MarketingDraft|null) {
     const ok=await mutate({action:"draft",input,mediaId,...(draft?{draftId:draft.id,version:draft.version}:{})},"Borrador guardado en CONECTAMOS. No se publicó ni activó en Meta.");
     if(ok && alive.current){setEditing(null);setTab("campaigns");}return ok;
@@ -141,7 +220,7 @@ export default function MarketingWorkspace({initial}:{initial:MarketingOverview}
         </>}
         <div aria-busy={busy||loading}>
           {tab==="dashboard"&&<Dashboard overview={overview}/>}
-          {campaignView&&<Campaigns overview={overview} range={range} changeRange={changeRange} submitRange={submitRange} readingLocked={readingLocked} loading={loading} locked={locked} syncing={busy&&attempt.current?.action==="sync"} syncProblem={syncProblem} edit={draft=>{setEditing(draft);setTab("create");}} sync={sync}/>}
+          {campaignView&&<Campaigns overview={overview} range={range} changeRange={changeRange} submitRange={submitRange} readingLocked={readingLocked} loading={loading} locked={locked} syncing={busy&&attempt.current?.action==="sync"} syncProblem={syncProblem} edit={draft=>{setEditing(draft);setTab("create");}} sync={sync} pendingCampaigns={pendingCampaigns} checkingCampaign={checkingCampaign} changeState={changeCampaignState} finishTracking={finishCampaignTracking}/>}
           {tab==="create"&&(overview.capabilities.canDraft?<CampaignDraftForm key={editing?.id||"new"} draft={editing} disabled={locked} busy={busy} dailyLimitCop={overview.dailyLimitCop} save={saveDraft} uploaded={failure=>{if(handleAccess(failure))setError("La sesión ya no tiene acceso a esta operación.");}}/>:<section className={styles.panel}><Empty title="Creación de borradores restringida">Tu acceso actual permite consultar el módulo. Un administrador puede autorizar la preparación de campañas.</Empty></section>)}
           {tab==="rules"&&<Rules key={JSON.stringify(overview.rules)} overview={overview} locked={locked} save={rules=>mutate({action:"rules",rules},"Reglas de simulación guardadas.")} simulate={()=>void mutate({action:"simulate"},"Simulación registrada. No se ejecutaron cambios en Meta.")}/>}
           {tab==="agent"&&<Agent overview={overview} locked={locked} analyze={question=>mutate({action:"analyze",question},"Análisis guardado con el periodo consultado.")}/>}
@@ -205,8 +284,6 @@ const metaObjectives = new Map([
   ["OUTCOME_SALES","Ventas"],["PRODUCT_CATALOG_SALES","Ventas del catálogo"],["CONVERSIONS","Conversiones"],
   ["STORE_VISITS","Visitas a tienda"],["LOCAL_AWARENESS","Reconocimiento local"],
 ]);
-const metaId = /^\d{5,30}$/;
-type PauseReview = {id:string;name:string;accountId:string;syncedAt:string};
 type CampaignProps = DateInputs & {
   overview:MarketingOverview;
   locked:boolean;
@@ -216,13 +293,25 @@ type CampaignProps = DateInputs & {
   submitRange:(event:FormEvent<HTMLFormElement>)=>void;
   edit:(draft:MarketingDraft)=>void;
   sync:()=>void;
+  pendingCampaigns:Record<string,PendingCampaignChange>;
+  checkingCampaign:CampaignChange|null;
+  changeState:(change:CampaignChange,verify?:boolean)=>void;
+  finishTracking:(campaignId:string)=>void;
 };
 
 function Campaigns({
   overview,range=overview.range,changeRange,submitRange,readingLocked,loading,locked,syncing,syncProblem,edit,sync,
+  pendingCampaigns={},checkingCampaign,changeState,finishTracking,
 }:CampaignProps) {
   const [level,setLevel]=useState<(typeof catalogueLevels)[number]["id"]>("campaign"),[page,setPage]=useState(1);
-  const [review,setReview]=useState<PauseReview|null>(null),[openActions,setOpenActions]=useState<string|null>(null);
+  const [confirmation,setConfirmation]=useState<CampaignChange|null>(null),[openActions,setOpenActions]=useState<string|null>(null);
+  const confirmationDialog=useRef<HTMLDialogElement|null>(null);
+  useEffect(()=>{
+    const dialog=confirmationDialog.current;
+    if(!confirmation||!dialog)return;
+    dialog.showModal();
+    return ()=>{if(dialog.open)dialog.close();};
+  },[confirmation]);
   const snapshot=currentSnapshot(overview),{integration}=overview;
   const objects=snapshot?.objects.filter(item=>item.level===level)??[],column=catalogueLevels.find(item=>item.id===level)?.column??"Nombre";
   const pageSize=20,pages=Math.max(1,Math.ceil(objects.length/pageSize)),currentPage=Math.min(page,pages);
@@ -235,10 +324,7 @@ function Campaigns({
   const synchronized=!syncing&&!failedSync&&integration.status==="ready"&&currentSyncAt&&Number.isFinite(Date.parse(currentSyncAt));
   const shownSyncAt=synchronized?currentSyncAt:latestSyncAt;
   const syncLabel=syncing?"Sincronizando…":failedSync?"Sincronización sin confirmar":synchronized?"Sincronizado":integration.configured?"Periodo sin sincronizar":"Meta sin configurar";
-  const checkedReview=review&&snapshot&&snapshot.account.accountId===review.accountId&&!failedSync
-    &&Date.parse(snapshot.syncedAt)>Date.parse(review.syncedAt);
-  const reviewedCampaign=checkedReview?snapshot?.objects.find(item=>item.level==="campaign"&&item.id===review.id):null;
-  const reviewedStatus=reviewedCampaign?.effectiveStatus||reviewedCampaign?.status;
+  const pending=Object.values(pendingCampaigns).filter(item=>item.change.accountId===integration.accountId);
   return <>
     <section className={`${styles.panel} ${styles.campaignPanel}`} aria-labelledby="marketing-campaigns-title">
       <div className={styles.sectionHeader}>
@@ -264,14 +350,17 @@ function Campaigns({
         {snapshot&&snapshot.account.timezoneName!=="America/Bogota"&&<span>Zona de la cuenta {snapshot.account.timezoneName}</span>}
         {loading&&<span role="status">Consultando el periodo seleccionado…</span>}
       </div>
-      {review&&review.accountId===accountId&&<div className={`${styles.info} ${styles.reviewNotice}`}>
-        <p role="status">{checkedReview
-          ? reviewedCampaign
-            ? <><strong>{review.name}</strong> figura en Meta con estado <strong>{metaStatuses.get(reviewedStatus??"")?.label??"Sin información"}</strong>.</>
-            : <>Meta no devolvió <strong>{review.name}</strong> en la última comprobación.</>
-          : <>Al regresar de Meta, comprueba el estado de <strong>{review.name}</strong>.</>}</p>
-        {!checkedReview&&overview.capabilities.canSync&&<button className={styles.button} type="button" disabled={!canSync} onClick={()=>void sync()}>Verificar estado en Meta</button>}
-      </div>}
+      {canOpenMeta&&!integration.stateChangeConfigured&&<p className={`${styles.info} ${styles.warning} ${styles.reviewNotice}`}>
+        La pausa y la reactivación desde Marketing IA requieren una credencial de Meta con permiso para administrar campañas.
+      </p>}
+      {checkingCampaign&&<p className={`${styles.loading} ${styles.reviewNotice}`} role="status">Comprobando el estado en Meta de <strong>{checkingCampaign.name}</strong>…</p>}
+      {pending.map(({change,checksRemaining})=><div key={change.campaignId} className={`${styles.info} ${styles.warning} ${styles.reviewNotice}`}>
+        <p role="status">El cambio de <strong>{change.name}</strong> está pendiente de confirmación en Meta.</p>
+        <div className={styles.pendingActions}>
+          <button className={styles.button} type="button" disabled={readingLocked} onClick={()=>void changeState(change,true)}>Verificar estado en Meta</button>
+          {checksRemaining===0&&<button className={styles.button} type="button" disabled={readingLocked} onClick={()=>finishTracking(change.campaignId)}>Cerrar seguimiento</button>}
+        </div>
+      </div>)}
       {!objects.length?<Empty title={snapshot?"Sin registros para este nivel":"Sin datos sincronizados para el periodo"}>
         {snapshot?"Meta no devolvió registros de este nivel en el catálogo consultado.":integration.configured?"Sincroniza Meta para consultar el catálogo de este periodo.":"La integración con Meta está pendiente de configuración."}
       </Empty>:<>
@@ -282,7 +371,8 @@ function Campaigns({
               const statusCode=item.effectiveStatus||item.status||"";
               const status=metaStatuses.get(statusCode);
               const canView=canOpenMeta&&metaId.test(item.id)&&![statusCode,item.status].includes("DELETED");
-              const canPause=canView&&item.status==="ACTIVE"&&item.effectiveStatus==="ACTIVE";
+              const canChange=canView&&integration.stateChangeConfigured&&item.status===item.effectiveStatus&&
+                (item.status==="ACTIVE"||item.status==="PAUSED");
               const href=`https://adsmanager.facebook.com/adsmanager/manage/campaigns?${new URLSearchParams({act:accountId,selected_campaign_ids:item.id})}`;
               const menuOpen=openActions===item.id;
               const menuId=`marketing-campaign-actions-${item.id}`;
@@ -302,10 +392,12 @@ function Campaigns({
                     <span aria-hidden="true">•••</span>
                   </button>
                   {menuOpen&&<div id={menuId} className={styles.rowActionMenu} role="group" aria-label={`Acciones para ${item.name}`}>
+                    {canChange&&<button className={styles.button} type="button" disabled={locked||!!pendingCampaigns[item.id]} onClick={()=>{
+                      const expectedStatus=item.status==="ACTIVE"?"ACTIVE":"PAUSED";
+                      setConfirmation({campaignId:item.id,accountId,name:item.name,expectedStatus,status:expectedStatus==="ACTIVE"?"PAUSED":"ACTIVE"});
+                      setOpenActions(null);
+                    }}>{item.status==="ACTIVE"?"Pausar campaña":"Reactivar campaña"}</button>}
                     <a className={styles.button} href={href} target="_blank" rel="noopener noreferrer" onClick={()=>setOpenActions(null)}>Abrir en Meta</a>
-                    {canPause&&currentSyncAt&&<a className={styles.button} href={href} target="_blank" rel="noopener noreferrer" aria-label={`Pausar en Meta ${item.name}`} onClick={()=>{
-                      setReview({id:item.id,name:item.name,accountId,syncedAt:currentSyncAt});setOpenActions(null);
-                    }}>Pausar en Meta</a>}
                   </div>}
                 </div>:<><span aria-hidden="true">—</span><span className={styles.srOnly}>Sin acciones disponibles</span></>}</td>
               </tr>;
@@ -318,6 +410,19 @@ function Campaigns({
           <button className={styles.button} disabled={currentPage===pages} onClick={()=>{setPage(currentPage+1);setOpenActions(null);}}>Siguiente</button>
         </div>
       </>}
+      {confirmation&&<dialog ref={confirmationDialog} className={styles.campaignDialog} aria-labelledby="marketing-state-title" aria-describedby="marketing-state-description"
+        onCancel={event=>{event.preventDefault();setConfirmation(null);}}>
+        <h2 id="marketing-state-title">{confirmation.status==="PAUSED"?"Pausar campaña":"Reactivar campaña"}</h2>
+        <p id="marketing-state-description"><strong>{confirmation.name}</strong>. {confirmation.status==="PAUSED"
+          ?"Meta dejará de publicar los anuncios de esta campaña."
+          :"Meta podrá volver a publicar los anuncios con el presupuesto y la programación que ya tiene la campaña."}</p>
+        <div className={styles.formActions}>
+          <button className={styles.button} type="button" onClick={()=>setConfirmation(null)}>Cancelar</button>
+          <button className={`${styles.button} ${styles.primary}`} type="button" disabled={locked} onClick={()=>{
+            setConfirmation(null);void changeState(confirmation);
+          }}>{confirmation.status==="PAUSED"?"Pausar campaña":"Reactivar campaña"}</button>
+        </div>
+      </dialog>}
     </section>
     <details className={`${styles.panel} ${styles.draftsPanel}`}>
       <summary className={styles.draftsSummary}><DashboardIcon name="document"/><strong>Borradores de CONECTAMOS</strong><DashboardIcon name="chevron"/></summary>
@@ -362,6 +467,6 @@ function Agent({overview,locked,analyze}:{overview:MarketingOverview;locked:bool
 
 function Integrations({overview,locked,sync}:{overview:MarketingOverview;locked:boolean;sync:()=>void}) {
   const {integration,snapshot}=overview;
-  return <><section className={styles.panel}><div className={styles.sectionHeader}><div><h2>Integraciones y configuración</h2><p>Estado comprobable de los servicios de esta instancia de CONECTAMOS.</p></div><span className={styles.status} data-tone={integration.status==="ready"?"positive":"warning"}>{integration.status==="ready"?"Sincronizada":integration.status==="error"?"Requiere revisión":"Pendiente"}</span></div><p>{integration.message}</p><dl className={styles.details}><div><dt>Meta Ads</dt><dd>{integration.configured?"Configuración presente":"Sin configurar"}</dd></div><div><dt>Cuenta publicitaria</dt><dd>{integration.accountId||"Sin cuenta configurada"}</dd></div><div><dt>Nombre verificado</dt><dd>{snapshot?.account.name||"Pendiente de sincronización"}</dd></div><div><dt>Zona horaria</dt><dd>{snapshot?.account.timezoneName||"Sin información"}</dd></div><div><dt>WhatsApp de la propuesta</dt><dd>{MARKETING_WHATSAPP}</dd></div><div><dt>Servicio de IA</dt><dd>{integration.aiConfigured?"Configuración presente":"Sin configurar"}</dd></div><div><dt>Escritura publicitaria</dt><dd>No habilitada</dd></div></dl>{overview.capabilities.canSync&&<div className={styles.formActions}><button className={styles.button} disabled={locked||!integration.configured} onClick={sync}>Sincronizar cuenta y periodo</button></div>}<p className={styles.info}>Las credenciales se administran en el servidor. Los borradores y las simulaciones no activan campañas ni generan inversión publicitaria.</p></section>
+  return <><section className={styles.panel}><div className={styles.sectionHeader}><div><h2>Integraciones y configuración</h2><p>Estado comprobable de los servicios de esta instancia de CONECTAMOS.</p></div><span className={styles.status} data-tone={integration.status==="ready"?"positive":"warning"}>{integration.status==="ready"?"Sincronizada":integration.status==="error"?"Requiere revisión":"Pendiente"}</span></div><p>{integration.message}</p><dl className={styles.details}><div><dt>Meta Ads</dt><dd>{integration.configured?"Configuración presente":"Sin configurar"}</dd></div><div><dt>Cuenta publicitaria</dt><dd>{integration.accountId||"Sin cuenta configurada"}</dd></div><div><dt>Nombre verificado</dt><dd>{snapshot?.account.name||"Pendiente de sincronización"}</dd></div><div><dt>Zona horaria</dt><dd>{snapshot?.account.timezoneName||"Sin información"}</dd></div><div><dt>WhatsApp de la propuesta</dt><dd>{MARKETING_WHATSAPP}</dd></div><div><dt>Servicio de IA</dt><dd>{integration.aiConfigured?"Configuración presente":"Sin configurar"}</dd></div>{overview.capabilities.canManageAccess&&<div><dt>Pausa y reactivación</dt><dd>{integration.stateChangeConfigured?"Credencial configurada":"Credencial pendiente"}</dd></div>}</dl>{overview.capabilities.canSync&&<div className={styles.formActions}><button className={styles.button} disabled={locked||!integration.configured} onClick={sync}>Sincronizar cuenta y periodo</button></div>}<p className={styles.info}>Las credenciales se administran en el servidor. Los borradores y las simulaciones no activan campañas ni generan inversión publicitaria.</p></section>
     <section className={styles.panel}><h2>Actividad registrada</h2>{!overview.audit.length?<Empty title="Sin actividad registrada">Las operaciones se mostrarán cuando hayan sido confirmadas y guardadas por el servidor.</Empty>:<div className={styles.tableScroll}><table className={styles.table}><thead><tr><th>Fecha</th><th>Usuario</th><th>Operación</th></tr></thead><tbody>{overview.audit.map(item=><tr key={item.id}><td>{date(item.createdAt)}</td><td>{item.actor}</td><td>{item.action}</td></tr>)}</tbody></table></div>}</section></>;
 }

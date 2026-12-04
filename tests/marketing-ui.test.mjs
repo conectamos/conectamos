@@ -20,7 +20,7 @@ function compile(path,imports,globals={},append="") {
 const constants=compile("lib/marketing-types.ts",{}),noop={__esModule:true,default:()=>null};
 const range={since:"2026-11-01",until:"2026-11-28"};
 function fixture() {
-  return{actor:{name:"Operador de prueba aislada"},capabilities:{canDraft:true,canSync:true,canManageRules:true,canAnalyze:true,canManageAccess:true},schemaReady:true,range:{...range},dailyLimitCop:50000,integration:{status:"not_configured",configured:false,accountId:null,message:"Configuración pendiente · prueba aislada",lastSyncedAt:null,aiConfigured:false},snapshot:null,drafts:[],rules:{...constants.MARKETING_DEFAULT_RULES},simulation:null,analyses:[],audit:[],grants:[],commercial:{attributedConversations:null}};
+  return{actor:{name:"Operador de prueba aislada"},capabilities:{canDraft:true,canSync:true,canManageRules:true,canAnalyze:true,canManageAccess:true},schemaReady:true,range:{...range},dailyLimitCop:50000,integration:{status:"not_configured",configured:false,stateChangeConfigured:false,accountId:null,message:"Configuración pendiente · prueba aislada",lastSyncedAt:null,aiConfigured:false},snapshot:null,drafts:[],rules:{...constants.MARKETING_DEFAULT_RULES},simulation:null,analyses:[],audit:[],grants:[],commercial:{attributedConversations:null}};
 }
 function insight(patch={}) {return{level:"account",objectId:"account-fixture",name:null,campaignId:null,adsetId:null,adId:null,...range,currency:"COP",breakdowns:{},spendCop:null,impressions:200,reach:120,clicks:null,frequency:null,cpcCop:null,cpmCop:null,cppCop:null,ctr:null,conversationsStarted:10,newMessagingContacts:null,costPerConversationCop:null,attributionSetting:null,...patch};}
 function snapshot() {return{account:{id:"account-fixture",accountId:"account-fixture",businessId:"business-fixture",name:"Cuenta de prueba aislada",currency:"COP",timezoneName:"America/Bogota",accountStatus:1},objects:[],insights:[insight(),insight({level:"campaign",objectId:"campaign-fixture",reach:999999})],syncedAt:"2026-11-28T15:00:00Z",range:{...range}};}
@@ -32,7 +32,7 @@ function catalogCampaign(patch = {}) {
 function catalogOverview(objects = [catalogCampaign()], queriedRange = range, { syncedAt = "2026-11-28T15:00:00Z" } = {}) {
   const overview = fixture();
   overview.range = { ...queriedRange };
-  overview.integration = { ...overview.integration, configured: true, status: "ready", accountId, lastSyncedAt: syncedAt };
+  overview.integration = { ...overview.integration, configured: true, stateChangeConfigured: true, status: "ready", accountId, lastSyncedAt: syncedAt };
   const saved = snapshot();
   overview.snapshot = { ...saved, objects, range: { ...queriedRange }, syncedAt,
     account: { ...saved.account, id: `act_${accountId}`, accountId } };
@@ -43,6 +43,26 @@ const later = () => {
   const value = new Promise(done => { resolve = done; });
   return { value, resolve };
 };
+function pollClock() {
+  const timers = new Map();
+  return {
+    timers,
+    globals: {
+      setTimeout(callback,delay){const id=Symbol("Meta poll");timers.set(id,{callback,delay});return id;},
+      clearTimeout(id){timers.delete(id);},
+    },
+    async next(p,delay){
+      p.tree();
+      const cleanup=p.effects.at(-1)();
+      assert.equal(timers.size,1);
+      const [timer]=timers.values();
+      assert.equal(timer.delay,delay);
+      await timer.callback();
+      await p.flush();
+      cleanup();
+    },
+  };
+}
 const content=node=>Array.isArray(node)?node.map(content).join(""):node&&typeof node==="object"?content(node.props?.children):typeof node==="string"||typeof node==="number"?String(node):"";
 const visit=(node,predicate)=>Array.isArray(node)?node.flatMap(child=>visit(child,predicate)):!node||typeof node!=="object"?[]:[...(predicate(node)?[node]:[]),...visit(node.props?.children,predicate)];
 function control(p, selector, label) {
@@ -53,13 +73,15 @@ function control(p, selector, label) {
 const button = (p, label) => control(p, node => node.type === "button" && label.test(node.props["aria-label"] || content(node.props.children).trim()), String(label));
 const catalogProps = p => control(p, node => node.type?.name === "Campaigns", "Expected the campaigns view");
 const levelSelector = p => control(p, node => node.type === "select" && visit(node.props.children, option => option.type === "option" && option.props.value === "adset").length > 0, "Expected the hierarchy selector");
-function probe(file,props,{seeds={},respond=()=>null,exportName="default"}={}) {
+const campaignChange = (expectedStatus = "ACTIVE", status = "PAUSED") => ({ accountId, campaignId: activeCampaignId, expectedStatus, status, name: "Campaña activa de prueba" });
+const confirmedCampaign = (status, patch = {}) => ({ confirmed: true, accountId, campaign: catalogCampaign({ status, effectiveStatus: status }), ...patch });
+function probe(file,props,{seeds={},respond=()=>null,exportName="default",globals={}}={}) {
   const states=new Map(Object.entries(seeds).map(([key,value])=>[Number(key),value])),refs=[],effects=[],calls=[];
   let si=0,ri=0,ei=0;
   const hooks={...React,useState(initial){const id=si++;if(!states.has(id))states.set(id,typeof initial==="function"?initial():initial);return[states.get(id),next=>states.set(id,typeof next==="function"?next(states.get(id)):next)];},useRef(initial){return refs[ri++]??(refs[ri-1]={current:initial});},useEffect(callback){effects[ei++]=callback;},useCallback(callback){return callback;}};
   const imports={react:hooks,"react/jsx-runtime":jsx,"@/lib/marketing-types":constants,"@/app/dashboard/_components/dashboard-icon":noop,"@/app/dashboard/_components/operations-dashboard":{DashboardSidebar:()=>React.createElement("aside")},"./campaign-draft-form":noop,"./access-panel":noop,"next/image":{__esModule:true,default:props=>{const image={...props};delete image.unoptimized;return React.createElement("img",image);}}};
-  const component=compile(ui+file,imports,{fetch:async(url,init={})=>{const request={url,...init};calls.push(request);const result=await respond(request,calls.length);return result instanceof Response?result:Response.json(result);}},file==="workspace.tsx"?"\nexport { Dashboard, Agent, Campaigns };":"")[exportName];
-  const tree=()=>{si=0;ri=0;ei=0;return component(props);};
+  const component=compile(ui+file,imports,{...globals,fetch:async(url,init={})=>{const request={url,...init};calls.push(request);const result=await respond(request,calls.length);return result instanceof Response?result:Response.json(result);}},file==="workspace.tsx"?"\nexport { Dashboard, Agent, Campaigns };":"")[exportName];
+  const tree=()=>{si=0;ri=0;ei=0;effects.length=0;return component(props);};
   const p={states,refs,effects,calls,tree,nodes:predicate=>visit(tree(),predicate),html:()=>renderToStaticMarkup(tree()),async flush(){for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));},async click(label){const button=p.nodes(node=>node.type==="button"&&content(node.props.children)===label)[0];assert.ok(button&&!button.props.disabled,`Available button: ${label}`);await button.props.onClick();await p.flush();}};
   return p;
 }
@@ -78,50 +100,207 @@ test("dashboard keeps Meta totals, missing values and CRM attribution distinct",
   assert.match(stale,/<span>Alcance<\/span><strong>Sin datos<\/strong>/);assert.doesNotMatch(stale,/format=xlsx/);
 });
 
-test("Pausar en Meta opens the verified campaign for a central admin without making a write request", () => {
+test("campaign actions require the matching Meta status and a central admin, with confirmation before requesting a change", () => {
+  const pausedId = "120250000007777778";
   const overview=catalogOverview([
     catalogCampaign(),
     catalogCampaign({id:"120250000007777777",name:"Campaña archivada",status:"ARCHIVED",effectiveStatus:"ARCHIVED"}),
-    catalogCampaign({id:"120250000007777778",name:"Campaña pausada",status:"PAUSED",effectiveStatus:"PAUSED"}),
+    catalogCampaign({id:pausedId,name:"Campaña pausada",status:"PAUSED",effectiveStatus:"PAUSED"}),
     catalogCampaign({id:"120250000007777779",name:"Campaña sin entrega por pausa",effectiveStatus:"PAUSED"}),
     catalogCampaign({id:"120250000009999999",name:"Conjunto de prueba",level:"adset"}),
   ]);
-  let verifications=0;
-  const p=probe("workspace.tsx",{overview,locked:false,edit(){},sync(){verifications++;}},{exportName:"Campaigns"});
-  const links=()=>p.nodes(node=>node.type==="a"&&content(node.props.children)==="Pausar en Meta");
-  assert.equal(links().length,0);
-  for (const label of [/^Acciones de Campaña archivada$/, /^Acciones de Campaña pausada$/, /^Acciones de Campaña sin entrega por pausa$/]) {
+  const requested = [];
+  const p=probe("workspace.tsx",{overview,locked:false,edit(){},sync(){},changeState:change=>requested.push(change)},{exportName:"Campaigns"});
+  const actionButtons=()=>p.nodes(node=>node.type==="button"&&/^(Pausar|Reactivar) campaña$/.test(content(node.props.children)));
+  const dialog=()=>control(p,node=>node.type==="dialog","Expected campaign confirmation dialog");
+  assert.equal(actionButtons().length,0);
+  for (const label of [/^Acciones de Campaña archivada$/, /^Acciones de Campaña sin entrega por pausa$/]) {
     button(p, label).onClick();
-    assert.equal(links().length,0);
+    assert.equal(actionButtons().length,0);
   }
   button(p, /^Acciones de Campaña activa de prueba$/).onClick();
-  assert.equal(links().length,1);
-  const {href,target,rel}=links()[0].props, url=new URL(href);
+  assert.deepEqual(actionButtons().map(content), ["Pausar campaña"]);
+  const {href,target,rel}=control(p,node=>node.type==="a"&&content(node)==="Abrir en Meta","Expected the existing Meta link"), url=new URL(href);
   assert.equal(url.origin,"https://adsmanager.facebook.com");
   assert.equal(url.pathname,"/adsmanager/manage/campaigns");
   assert.deepEqual(Object.fromEntries(url.searchParams),{act:accountId,selected_campaign_ids:activeCampaignId});
   assert.equal(target,"_blank");
   assert.equal(rel,"noopener noreferrer");
-  links()[0].props.onClick();
-  assert.equal(p.calls.length,0);
-  assert.equal(verifications,0);
-  assert.match(p.html(), /Al regresar de Meta, comprueba el estado/);
-  button(p, /^Verificar estado en Meta$/).onClick();
-  assert.equal(verifications,1);
-  assert.match(p.html(), /Al regresar de Meta, comprueba el estado/);
-  overview.snapshot={...overview.snapshot,syncedAt:"2026-11-29T15:00:00Z",objects:overview.snapshot.objects.map(item=>item.id===activeCampaignId?{...item,status:"PAUSED",effectiveStatus:"PAUSED"}:item)};
-  assert.match(p.html(), /figura en Meta con estado <strong>En pausa<\/strong>/);
+  button(p, /^Pausar campaña$/).onClick();
+  assert.match(content(dialog().children), /Campaña activa de prueba/);
+  assert.equal(requested.length,0);
+  assert.equal(button(p,/^Acciones de Campaña activa de prueba$/)["aria-expanded"],false);
+  button(p, /^Cancelar$/).onClick();
+  assert.equal(p.nodes(node=>node.type==="dialog").length,0);
+  assert.equal(requested.length,0);
+  button(p, /^Acciones de Campaña activa de prueba$/).onClick();
+  button(p, /^Pausar campaña$/).onClick();
+  button(p, /^Pausar campaña$/).onClick();
+  assert.deepEqual(requested,[campaignChange()]);
 
-  p.states.set(0,"adset");
-  assert.equal(links().length,0);
-  p.states.set(0,"campaign");
+  button(p, /^Acciones de Campaña pausada$/).onClick();
+  assert.deepEqual(actionButtons().map(content), ["Reactivar campaña"]);
+  button(p, /^Reactivar campaña$/).onClick();
+  assert.match(content(dialog().children), /Campaña pausada.*presupuesto/);
+  button(p, /^Reactivar campaña$/).onClick();
+  assert.deepEqual(requested[1],{...campaignChange("PAUSED","ACTIVE"),campaignId:pausedId,name:"Campaña pausada"});
+
+  levelSelector(p).onChange({target:{value:"adset"}});
+  assert.equal(p.nodes(node=>node.type==="button"&&node.props["aria-label"]==="Acciones de Conjunto de prueba").length,0);
+  levelSelector(p).onChange({target:{value:"campaign"}});
+  overview.integration.stateChangeConfigured=false;
+  button(p, /^Acciones de Campaña activa de prueba$/).onClick();
+  assert.equal(actionButtons().length,0);
+  assert.match(p.html(),/credencial de Meta con permiso para administrar campañas/);
+  overview.integration.stateChangeConfigured=true;
   overview.capabilities.canManageAccess=false;
-  assert.equal(links().length,0);
+  assert.equal(actionButtons().length,0);
   assert.equal(p.nodes(node=>node.type==="button"&&node.props["aria-label"]==="Acciones de Campaña activa de prueba").length,0);
   overview.capabilities.canManageAccess=true;
   overview.integration.accountId="1908500000010000";
-  assert.equal(links().length,0);
   assert.equal(p.nodes(node=>node.type==="button"&&node.props["aria-label"]==="Acciones de Campaña activa de prueba").length,0);
+  assert.equal(p.calls.length,0);
+});
+
+test("pause keeps rows unchanged in flight and a reactivation preserves budgets and other campaigns", async () => {
+  const neighbour = catalogCampaign({id:"120250000001234568",name:"Otra campaña",status:"PAUSED",effectiveStatus:"PAUSED"});
+  const initial = catalogOverview([catalogCampaign(),neighbour]);
+  const pause = later(), activate = later();
+  const p = probe("workspace.tsx",{initial},{seeds:{1:"campaigns"},respond:(_request,index)=>index===1?pause.value:activate.value});
+  const props = {...catalogProps(p)}, catalogue = probe("workspace.tsx",props,{exportName:"Campaigns"});
+  const submit = action => {
+    button(catalogue,/^Acciones de Campaña activa de prueba$/).onClick();
+    button(catalogue,action).onClick();
+    button(catalogue,action).onClick();
+  };
+  submit(/^Pausar campaña$/);
+  await p.flush();
+  const {name:_name,...request} = campaignChange();
+  const {requestId,...sent} = JSON.parse(p.calls[0].body);
+  assert.deepEqual(sent, request);
+  assert.match(requestId,/^[a-f\d-]{36}$/i);
+  assert.equal(p.calls[0].method,"POST");
+  assert.equal(p.calls[0].url,"/api/marketing-ia/campaign-state");
+  assert.equal(p.calls[0].credentials,"same-origin");
+  Object.assign(props,catalogProps(p));
+  assert.match(catalogue.html(),/Comprobando el estado en Meta/);
+  assert.equal(props.overview.snapshot.objects[0].status,"ACTIVE");
+  pause.resolve(confirmedCampaign("PAUSED"));
+  await p.flush();
+  Object.assign(props,catalogProps(p));
+  assert.match(p.html(), /Meta confirmó la pausa.*En pausa/);
+  assert.deepEqual(props.overview.snapshot.objects,[catalogCampaign({status:"PAUSED",effectiveStatus:"PAUSED"}),neighbour]);
+  assert.equal(props.overview.integration.lastSyncedAt,initial.integration.lastSyncedAt);
+  assert.equal(props.overview.snapshot.syncedAt,initial.snapshot.syncedAt);
+
+  submit(/^Reactivar campaña$/);
+  await p.flush();
+  const reactivation=JSON.parse(p.calls[1].body);
+  assert.equal(reactivation.expectedStatus,"PAUSED");
+  assert.equal(reactivation.status,"ACTIVE");
+  assert.equal(reactivation.campaignId,activeCampaignId);
+  assert.notEqual(reactivation.requestId,requestId);
+  activate.resolve(confirmedCampaign("ACTIVE"));
+  await p.flush();
+  Object.assign(props,catalogProps(p));
+  assert.match(p.html(), /Meta confirmó la reactivación.*Activa/);
+  assert.deepEqual(props.overview.snapshot.objects,[catalogCampaign(),neighbour]);
+  assert.equal(p.states.get(1),"campaigns");
+  assert.equal(p.calls.length,2);
+});
+
+test("an unconfirmed write schedules bounded GET checks and leaves manual verification available", async () => {
+  const initial = catalogOverview(), clock = pollClock();
+  const readback = later();
+  const p = probe("workspace.tsx",{initial},{seeds:{1:"campaigns"},globals:clock.globals,respond:(_request,index)=>{
+    if(index===1)return Response.json({confirmed:false,accountId,campaignId:activeCampaignId},{status:202});
+    if(index<=4)return confirmedCampaign("ACTIVE");
+    return readback.value;
+  }});
+  const change = campaignChange();
+  await catalogProps(p).changeState(change);
+  const props = {...catalogProps(p)}, catalogue = probe("workspace.tsx",props,{exportName:"Campaigns"});
+  assert.equal(props.overview.snapshot.objects[0].status,"ACTIVE");
+  assert.match(catalogue.html(),/pendiente de confirmación en Meta/);
+  assert.doesNotMatch(p.html(),/Meta confirmó/);
+  button(catalogue,/^Acciones de Campaña activa de prueba$/).onClick();
+  assert.equal(button(catalogue,/^Pausar campaña$/).disabled,true);
+  assert.equal(props.readingLocked,false);
+  for(const delay of [4000,8000,16000])await clock.next(p,delay);
+  Object.assign(props,catalogProps(p));
+  assert.equal(props.overview.snapshot.objects[0].status,"ACTIVE");
+  assert.match(catalogue.html(),/pendiente de confirmación en Meta/);
+  p.tree();
+  assert.equal(p.effects.at(-1)(),undefined);
+  assert.equal(clock.timers.size,0);
+  assert.equal(button(catalogue,/^Cerrar seguimiento$/).disabled,false);
+  button(catalogue,/^Verificar estado en Meta$/).onClick();
+  await p.flush();
+  assert.equal(p.calls.length,5);
+  for(const read of p.calls.slice(1)) {
+    const url=new URL(read.url,"https://marketing.test");
+    assert.equal(url.pathname,"/api/marketing-ia/campaign-state");
+    assert.deepEqual(Object.fromEntries(url.searchParams),{campaignId:activeCampaignId,accountId});
+    assert.equal(read.method||"GET","GET");
+    assert.equal(read.cache,"no-store");
+    assert.equal(read.body,undefined);
+  }
+  readback.resolve(confirmedCampaign("PAUSED"));
+  await p.flush();
+  Object.assign(props,catalogProps(p));
+  assert.match(p.html(), /Meta confirmó la pausa.*En pausa/);
+  assert.match(catalogue.html(), /En pausa/);
+  assert.doesNotMatch(catalogue.html(),/pendiente de confirmación en Meta/);
+});
+
+test("late Meta delivery confirmation updates the campaign automatically without repeating a mutation", async () => {
+  const initial=catalogOverview([catalogCampaign({status:"PAUSED",effectiveStatus:"PAUSED"})]), clock=pollClock();
+  const p=probe("workspace.tsx",{initial},{seeds:{1:"campaigns"},globals:clock.globals,respond:(_request,index)=>{
+    if(index<=2)return confirmedCampaign("ACTIVE",{campaign:catalogCampaign({status:"ACTIVE",effectiveStatus:"PAUSED"})});
+    return confirmedCampaign("ACTIVE");
+  }});
+  await catalogProps(p).changeState(campaignChange("PAUSED","ACTIVE"));
+  await clock.next(p,4000);
+  assert.equal(catalogProps(p).overview.snapshot.objects[0].effectiveStatus,"PAUSED");
+  assert.doesNotMatch(p.html(),/Meta confirmó la reactivación/);
+  await clock.next(p,8000);
+  const props=catalogProps(p);
+  assert.equal(props.overview.snapshot.objects[0].effectiveStatus,"ACTIVE");
+  assert.deepEqual(props.pendingCampaigns,{});
+  assert.match(p.html(),/Meta confirmó la reactivación.*Activa/);
+  assert.deepEqual(p.calls.map(call=>call.method||"GET"),["POST","GET","GET"]);
+});
+
+test("responses from another Meta account or campaign cannot change the visible state", async () => {
+  for (const reply of [
+    confirmedCampaign("PAUSED",{accountId:"1908500000019999"}),
+    confirmedCampaign("PAUSED",{campaign:{id:"120250000001234568",status:"PAUSED",effectiveStatus:"PAUSED"}}),
+    confirmedCampaign("PAUSED",{confirmed:false}),
+  ]) {
+    const initial=catalogOverview();
+    const p=probe("workspace.tsx",{initial},{seeds:{1:"campaigns"},respond:()=>reply});
+    await catalogProps(p).changeState(campaignChange());
+    const props=catalogProps(p);
+    assert.equal(props.overview.snapshot.objects[0].status,"ACTIVE");
+    assert.ok(props.pendingCampaigns[activeCampaignId]);
+    assert.doesNotMatch(p.html(),/Meta confirmó/);
+  }
+});
+
+test("a definitive Meta rejection leaves the badge intact, while a verified conflict uses the latest Meta state", async () => {
+  const initial=catalogOverview();
+  const p=probe("workspace.tsx",{initial},{seeds:{1:"campaigns"},respond:(_request,index)=>index===1
+    ?Response.json({definitive:true,error:"Meta rechazó el acceso a esta campaña."},{status:502})
+    :Response.json(confirmedCampaign("ARCHIVED",{definitive:true,error:"La campaña cambió en Meta."}),{status:409})});
+  await catalogProps(p).changeState(campaignChange());
+  assert.equal(catalogProps(p).overview.snapshot.objects[0].status,"ACTIVE");
+  assert.deepEqual(catalogProps(p).pendingCampaigns,{});
+  assert.match(p.html(),/Meta rechazó el acceso/);
+  await catalogProps(p).changeState(campaignChange());
+  assert.equal(catalogProps(p).overview.snapshot.objects[0].status,"ARCHIVED");
+  assert.deepEqual(catalogProps(p).pendingCampaigns,{});
+  assert.match(p.html(),/La campaña cambió en Meta/);
+  assert.doesNotMatch(p.html(),/Meta confirmó/);
 });
 
 test("the Meta catalogue is paginated at the chosen level and renders paused state, objectives and real zero budgets distinctly", () => {

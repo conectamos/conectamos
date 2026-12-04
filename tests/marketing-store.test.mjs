@@ -11,14 +11,17 @@ const adminSession={id:1,perfilId:null,perfilTipo:null,rolNombre:'ADMIN',nombre:
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Bogota',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const windowRange=(days=3)=>({since:new Date(Date.parse(today())-(days-1)*86400000).toISOString().slice(0,10),until:today()});
 function snapshot(range){return {range,syncedAt:new Date().toISOString(),account:{id:`act_${metaEnv.MARKETING_META_AD_ACCOUNT_ID}`,accountId:metaEnv.MARKETING_META_AD_ACCOUNT_ID,businessId:metaEnv.MARKETING_META_BUSINESS_ID,name:'Cuenta sintética aislada',currency:'COP',timezoneName:'America/Bogota',accountStatus:1},objects:[],insights:[{level:'ad',objectId:'99000000000001',adId:'99000000000001',campaignId:'77000000000001',adsetId:'88000000000001',name:'Anuncio sintético QA',since:range.since,until:range.until,currency:'COP',breakdowns:{},spendCop:60000,conversationsStarted:15,costPerConversationCop:4000,attributionSetting:'7d_click,1d_view'}]};}
-async function setup(t,{configured=false,install=true,provider}={}){
-  const f=await fixture(t),keys=[...Object.keys(metaEnv),'MARKETING_META_PAGE_ID','MARKETING_META_INSTAGRAM_ID','MARKETING_OPENAI_API_KEY'],prior=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+async function setup(t,{configured=false,install=true,provider,campaignProvider}={}){
+  const f=await fixture(t),keys=[...Object.keys(metaEnv),'MARKETING_META_PAGE_ID','MARKETING_META_INSTAGRAM_ID','MARKETING_META_CAMPAIGN_ACCESS_TOKEN','MARKETING_OPENAI_API_KEY'],prior=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
   for(const key of keys)delete process.env[key];if(configured)Object.assign(process.env,metaEnv);
   t.after(()=>{for(const [key,value]of Object.entries(prior)){if(value===undefined)delete process.env[key];else process.env[key]=value;}});
   if(install)await f.db.exec(migration);
   const db=adapter(f.db),meta={},calls=[];let session=adminSession;
   const loader=modules(db,{mocks:{'server-only':{},'./prisma':db,'./auth':{getSessionUser:async()=>session},'./marketing-meta':meta}});
-  Object.assign(meta,loader.load('lib/marketing-meta.ts'),{createMarketingMetaAdapter:()=>({async snapshot(range){calls.push(range);return provider?provider(range,meta):snapshot(range);}})});
+  Object.assign(meta,loader.load('lib/marketing-meta.ts'),{createMarketingMetaAdapter:()=>({
+    async snapshot(range){calls.push(range);return provider?provider(range,meta):snapshot(range);},
+    ...campaignProvider,
+  })});
   const store=loader.load('lib/marketing-store.ts'),access=loader.load('lib/marketing-access.ts'),types=loader.load('lib/marketing-types.ts'),domain=loader.load('lib/marketing-domain.ts');
   const admin=await access.marketingAccessFor(adminSession),draft=domain.parseMarketingDraft(types.IPHONE_TOLIMA_DRAFT);
   const task=(action,input,requestId=randomUUID())=>store.marketingTask(requestId,action,input);
@@ -65,6 +68,84 @@ test('a read-only grant cannot POST any Marketing mutation and even administrato
   f.setSession(adminSession);assert.equal((await route.POST(request('draft','https://foreign.invalid'))).status,403);
   for(const table of ['MarketingDraft','MarketingRequest','MarketingAudit','MarketingSync'])assert.equal((await f.db.query(`SELECT count(*)::integer AS n FROM "${table}"`)).rows[0].n,0);
   assert.equal(f.calls.length,0);
+});
+
+test('campaign controls require the central administrator and acknowledge only the requested account and campaign',async t=>{
+  const accountId=metaEnv.MARKETING_META_AD_ACCOUNT_ID,campaignId='77000000000001';
+  const changes=[],reads=[];
+  const state={id:campaignId,status:'PAUSED',effectiveStatus:'PAUSED',observedAt:new Date().toISOString()};
+  const f=await setup(t,{configured:true,campaignProvider:{campaignState:input=>{reads.push(input);return state;},changeCampaignState:input=>{
+    changes.push(input);return {outcome:'confirmed',campaign:{...state,status:input.status,effectiveStatus:input.status}};
+  }}});
+  const route=f.loader.load('app/api/marketing-ia/campaign-state/route.ts');
+  const path='https://conectamos.app/api/marketing-ia/campaign-state';
+  const query=new URLSearchParams({campaignId,accountId});
+  const requestId=randomUUID(),input={campaignId,accountId,requestId,expectedStatus:'ACTIVE',status:'PAUSED'};
+  const post=(body=input,origin='https://conectamos.app')=>route.POST(new Request(path,{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify(body)}));
+  const get=()=>route.GET(new Request(`${path}?${query}`));
+
+  assert.equal((await f.store.marketingOverview(f.admin,windowRange())).integration.stateChangeConfigured,false);
+  process.env.MARKETING_META_CAMPAIGN_ACCESS_TOKEN='isolated-campaign-writer-token';
+  assert.equal((await f.store.marketingOverview(f.admin,windowRange())).integration.stateChangeConfigured,true);
+  assert.equal((await post(input,'https://foreign.invalid')).status,403);
+  assert.equal((await post({...input,accountId:'66000000000999'})).status,409);
+  assert.equal((await post({...input,campaignId:'77000000000001/photos'})).status,400);
+  assert.equal((await post({...input,daily_budget:50000})).status,400);
+  assert.equal((await post({...input,status:'ARCHIVED'})).status,400);
+  assert.equal((await post({...input,status:'ACTIVE'})).status,400);
+  f.setSession(null);
+  assert.equal((await post()).status,401);
+  f.setSession(sellerSession);
+  await f.db.query('INSERT INTO "MarketingAccess" ("actorKey","userId","profileId","canSync","grantedBy") VALUES ($1,2,10,true,$2)', ['user:2:profile:10','user:1:profile:none']);
+  assert.equal((await post()).status,403);
+  assert.equal((await get()).status,403);
+  assert.equal(changes.length,0);
+  assert.equal(reads.length,0);
+  f.setSession(adminSession);
+  assert.deepEqual(await (await post()).json(),{accountId,campaign:state,confirmed:true});
+  assert.deepEqual(await (await post()).json(),{accountId,campaign:state,confirmed:true});
+  assert.equal((await post({...input,expectedStatus:'PAUSED',status:'ACTIVE'})).status,409);
+  assert.equal(changes.length,1);
+  assert.equal(reads.length,1);
+  assert.equal((await f.db.query('SELECT count(*)::integer AS n FROM "MarketingAudit"')).rows[0].n,1);
+});
+
+test('pending campaign state persists only after confirmed Meta readback and survives loading other periods without changing metric timestamps',async t=>{
+  const accountId=metaEnv.MARKETING_META_AD_ACCOUNT_ID,campaignId='77000000000001',observedAt=new Date().toISOString();
+  const old=new Date(Date.now()-60000).toISOString();
+  const saved=range=>({...snapshot(range),syncedAt:old,catalogueStartedAt:old,objects:[
+    {id:campaignId,level:'campaign',name:'Campaña aislada',status:'ACTIVE',effectiveStatus:'ACTIVE'},
+    {id:campaignId,level:'adset',name:'Conjunto aislado',status:'ACTIVE',effectiveStatus:'ACTIVE'},
+  ]});
+  let state={id:campaignId,status:'ACTIVE',effectiveStatus:'ACTIVE',observedAt};
+  const f=await setup(t,{configured:true,provider:saved,campaignProvider:{campaignState:()=>state,changeCampaignState:()=>({outcome:'pending'})}});
+  const first=windowRange(),second=windowRange(7);
+  for(const range of [first,second])await f.store.syncMarketing(f.admin,f.task('sync',{range}),range);
+  const input={accountId,campaignId,expectedStatus:'ACTIVE',status:'PAUSED'};
+  const path='https://conectamos.app/api/marketing-ia/campaign-state';
+  const query=new URLSearchParams({campaignId,accountId});
+  const route=f.loader.load('app/api/marketing-ia/campaign-state/route.ts');
+  const reply=await route.POST(new Request(path,{method:'POST',headers:{origin:'https://conectamos.app','content-type':'application/json'},body:JSON.stringify({...input,requestId:randomUUID()})}));
+  assert.equal(reply.status,202);
+  assert.deepEqual(await reply.json(),{accountId,campaignId,confirmed:false});
+  const get=async()=>(await route.GET(new Request(`${path}?${query}`))).json();
+  assert.equal((await get()).campaign.status,'ACTIVE');
+  assert.equal((await f.store.marketingOverview(f.admin,first)).snapshot.objects[0].status,'ACTIVE');
+  state={...state,status:'PAUSED',effectiveStatus:'PAUSED'};
+  assert.equal((await get()).campaign.status,'PAUSED');
+  for(const range of [first,second]){
+    const view=await f.store.marketingOverview(f.admin,range);
+    assert.equal(view.snapshot.objects[0].effectiveStatus,'PAUSED');
+    assert.equal(view.snapshot.objects[1].effectiveStatus,'ACTIVE');
+    assert.equal(view.snapshot.insights[0].spendCop,60000);
+    assert.equal(view.snapshot.syncedAt,old);
+    assert.equal(view.integration.lastSyncedAt,old);
+  }
+  const audit=(await f.db.query('SELECT action,details FROM "MarketingAudit" WHERE details->>\'campaignId\'=$1 ORDER BY "createdAt"',[campaignId])).rows;
+  assert.deepEqual(audit.map(row=>row.action),['Cambio de campaña pendiente en Meta','Estado de campaña confirmado en Meta']);
+  assert.equal(audit[1].details.status,'PAUSED');
+  assert.equal(audit[1].details.accountId,accountId);
+  assert.equal(audit[1].details.businessId,metaEnv.MARKETING_META_BUSINESS_ID);
 });
 
 test('media bytes are durable, deduplicated per actor and shared only through an existing draft',async t=>{

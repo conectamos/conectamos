@@ -1,8 +1,8 @@
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import prisma from "./prisma";
-import { MarketingError, marketingActorKey, type MarketingActor, type MarketingGrantPermissions } from "./marketing-access";
-import { createMarketingMetaAdapter, MarketingMetaError, readMarketingMetaConfig, type MarketingMetaConfig, type MarketingMetaSnapshot } from "./marketing-meta";
+import { assertMarketingCapability, MarketingError, marketingActorKey, type MarketingActor, type MarketingGrantPermissions } from "./marketing-access";
+import { createMarketingMetaAdapter, marketingCampaignStateConfigured, MarketingMetaError, readMarketingMetaConfig, type MarketingCampaignChange, type MarketingCampaignResult, type MarketingCampaignState, type MarketingCampaignTarget, type MarketingMetaConfig, type MarketingMetaSnapshot } from "./marketing-meta";
 import { previewMarketingRules } from "./marketing-domain";
 import { analyzeMarketingSnapshot, marketingAiConfig } from "./marketing-ai";
 import { MARKETING_DAILY_LIMIT_COP, MARKETING_DEFAULT_RULES, type MarketingAnalysis, type MarketingAuditEntry, type MarketingDecision, type MarketingDraft, type MarketingDraftInput, type MarketingGrant, type MarketingOverview, type MarketingRange, type MarketingRules } from "./marketing-types";
@@ -88,6 +88,101 @@ async function readSnapshot(config: MarketingMetaConfig, range: MarketingRange) 
   return row.data;
 }
 
+const campaignConfirmed = "Estado de campaña confirmado en Meta";
+const campaignPending = "Cambio de campaña pendiente en Meta";
+
+async function withCampaignStates(config: MarketingMetaConfig, snapshot: MarketingMetaSnapshot | null) {
+  if (!snapshot) return null;
+  const states = await prisma.$queryRawUnsafe<MarketingCampaignState[]>(
+    `SELECT DISTINCT ON (details->>'campaignId') details->>'campaignId' AS id,details->>'status' AS status,
+      details->>'effectiveStatus' AS "effectiveStatus",details->>'observedAt' AS "observedAt"
+     FROM "MarketingAudit" WHERE action=$1 AND details->>'accountId'=$2 AND details->>'businessId'=$3
+      AND details->>'observedAt'>=$4 ORDER BY details->>'campaignId',details->>'observedAt' DESC,"MarketingAudit".id DESC`,
+    campaignConfirmed, config.adAccountId, config.businessId, snapshot.catalogueStartedAt ?? snapshot.syncedAt,
+  );
+  const byId = new Map(states.map(state => [state.id, state]));
+  return { ...snapshot, objects: snapshot.objects.map(item => {
+    const state = item.level === "campaign" ? byId.get(item.id) : undefined;
+    return state ? { ...item, status: state.status, effectiveStatus: state.effectiveStatus } : item;
+  }) };
+}
+
+function configuredCampaign(target: MarketingCampaignTarget) {
+  const config = readMarketingMetaConfig();
+  if (!config || config.adAccountId !== target.accountId) throw new MarketingError("La campaña no pertenece a la cuenta configurada de CONECTAMOS.", 409);
+  return config;
+}
+
+async function lockCampaign(db: Query, target: MarketingCampaignTarget) {
+  const [lock] = await db.$queryRawUnsafe<{ acquired: boolean }[]>(
+    'SELECT pg_try_advisory_xact_lock(hashtextextended($1,0::bigint)) AS acquired',
+    `conectamos:marketing:campaign:${target.accountId}:${target.campaignId}`,
+  );
+  if (!lock?.acquired) throw new MarketingError("Ya se está comprobando esta campaña. Consulta su estado en unos segundos.", 409);
+}
+
+function recordCampaign(db: Query, actor: MarketingActor, config: MarketingMetaConfig, state: MarketingCampaignState) {
+  return audit(db, actor, campaignConfirmed, { accountId: config.adAccountId, businessId: config.businessId,
+    campaignId: state.id, status: state.status, effectiveStatus: state.effectiveStatus, observedAt: state.observedAt });
+}
+
+async function latestCampaignAudit(db: Query, config: MarketingMetaConfig, campaignId: string) {
+  const [latest] = await db.$queryRawUnsafe<{ action: string; status: string; effectiveStatus: string | null; ageSeconds: number }[]>(
+    `SELECT action,details->>'status' AS status,details->>'effectiveStatus' AS "effectiveStatus",
+      EXTRACT(EPOCH FROM (now()-"createdAt"))::double precision AS "ageSeconds" FROM "MarketingAudit"
+     WHERE action IN ($1,$2) AND details->>'accountId'=$3 AND details->>'businessId'=$4 AND details->>'campaignId'=$5
+     ORDER BY "createdAt" DESC,id DESC LIMIT 1`, campaignConfirmed, campaignPending, config.adAccountId, config.businessId, campaignId,
+  );
+  return latest;
+}
+
+export async function marketingCampaignState(actor: MarketingActor, target: MarketingCampaignTarget) {
+  assertMarketingCapability(actor, "canManageAccess");
+  const config = configuredCampaign(target);
+  return prisma.$transaction(async tx => {
+    await lockCampaign(tx, target);
+    const latest = await latestCampaignAudit(tx, config, target.campaignId);
+    const state = await createMarketingMetaAdapter().campaignState(target);
+    const confirmed = latest?.action === campaignPending ? state.status === latest.status
+      : state.status !== latest?.status || state.effectiveStatus !== latest?.effectiveStatus;
+    if (confirmed) await recordCampaign(tx, actor, config, state);
+    return state;
+  }, { timeout: 15000 });
+}
+
+export async function changeMarketingCampaignState(actor: MarketingActor, task: Task, input: MarketingCampaignChange): Promise<MarketingCampaignResult> {
+  assertMarketingCapability(actor, "canManageAccess");
+  const config = configuredCampaign(input);
+  return prisma.$transaction(async tx => {
+    await lockCampaign(tx, input);
+    const adapter = createMarketingMetaAdapter();
+    if (!await beginTask(tx, actor, task)) {
+      // An idempotent replay may only observe the latest state in Meta.
+      const campaign = await adapter.campaignState(input);
+      return { outcome: campaign.status === input.status ? "confirmed" : "conflict", campaign } as const;
+    }
+    const pending = await latestCampaignAudit(tx, config, input.campaignId);
+    if (pending?.action === campaignPending && pending.ageSeconds < 60) {
+      const campaign = await adapter.campaignState(input);
+      if (campaign.status !== pending.status) {
+        await completeTask(tx, actor, task);
+        return { outcome: "pending" };
+      }
+      await recordCampaign(tx, actor, config, campaign);
+      const outcome = campaign.status === input.status ? "confirmed" : "conflict";
+      await completeTask(tx, actor, task);
+      return { outcome, campaign };
+    }
+    const result = await adapter.changeCampaignState(input);
+    if (result.outcome === "pending") {
+      await audit(tx, actor, campaignPending, { accountId: config.adAccountId, businessId: config.businessId,
+        campaignId: input.campaignId, status: input.status });
+    } else await recordCampaign(tx, actor, config, result.campaign);
+    await completeTask(tx, actor, task);
+    return result;
+  }, { timeout: 20000 });
+}
+
 const readRules = async (db: Query) => (await db.$queryRawUnsafe<{ rules: MarketingRules | null }[]>('SELECT rules FROM "MarketingSettings" WHERE id=1'))[0]?.rules ?? MARKETING_DEFAULT_RULES;
 const rulesHash = (rules: MarketingRules) => createHash("sha256")
   .update(JSON.stringify(Object.entries(rules).sort(([left], [right]) => left.localeCompare(right)))).digest("hex");
@@ -105,13 +200,14 @@ export async function marketingOverview(actor: MarketingActor, range: MarketingR
     integration: {
       status: meta ? "awaiting_sync" as const : "not_configured" as const,
       accountId: meta?.adAccountId ?? null, configured: Boolean(meta), lastSyncedAt: null, aiConfigured: Boolean(ai),
+      stateChangeConfigured: marketingCampaignStateConfigured(),
       message: meta ? "Sincroniza el periodo para consultar métricas de Meta." : "Falta vincular y configurar la cuenta publicitaria propia de CONECTAMOS.",
     },
   };
   if (!base.schemaReady) return base;
   const rules = await readRules(prisma);
   const [snapshot, drafts, records, simulations, sync, analyses, grants, evidence] = await Promise.all([
-    meta ? readSnapshot(meta, range) : null,
+    meta ? readSnapshot(meta, range).then(snapshot => withCampaignStates(meta, snapshot)) : null,
     prisma.$queryRawUnsafe<DraftRow[]>('SELECT * FROM "MarketingDraft" ORDER BY "updatedAt" DESC,id LIMIT 100'),
     prisma.$queryRawUnsafe<(Omit<MarketingAuditEntry, "createdAt"> & { createdAt: Date })[]>('SELECT id,actor,action,"createdAt" FROM "MarketingAudit" ORDER BY "createdAt" DESC,id LIMIT 50'),
     meta ? prisma.$queryRawUnsafe<{ auditedAt: Date; decisions: MarketingDecision[] }[]>(
