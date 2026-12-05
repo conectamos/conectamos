@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hookProbe, workspaceSectionProbe } from "./helpers/crm-ui-harness.mjs";
+import { hookProbe, workspaceConversationProbe, workspaceSectionProbe } from "./helpers/crm-ui-harness.mjs";
 
 const chatId = "11111111-1111-4111-8111-111111111111";
 const originalDraft = {
@@ -15,17 +15,52 @@ test("invitation dropdown loads on demand and sends once when choosing a configu
   const selected = [];
   const probe = hookProbe("app/dashboard/crm/store-invitation.tsx", {
     unavailableReason: null,
-    loadChoices: async () => { loads++; return [{ id: 2, nombre: "Sede de prueba" }]; },
+    loadChoices: async () => { loads++; return [{ id: 2, nombre: "Sede Centro" }, { id: 7, nombre: "Sede Norte" }, { id: 9, nombre: "Sede Sur" }]; },
     onInvite: id => selected.push(id),
   });
-  assert.match(probe.html(), /INVITAR A TIENDA/);
+  const triggers = () => probe.nodes(node => node.props?.["aria-label"] === "Invitar a tienda");
+  const menus = () => probe.nodes(node => node.props?.["aria-label"] === "Seleccionar sede");
+  assert.equal(triggers().length, 1);
+  assert.equal(menus().length, 0);
   assert.equal(loads, 0);
   await probe.click("INVITAR A TIENDA");
   assert.equal(loads, 1);
+  assert.equal(triggers().length, 1);
+  assert.equal(menus().length, 1);
+  assert.deepEqual(probe.nodes(node => node.type === "li").map(node => node.key), ["2", "7", "9"]);
   assert.deepEqual(selected, []);
-  await probe.click("Sede de prueba");
-  assert.deepEqual(selected, [2]);
-  assert.doesNotMatch(probe.html(), /Sede de prueba/);
+  await probe.click("Sede Norte");
+  assert.deepEqual(selected, [7]);
+  assert.equal(triggers().length, 1);
+  assert.equal(menus().length, 0);
+});
+
+test("chat switches keep a single invitation control and give its siblings distinct React keys", async t => {
+  const probe = workspaceConversationProbe();
+  t.after(() => probe.dispose());
+  await probe.advance(250);
+  const invitations = () => probe.nodes(node => typeof node.props?.onInvite === "function");
+  assert.equal(invitations().length, 0);
+
+  let previousKeys;
+  for (const detail of [probe.first, probe.second, probe.third, probe.first]) {
+    probe.select(detail);
+    await probe.advance();
+    const currentInvitations = invitations();
+    assert.equal(currentInvitations.length, 1);
+    const [actions] = probe.nodes(node => node.props?.["aria-label"] === "Acciones del chat");
+    const keys = actions.props.children.map(child => child?.key).filter(key => key != null);
+    assert.equal(new Set(keys).size, keys.length, "the invitation and adjacent chat actions must reconcile independently");
+    const invitationKey = currentInvitations[0].key;
+    const moreActionsKey = actions.props.children.find(child => child?.type === "details").key;
+    assert.ok(invitationKey);
+    assert.ok(moreActionsKey);
+    if (previousKeys) {
+      assert.notEqual(invitationKey, previousKeys.invitationKey);
+      assert.notEqual(moreActionsKey, previousKeys.moreActionsKey);
+    }
+    previousKeys = { invitationKey, moreActionsKey };
+  }
 });
 
 test("store invitation sends the selected ID to the active chat and preserves its original draft", async () => {

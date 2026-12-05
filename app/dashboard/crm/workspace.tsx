@@ -703,8 +703,8 @@ export default function CrmWorkspace({ actor, canAccessInternal = false }: { act
                   setShowContact(true);
                   setTimeout(() => { if (selectedRef.current === selected) document.getElementById("crm-contact-panel")?.querySelector<HTMLButtonElement>("button")?.focus(); }, 0);
                 }}><DashboardIcon name="user" />Ficha</Button>
-                <StoreInvitation key={selected} unavailableReason={invitationUnavailable} loadChoices={loadStoreInvitations} onInvite={sedeId => void send(false, false, { conversationId: selected, sedeId })} />
-                <details key={selected} ref={chatMenu} className={styles.chatMenu} onKeyDown={event => {
+                <StoreInvitation key={`store-invitation:${selected}`} unavailableReason={invitationUnavailable} loadChoices={loadStoreInvitations} onInvite={sedeId => void send(false, false, { conversationId: selected, sedeId })} />
+                <details key={`chat-menu:${selected}`} ref={chatMenu} className={styles.chatMenu} onKeyDown={event => {
                   if (event.key !== "Escape" || !event.currentTarget.open || event.currentTarget.querySelector("dialog[open]")) return;
                   event.preventDefault();
                   closeChatMenu();
