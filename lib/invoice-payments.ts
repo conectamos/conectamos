@@ -457,6 +457,78 @@ export function restoreAdministrativeInvoice(id: number, value: unknown, session
   return changeAdministrativeInvoice(id, value, "RESTORE", session);
 }
 
+function paymentEditSnapshot(payment: {
+  id: number; date: Date; amount: DecimalLike; reference: string | null;
+  mode: string; balanceBefore: DecimalLike; balanceAfter: DecimalLike;
+}) {
+  return { id: payment.id, date: payment.date.toISOString().slice(0, 10),
+    amount: storedCents(payment.amount) / 100, reference: payment.reference, mode: payment.mode,
+    balanceBefore: storedCents(payment.balanceBefore) / 100, balanceAfter: storedCents(payment.balanceAfter) / 100 };
+}
+
+export async function editAdministrativeInvoicePayment(id: number, paymentId: number, value: unknown, session: InvoiceSession | null) {
+  assertInvoicePaymentsAccess(session);
+  const body = record(value, ["requestId", "version", "date", "amount", "reference"]);
+  if (typeof body.version !== "number" || !Number.isSafeInteger(body.version) || body.version < 1) {
+    throw new InvoicePaymentsError("Actualiza la factura antes de editar el abono.");
+  }
+  const key = requestId(body.requestId);
+  const date = validDate(body.date, "La fecha del pago");
+  const cents = moneyCents(body.amount, "El abono");
+  const reference = inputText(body.reference, "La referencia del pago", 200, true) || null;
+  const action = "EDIT_PAYMENT";
+  const requestHash = digest({ action, id, paymentId, version: body.version, date: body.date, cents, reference });
+  const creator = actor(session);
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: number }>>`SELECT "id" FROM "FacturaAdministrativa" WHERE "id" = ${id} FOR UPDATE`;
+      if (!locked.length) throw new InvoicePaymentsError("Factura no encontrada.", 404, "NOT_FOUND");
+      const previous = await tx.invoiceAdminEvent.findUnique({ where: { requestId: key } });
+      if (previous) return replayResult(previous.requestHash, requestHash, previous.responseSnapshot);
+      const invoice = await tx.facturaAdministrativa.findUniqueOrThrow({ where: { id }, include: { _count: { select: { payments: true } } } });
+      if (invoice.deletedAt) throw new InvoicePaymentsError("La factura está eliminada. Restáurala para editar el abono.", 409, "INVOICE_DELETED");
+      if (invoice.version !== body.version) throw new InvoicePaymentsError("La factura cambió. Actualiza y revisa el abono antes de guardar.", 409, "STALE_VERSION");
+      const payment = await tx.pagoFacturaAdministrativa.findFirst({ where: { id: paymentId, invoiceId: id } });
+      if (!payment) throw new InvoicePaymentsError("Abono no encontrado en esta factura.", 404, "PAYMENT_NOT_FOUND");
+
+      const before = invoiceDto(invoice);
+      const total = storedCents(invoice.amount);
+      // Preserve any legacy paid amount that has no individual payment row.
+      const recorded = storedCents(payment.amount);
+      const otherPaid = storedCents(invoice.paidAmount) - recorded;
+      if (otherPaid < 0) throw new InvoicePaymentsError("El saldo registrado requiere revisión.", 503, "INVALID_STORED_BALANCE");
+      const available = total - otherPaid;
+      if (cents > available) throw new InvoicePaymentsError("El abono corregido supera el saldo disponible para este pago.", 409, "OVERPAYMENT");
+      const remaining = available - cents;
+      const paymentBefore = paymentEditSnapshot(payment);
+      const updatedPayment = await tx.pagoFacturaAdministrativa.update({
+        where: { id: payment.id },
+        data: { date, reference, ...(cents === recorded ? {} : {
+          amount: decimal(cents), balanceBefore: decimal(available), balanceAfter: decimal(remaining),
+          mode: remaining === 0 ? payment.mode : "partial",
+        }) },
+      });
+      const paidDate = remaining === 0 ? await completedInvoicePaidDate(tx, id, total) : null;
+      const updated = await tx.facturaAdministrativa.update({ where: { id }, data: {
+        paidAmount: decimal(otherPaid + cents), paidDate,
+        status: remaining === 0 ? "PAGADA" : "PENDIENTE", version: { increment: 1 },
+      } });
+      const after = invoiceDto(updated, invoice._count.payments);
+      const response = { invoice: after };
+      await tx.invoiceAdminEvent.create({ data: { invoiceId: id, action, requestId: key,
+        requestHash, snapshot: { before, after, payment: { before: paymentBefore, after: paymentEditSnapshot(updatedPayment) } },
+        responseSnapshot: response, ...creator } });
+      return { ...response, replayed: false };
+    }, { timeout: 15_000 });
+  } catch (error) {
+    if (!uniqueConflict(error)) throw error;
+    const previous = await prisma.invoiceAdminEvent.findUnique({ where: { requestId: key } });
+    if (previous) return replayResult(previous.requestHash, requestHash, previous.responseSnapshot);
+    throw new InvoicePaymentsError("No fue posible confirmar este intento. Reintenta con los mismos datos.", 409, "IDEMPOTENCY_CONFLICT");
+  }
+}
+
 export async function recordAdministrativeInvoicePayment(id: number, value: unknown, session: InvoiceSession | null, receiptFile?: InvoiceReceiptFile) {
   assertInvoicePaymentsAccess(session);
   const input = parseAdministrativePayment(value, id);

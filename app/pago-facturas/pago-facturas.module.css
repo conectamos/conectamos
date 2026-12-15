@@ -163,6 +163,7 @@
 .paymentHistory li { padding: 18px 0; border-bottom: 1px solid #e2e8f0; }
 .paymentHistory li:last-child { border-bottom: 0; }
 .paymentHistory li > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 14px; }
+.paymentHistory li > .paymentHistoryActions { flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 0 16px; margin-top: 12px; }
 .paymentHistory strong { font-size: 16px; font-variant-numeric: tabular-nums; }
 .paymentHistory p { margin-top: 8px; color: #475569; font-size: 14px; overflow-wrap: anywhere; }
 .paymentHistory small { display: block; margin-top: 8px; color: #64748b; font-size: 12px; line-height: 1.5; }
@@ -181,6 +182,9 @@
 .savedReceipt > span { min-width: 0; font-size: 12px; overflow-wrap: anywhere; color: #475569; }
 .savedReceipt a { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; font-size: 13px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .attachmentContext { padding: 20px 24px 16px; color: #475569; font-size: 14px; line-height: 1.5; }
+.paymentForm .attachmentContext { padding-top: 0; }
+.attachmentContext .savedReceipt { display: flex; justify-content: space-between; align-items: center; gap: 0 12px; }
+.paymentForm .attachmentContext p { overflow-wrap: anywhere; }
 .attachmentContext p + p { margin-top: 10px; font-size: 12px; }
 .shell :is(button, input, select, a, summary, [tabindex]):focus-visible { outline: 3px solid #e30613; outline-offset: 3px; }
 .shell button:disabled { opacity: .55; cursor: not-allowed; }

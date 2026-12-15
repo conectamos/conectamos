@@ -187,7 +187,7 @@ export function database(seed = {}, options = {}) {
           const before = clone(row);
           ctx.undo.push(() => Object.assign(row, before));
           for (const [field, value] of Object.entries(data)) row[field] = value && typeof value === "object" && "increment" in value ? row[field] + value.increment : clone(value);
-          row.updatedAt = new Date();
+          if (table !== "pagoFacturaAdministrativa") row.updatedAt = new Date();
           return clone(row);
         },
         upsert: async ({ where, create, update }) => {

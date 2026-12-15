@@ -39,11 +39,21 @@ CREATE INDEX IF NOT EXISTS "FacturaAdministrativa_deletedAt_date_status_id_idx" 
 CREATE INDEX IF NOT EXISTS "FacturaAdministrativa_deletedAt_status_dueDate_idx" ON "FacturaAdministrativa" ("deletedAt", "status", "dueDate");
 CREATE TABLE IF NOT EXISTS "InvoiceAdminEvent" (
  "id" SERIAL PRIMARY KEY, "invoiceId" INTEGER NOT NULL REFERENCES "FacturaAdministrativa" ("id") ON DELETE RESTRICT,
- "action" TEXT NOT NULL CHECK ("action" IN ('EDIT', 'DELETE', 'RESTORE')),
+ "action" TEXT NOT NULL CHECK ("action" IN ('EDIT', 'DELETE', 'RESTORE', 'EDIT_PAYMENT')),
  "requestId" TEXT NOT NULL, "requestHash" TEXT NOT NULL, "snapshot" JSONB NOT NULL, "responseSnapshot" JSONB NOT NULL,
  "createdById" INTEGER NOT NULL, "createdByProfileId" INTEGER, "createdBy" TEXT NOT NULL,
  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+DO $invoice_admin_payment_edit$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint
+   WHERE conrelid = '"InvoiceAdminEvent"'::regclass AND conname = 'InvoiceAdminEvent_action_check'
+    AND strpos(pg_get_constraintdef(oid), 'EDIT_PAYMENT') > 0) THEN
+  ALTER TABLE "InvoiceAdminEvent" DROP CONSTRAINT IF EXISTS "InvoiceAdminEvent_action_check";
+  ALTER TABLE "InvoiceAdminEvent" ADD CONSTRAINT "InvoiceAdminEvent_action_check"
+   CHECK ("action" IN ('EDIT', 'DELETE', 'RESTORE', 'EDIT_PAYMENT'));
+ END IF;
+END $invoice_admin_payment_edit$;
 CREATE UNIQUE INDEX IF NOT EXISTS "InvoiceAdminEvent_requestId_key" ON "InvoiceAdminEvent" ("requestId");
 CREATE INDEX IF NOT EXISTS "InvoiceAdminEvent_invoiceId_createdAt_id_idx" ON "InvoiceAdminEvent" ("invoiceId", "createdAt", "id");
 CREATE TABLE IF NOT EXISTS "PagoFacturaAdministrativa" (

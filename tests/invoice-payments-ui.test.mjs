@@ -136,6 +136,26 @@ function harness({ invoices = [invoice(1)], providers: seededProviders, postOutc
           if (outcome === "commit-network") throw new Error("Connection lost after attachment commit");
           return result({ invoice: saved });
         }
+        if (options.method === "PATCH" && url.pathname.includes("/payments/")) {
+          if (saved.deletedAt) return result({ error: "La factura está eliminada.", code: "INVOICE_DELETED" }, 409);
+          if (saved.version !== body.version) return result({ error: "La factura cambió. Actualiza sus datos.", code: "STALE_VERSION" }, 409);
+          const payment = saved.payments.find((item) => String(item.id) === url.pathname.split("/")[5]);
+          const change = Math.round(body.amount * 100) - Math.round(payment.amount * 100);
+          const newBalance = Math.round(saved.balance * 100) - change;
+          if (newBalance < 0) return result({ error: "Supera el saldo disponible.", code: "OVERPAYMENT" }, 409);
+          Object.assign(payment, { amount: body.amount, date: body.date, reference: body.reference });
+          saved.paidAmount = (Math.round(saved.paidAmount * 100) + change) / 100;
+          saved.balance = newBalance / 100;
+          saved.status = newBalance === 0 ? "PAGADA" : "PENDIENTE";
+          saved.paidDate = newBalance === 0 ? saved.payments.map((item) => item.date).sort().at(-1) : null;
+          saved.version++;
+          const summary = structuredClone(saved);
+          delete summary.payments;
+          const payload = { invoice: summary };
+          replay.set(body.requestId, payload);
+          if (outcome === "commit-network") throw new Error("Connection lost after payment edit");
+          return result(payload);
+        }
         if (saved.version !== body.version) return result({ error: "La factura cambió. Actualiza sus datos.", code: "STALE_VERSION" }, 409);
         if(options.method==="DELETE"){saved.deletedAt="2026-11-16T18:00:00Z";saved.version++;}
         else if(options.method==="PATCH"){
@@ -920,4 +940,79 @@ test("a concurrent receipt attachment cannot be replaced and refreshed history e
   await ui.submit(); assert.match(textOf(ui.find("dialog")), /ya tiene comprobante/); assert.match(textOf(ui.find("dialog")), /seleccionado\.pdf/);
   await ui.click(ui.find("button", "Actualizar factura y revisar")); assert.equal(ui.find("button", "Guardar comprobante").props.disabled, true); assert.equal(ui.field("Comprobante PDF").props.disabled, true);
   await ui.click(ui.find("button", "Volver al historial")); assert.match(textOf(ui.find("dialog")), /guardado-por-otro-admin\.pdf/); assert.doesNotMatch(textOf(ui.find("dialog")), /Adjuntar PDF/); assert.equal(ui.data[0].paymentCount, 1); assert.equal(ui.data[0].payments[0].receipt.id, "existing-receipt"); ui.unmount();
+});
+
+test("editing an existing payment refreshes its invoice and preserves the PDF and original registration", async () => {
+  const payment = { id: 7, date: "2026-11-10", amount: 1000, reference: "Original", receipt: { id: "receipt-7", filename: "original.pdf", size: 240 }, createdBy: "Administración original", createdAt: "2026-11-10T17:00:00Z" };
+  const ui = harness({ invoices: [invoice(1, { balance: 0, paidAmount: 1000, status: "PAGADA", paidDate: payment.date, paymentCount: 1, payments: [payment] })] });
+  await ui.settle();
+  await ui.selectTab("paid");
+  await ui.openDetail();
+  const initialFocusCount = ui.dialogs.titleFocused;
+  await ui.click(ui.find("button", "Editar abono"));
+  assert.equal(textOf(ui.find("h2", "Editar abono")), "Editar abono");
+  assert.equal(ui.dialogs.titleFocused, initialFocusCount + 1);
+  assert.equal(ui.field("Fecha del pago").props.value, payment.date);
+  assert.equal(ui.field("Valor del abono (COP)").props.value, "1.000");
+  assert.equal(ui.field("Referencia o comprobante (opcional)").props.value, payment.reference);
+  assert.equal(ui.byLabel("Descargar comprobante PDF del pago 7").props.href, "/api/pago-facturas/1/payments/7/receipt");
+
+  await ui.setControl("Valor del abono (COP)", "1.100,25");
+  await ui.submit();
+  assert.match(textOf(ui.find("dialog")), /no superar \$ 1\.000/);
+  assert.equal(ui.calls.some((call) => call.method === "PATCH"), false);
+
+  await ui.setControl("Fecha del pago", "2026-11-12");
+  await ui.setControl("Valor del abono (COP)", "700,25");
+  await ui.setControl("Referencia o comprobante (opcional)", "Ref. corregida");
+  assert.match(textOf(ui.find("dialog")), /Saldo después del cambio\$ 299,75/);
+  await ui.submit();
+
+  const write = ui.calls.find((call) => call.method === "PATCH");
+  assert.equal(write.path, "/api/pago-facturas/1/payments/7");
+  const { requestId, ...payload } = write.body;
+  assert.ok(requestId);
+  assert.deepEqual(payload, { version: 1, date: "2026-11-12", amount: 700.25, reference: "Ref. corregida" });
+  assert.deepEqual(ui.data[0].payments, [{ ...payment, date: payload.date, amount: payload.amount, reference: payload.reference }]);
+  assert.equal(ui.data[0].status, "PENDIENTE");
+  assert.match(textOf(ui.find("dialog")), /Historial de pagos \(1\).*Abono actualizado.*Ref\. corregida.*Registrado por Administración original/);
+  assert.equal(ui.dialogs.titleFocused, initialFocusCount + 2);
+  assertCount(ui, "pending", 1);
+  assertCount(ui, "paid", 0);
+  assertSummary(ui, 1000, 700.25, 299.75);
+  ui.unmount();
+});
+
+test("payment edit requires the latest version and replays the identical request after an uncertain result", async () => {
+  const payment = { id: 7, date: "2026-11-10", amount: 400, reference: "Original", createdBy: "Administración original", createdAt: "2026-11-10T17:00:00Z" };
+  const ui = harness({ invoices: [invoice(1, { balance: 600, paidAmount: 400, paymentCount: 1, payments: [payment] })], postOutcomes: [null, "commit-network"] });
+  await ui.settle();
+  await ui.invoiceAction("delete");
+  assert.doesNotMatch(textOf(ui.find("dialog")), /Editar abono/);
+  await ui.click(ui.find("button", "Cancelar"));
+  await ui.openDetail();
+  await ui.click(ui.find("button", "Editar abono"));
+  await ui.setControl("Valor del abono (COP)", "500");
+  ui.data[0].version++;
+  await ui.submit();
+  assert.equal(ui.find("button", "Guardar cambios").props.disabled, true);
+  assert.equal(ui.field("Valor del abono (COP)").props.disabled, true);
+  await ui.click(ui.find("button", "Actualizar factura y revisar"));
+  assert.equal(ui.field("Valor del abono (COP)").props.value, "500");
+  await ui.submit();
+  assert.equal(ui.find("button", "Volver al historial").props.disabled, true);
+  assert.equal(ui.field("Fecha del pago").props.disabled, true);
+  assert.match(textOf(ui.find("dialog")), /Reintentar edición/);
+  await ui.submit();
+
+  const writes = ui.calls.filter((call) => call.method === "PATCH");
+  assert.equal(writes.length, 3);
+  assert.equal(writes[1].body.version, 2);
+  assert.notEqual(writes[0].body.requestId, writes[1].body.requestId);
+  assert.deepEqual(writes[1].body, writes[2].body);
+  assert.equal(ui.data[0].version, 3);
+  assert.equal(ui.data[0].paymentCount, 1);
+  assert.equal(ui.data[0].balance, 500);
+  assert.match(textOf(ui.find("dialog")), /Saldo\$ 500.*Abono actualizado.*\$ 500/);
+  ui.unmount();
 });
