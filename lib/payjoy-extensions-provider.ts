@@ -1,9 +1,9 @@
 import "server-only";
 
 /**
- * Contract observed in PayJoy Pay's public application on 2026-10-27:
+ * Contract checked against PayJoy Pay's public application on 2026-12-15:
  * https://pay.payjoy.com/extensions/device/{deviceTag}
- * /config.js and /js/main.cc406e9a.js. This is a separate service from Retail.
+ * /config.js and /js/main.d83ecde9.js. This is a separate service from Retail.
  * Tokens live only in the current server call. Only options GETs retry, up to
  * three attempts as observed in the portal; authentication and writes never do.
  */
@@ -181,7 +181,9 @@ function parseOptions(response: Record<string, unknown>): PayJoyExtensionOption[
     throw new PayJoyExtensionsProviderError("INVALID_RESPONSE");
   }
   const ids = new Set<string>();
-  return response.options.map((value) => {
+  // Match the portal: country exclusions are hidden. Other denied offers
+  // remain visible with the provider's reason and cannot be submitted.
+  return response.options.filter(value => record(value)?.reasonsKey !== "Not available in this country").map((value) => {
     const option = record(value);
     const extensionType = text(option?.extensionType, 80);
     const extensionTime = option?.minTime;

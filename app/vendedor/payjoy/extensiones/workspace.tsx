@@ -10,7 +10,7 @@ import type { PayJoyExtensionOperationView as Operation, PayJoyLocalDevice as De
 import styles from "./extensions.module.css";
 
 const API = "/api/payjoy/extensiones";
-const MANUAL_LOOKUP_ERRORS = ["DEVICE_UNRESOLVED", "MISSING_DEVICE_TAG"];
+const MANUAL_LOOKUP_ERRORS = ["DEVICE_UNRESOLVED", "MISSING_DEVICE_TAG", "RETAIL_AUTH", "CONFIG"];
 const STEPS = ["Buscar equipo", "Elegir extensión", "Confirmar"];
 const STATUS_LABELS: Record<string, string> = {
   PREPARANDO: "Consultando PayJoy", LISTA: "Lista para revisar", SIN_OPCIONES: "Sin opciones disponibles",
@@ -30,16 +30,34 @@ function formatDate(value: string | null) {
     : "No informado";
 }
 function duration(hours: number) { return `${hours.toLocaleString("es-CO")} ${hours === 1 ? "hora" : "horas"}`; }
-function optionTitle(option: Operation["options"][number]) { return `Extensión de ${duration(option.extensionTime)}`; }
+type ExtensionOption = Operation["options"][number];
+function optionTitle(option: ExtensionOption, compact = false) {
+  if (option.extensionType === "align_to_salary_pay_date") return "Esperar hasta el día de tu pago";
+  if (compact || option.extensionType === "customer_voluntary_short" || option.extensionType === "customer_voluntary_long") return duration(option.extensionTime);
+  return `Extensión de ${duration(option.extensionTime)}`;
+}
+function unavailableReason(option: ExtensionOption) {
+  if (option.extensionType === "align_to_salary_pay_date"
+    && option.reason === "Only available on days: 12, 13, 14, 27, 28 and 29 of month") return "Disponible 3 días antes del día de pago";
+  if (option.reason === "It has been applied in this payment period") return "Ya se usó en este período de pago.";
+  return option.reason;
+}
+function manualDeviceTag(value: string) {
+  const input = value.trim();
+  const tag = input.match(/^https:\/\/pay\.payjoy\.com\/extensions\/device\/([Dd][A-Za-z0-9]{5,31})\/?$/)?.[1] ?? input;
+  return /^[Dd][A-Za-z0-9]{5,31}$/.test(tag) ? tag.toUpperCase() : "";
+}
 function maskedImei(imei: string) { return imei.length > 4 ? `•••• ${imei.slice(-4)}` : "••••"; }
-function optionCategory(type: string) {
+function optionCategory(option: ExtensionOption) {
+  if (option.extensionType === "customer_voluntary_long" && option.extensionTime === 24) return "Mover mi fecha de pago un día";
   const categories: Record<string, string> = {
     payment_processor_outage: "Extensión de emergencia",
     local_disruptions: "Extensión de emergencia",
+    customer_voluntary_short: "Un poco más de tiempo para pagar",
     customer_voluntary_long: "Extensión a solicitud del cliente",
     align_to_salary_pay_date: "Ajuste a la fecha de pago del salario",
   };
-  return categories[type] || "Extensión informada por PayJoy";
+  return categories[option.extensionType] || "Extensión informada por PayJoy";
 }
 function Status({ value }: { value: string }) {
   const tone = value === "EXITOSA" ? styles.positive : ["INDETERMINADA", "RECHAZADA", "ERROR"].includes(value) ? styles.warning : "";
@@ -47,11 +65,11 @@ function Status({ value }: { value: string }) {
 }
 function OptionDetails({ option }: { option: Operation["options"][number] }) {
   return <dl className={styles.optionDetails}>
-    <div><dt>Tipo de extensión</dt><dd>{optionCategory(option.extensionType)}</dd></div>
+    <div><dt>Tipo de extensión</dt><dd>{optionCategory(option)}</dd></div>
     {typeof option.details.extensionsRemaining === "number" && <div><dt>Extensiones restantes</dt><dd>{option.details.extensionsRemaining}</dd></div>}
     {typeof option.details.extensionsMax === "number" && <div><dt>Máximo informado</dt><dd>{option.details.extensionsMax}</dd></div>}
     {typeof option.details.extensionsNextAvailableDate === "string" && <div><dt>Próxima disponibilidad</dt><dd>{formatDate(option.details.extensionsNextAvailableDate)}</dd></div>}
-    {!option.available && option.reason && <div><dt>Motivo informado por PayJoy</dt><dd>{option.reason}</dd></div>}
+    {!option.available && option.reason && <div><dt>Motivo informado por PayJoy</dt><dd>{unavailableReason(option)}</dd></div>}
   </dl>;
 }
 
@@ -136,11 +154,11 @@ export default function PayJoyExtensionsWorkspace({ canManage, session, navigati
     : !validReason ? "Selecciona el motivo de la extensión para continuar." : null;
   const needsManualIdentifier = operation?.status === "ERROR" && MANUAL_LOOKUP_ERRORS.includes(operation.errorCode || "");
   const hasDeviceConflict = operation?.errorCode === "DEVICE_ASSOCIATION_CONFLICT";
-  const retryInput = operation?.deviceTag
-    ? { deviceTag: operation.deviceTag }
-    : operation?.imei && selectedDevice !== null && devices?.some(item => item.registroId === selectedDevice && item.imei === operation.imei)
-      ? { registroId: selectedDevice }
-      : null;
+  const retryInput = operation?.registroId ? { registroId: operation.registroId }
+    : operation?.deviceTag ? { deviceTag: operation.deviceTag }
+      : operation?.imei && selectedDevice !== null && devices?.some(item => item.registroId === selectedDevice && item.imei === operation.imei)
+        ? { registroId: selectedDevice }
+        : null;
   const success = operation?.status === "EXITOSA" && operation.result?.success && operation.result.status === "GRANTED"
     && operation.result.newValidThrough && Number.isFinite(Date.parse(operation.result.newValidThrough)) ? operation.result : null;
   const optionsChecked = Boolean(operation?.deviceTag && !["PREPARANDO", "ERROR"].includes(operation.status));
@@ -206,19 +224,20 @@ export default function PayJoyExtensionsWorkspace({ canManage, session, navigati
     } catch (cause) { setError(cause instanceof RequestError ? cause.message : "No se pudo conectar con CONECTAMOS. Conservamos la cédula para reintentar."); }
     finally { mutationLock.current = false; setBusy(null); }
   }
-  async function prepare(input: { registroId?: number; deviceTag?: string }, fresh = false) {
+  async function prepare(input: { registroId?: number; deviceTag?: string }) {
     if (mutationLock.current) return;
-    if (input.deviceTag !== undefined && !/^D[A-Z0-9]{5,31}$/.test(input.deviceTag)) { setFieldError("device"); setError("Escribe el identificador PayJoy que comienza con D y contiene entre 6 y 32 letras o números."); return; }
+    if (input.deviceTag !== undefined && !/^D[A-Z0-9]{5,31}$/.test(input.deviceTag)) { setFieldError("device"); setError("Escribe un código PayJoy que empiece con D o pega el enlace de extensiones de pay.payjoy.com."); return; }
     const signature = JSON.stringify(input);
-    if (fresh || prepareAttempt.current?.signature !== signature) prepareAttempt.current = { signature, key: crypto.randomUUID() };
+    if (prepareAttempt.current?.signature !== signature) prepareAttempt.current = { signature, key: crypto.randomUUID() };
     mutationLock.current = true; version.current += 1;
     setBusy("preparar"); setError(""); setFieldError(null); clearSelection();
     try {
       const data = await post<{ operation: Operation }>({ action: "preparar", idempotencyKey: prepareAttempt.current.key, ...input });
       if (!data.operation?.id) throw new RequestError("No se pudo recuperar la consulta. Reintenta con el mismo dispositivo.");
+      prepareAttempt.current = null;
       showOperation(data.operation);
     } catch (cause) {
-      if (cause instanceof RequestError && [...MANUAL_LOOKUP_ERRORS, "CONFIG"].includes(cause.code)) setManual(true);
+      if (cause instanceof RequestError && MANUAL_LOOKUP_ERRORS.includes(cause.code)) setManual(true);
       setError(cause instanceof RequestError ? cause.message : "No se pudo recuperar la consulta. Reintenta con el mismo dispositivo; conservaremos el intento.");
     } finally { mutationLock.current = false; setBusy(null); }
   }
@@ -298,10 +317,10 @@ export default function PayJoyExtensionsWorkspace({ canManage, session, navigati
               </label>)}</fieldset>}
               {devices.length > 0 && <button className={`${styles.button} ${styles.primary} ${styles.full}`} disabled={selectedDevice === null || Boolean(busy)} onClick={() => { if (selectedDevice !== null) void prepare({ registroId: selectedDevice }); }}>{busy === "preparar" && !manual ? "Consultando PayJoy…" : "Consultar extensiones del equipo"}<DashboardIcon name="arrow" /></button>}
             </div>}
-            </> : <form id="payjoy-manual" className={styles.searchForm} onSubmit={event => { event.preventDefault(); void prepare({ deviceTag: deviceTag.trim().toUpperCase() }); }}>
-                <label htmlFor="payjoy-device-tag">Código del dispositivo PayJoy</label>
-                <input id="payjoy-device-tag" ref={manualInput} value={deviceTag} maxLength={32} autoComplete="off" autoCapitalize="characters" spellCheck={false} disabled={Boolean(busy)} onChange={event => setDeviceTag(event.target.value.toUpperCase())} aria-invalid={fieldError === "device"} aria-describedby={fieldError === "device" ? "payjoy-error" : "device-help"} />
-                <small id="device-help">El código empieza con D.</small>
+            </> : <form id="payjoy-manual" className={styles.searchForm} onSubmit={event => { event.preventDefault(); void prepare({ deviceTag: manualDeviceTag(deviceTag) }); }}>
+                <label htmlFor="payjoy-device-tag">Código o enlace de extensiones PayJoy</label>
+                <input id="payjoy-device-tag" ref={manualInput} value={deviceTag} autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={Boolean(busy)} onChange={event => setDeviceTag(event.target.value)} aria-invalid={fieldError === "device"} aria-describedby={fieldError === "device" ? "payjoy-error" : "device-help"} />
+                <small id="device-help">Escribe el código que empieza con D o pega el enlace de PayJoy.</small>
                 <button className={`${styles.button} ${styles.primary}`} disabled={Boolean(busy)} type="submit">{busy === "preparar" && manual ? "Consultando PayJoy…" : "Consultar opciones"}</button>
               </form>}
             {!manual && <details className={`${styles.rules} ${styles.lookupRules}`}><summary><DashboardIcon name="document-search" />Cómo funciona la consulta<DashboardIcon name="chevron" /></summary><div className={styles.notice}><p>La búsqueda por cédula revisa los registros de <strong>CONECTAMOS</strong> a los que tienes acceso. No es un listado completo de dispositivos en PayJoy. Las opciones de extensión se consultan en PayJoy para el equipo seleccionado.</p></div></details>}
@@ -320,7 +339,7 @@ export default function PayJoyExtensionsWorkspace({ canManage, session, navigati
                 </div>
               </div>
               <dl className={styles.successDetails}>
-                <div><dt>Extensión aplicada</dt><dd>{operation.selectedOption ? duration(operation.selectedOption.extensionTime) : "No informada"}</dd></div>
+                <div><dt>Extensión aplicada</dt><dd>{operation.selectedOption ? optionTitle(operation.selectedOption, true) : "No informada"}</dd></div>
                 <div><dt>Motivo</dt><dd>{selectedReasonLabel || "Sin motivo informado"}</dd></div>
                 <div><dt>Dispositivo PayJoy</dt><dd className={styles.mono}>{operation.deviceTag || "No informado"}</dd></div>
                 <div><dt>IMEI</dt><dd className={styles.mono}>{operation.imei ? maskedImei(operation.imei) : "No informado"}</dd></div>
@@ -339,8 +358,9 @@ export default function PayJoyExtensionsWorkspace({ canManage, session, navigati
               {needsManualIdentifier && <button className={styles.button} disabled={Boolean(busy)} onClick={() => changeSearchMethod(true, true)}><DashboardIcon name="barcode" />Ingresar identificador del dispositivo</button>}
               {hasDeviceConflict && <p className={styles.historyHelp} role="status">Solicita al administrador que revise la asociación entre cliente y dispositivo antes de continuar.</p>}
               {operation.status === "SIN_OPCIONES" && <div className={styles.empty}><DashboardIcon name="clock" /><h3>Sin extensiones disponibles</h3><p>PayJoy no ofrece una opción disponible para este equipo en esta consulta.</p></div>}
-              {["ERROR", "SIN_OPCIONES", "RECHAZADA"].includes(operation.status) && retryInput && !needsManualIdentifier && !hasDeviceConflict && <button className={styles.button} disabled={Boolean(busy)} onClick={() => void prepare(retryInput, true)}><DashboardIcon name="refresh" />Consultar nuevamente</button>}
-              {operation.status === "EXPIRADA" && <div className={styles.warningBox}><strong>Vuelve a consultar las opciones</strong><p>La consulta venció. PayJoy debe confirmar nuevamente la disponibilidad antes de gestionar una extensión.</p>{operation.deviceTag && <button className={styles.button} disabled={Boolean(busy)} onClick={() => void prepare({ deviceTag: operation.deviceTag! }, true)}>Consultar nuevamente</button>}</div>}
+              {["ERROR", "SIN_OPCIONES", "RECHAZADA"].includes(operation.status) && retryInput && !needsManualIdentifier && !hasDeviceConflict && <button className={styles.button} disabled={Boolean(busy)} onClick={() => void prepare(retryInput)}><DashboardIcon name="refresh" />Consultar nuevamente</button>}
+              {operation.status === "EXPIRADA" && <div className={styles.warningBox}><strong>Vuelve a consultar las opciones</strong><p>La consulta venció. PayJoy debe confirmar nuevamente la disponibilidad antes de gestionar una extensión.</p>{retryInput && <button className={styles.button} disabled={Boolean(busy)} onClick={() => void prepare(retryInput)}>Consultar nuevamente</button>}</div>}
+              {operation.status === "LISTA" && retryInput && !operation.selectedOption && !review && !uncertain && <button type="button" className={`${styles.button} ${styles.refreshOptions}`} disabled={Boolean(busy)} onClick={() => void prepare(retryInput)}><DashboardIcon name="refresh" />Actualizar opciones</button>}
               {operation.options.length > 0 && !operation.selectedOption && <fieldset className={styles.optionList} disabled={!canSelect}><legend>Opciones informadas por PayJoy</legend>{operation.options.map(option => <label className={`${styles.option} ${optionId === option.id ? styles.selected : ""} ${!option.available ? styles.unavailable : ""}`} key={option.id}>
                 <input type="radio" name="payjoy-option" checked={optionId === option.id} disabled={!canSelect || !option.available} onChange={() => { setOptionId(option.id); setReason(""); setReview(false); setConfirmed(false); }} />
                 <span><span className={styles.optionHeading}><strong>{optionTitle(option)}</strong><span className={styles.status}>{option.available ? "Disponible" : "No disponible"}</span></span><OptionDetails option={option} /></span>

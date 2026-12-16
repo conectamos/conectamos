@@ -5,7 +5,7 @@ import prisma from "@/lib/prisma";
 import type { PayJoyExtensionOperation, Prisma } from "@/app/generated/prisma/client";
 import type { getSessionUser } from "@/lib/auth";
 import { puedeConsultarExtensionesPayJoy, puedeGestionarExtensionesPayJoy, scopeRegistrosExtensionesPayJoy } from "@/lib/payjoy-extensions-access";
-import { readPayJoyExtensionDevice, isPayJoyRetailConfigured } from "@/lib/payjoy-retail";
+import { readPayJoyExtensionDevice } from "@/lib/payjoy-retail";
 import { findStoredPayJoyExtensionDevice } from "@/lib/payjoy-extensions-device-store";
 import { beginPayJoyExtension, refreshPayJoyExtensionOptions, selectPayJoyExtension, PayJoyExtensionsProviderError, type PayJoyExtensionOption } from "@/lib/payjoy-extensions-provider";
 import type { PayJoyExtensionOperationView } from "@/lib/payjoy-extensions-types";
@@ -19,7 +19,9 @@ const errors: Record<string, string> = {
   MISSING_DEVICE_TAG: "PayJoy no devolvió el identificador de extensiones. Usa Consultar por dispositivo con el código de PayJoy del equipo.",
   DEVICE_UNRESOLVED: "PayJoy respondió sin los datos del equipo. Usa Consultar por dispositivo con el código del enlace de PayJoy. Si no podemos comprobar su asociación, solicita la revisión de un administrador.",
   DEVICE_ASSOCIATION_CONFLICT: "Los registros tienen asociaciones distintas para este dispositivo. Un administrador debe verificar el código y el cliente antes de continuar.",
-  AUTH: "PayJoy no autorizó la consulta. Revisa la configuración del servidor.",
+  RETAIL_AUTH: "PayJoy Retail no autorizó la búsqueda por IMEI. Ingresa el código del dispositivo o pega el enlace de extensiones de PayJoy.",
+  AUTH: "PayJoy no autorizó la consulta de extensiones. Verifica el código y vuelve a consultar.",
+  SELECT_AUTH: "PayJoy no autorizó la confirmación de la prórroga. Vuelve a consultar las opciones del equipo.",
   NOT_FOUND: "PayJoy no encontró información para este dispositivo.",
   RATE_LIMIT: "PayJoy alcanzó su límite de consultas. Intenta más tarde.",
   TIMEOUT: "PayJoy tardó demasiado en responder.",
@@ -30,6 +32,7 @@ const errors: Record<string, string> = {
   INTERRUPTED: "No se pudo confirmar el resultado. Revisa la gestión en PayJoy antes de realizar otra extensión.",
   OPTIONS_CHANGED: "Las opciones de PayJoy cambiaron. No se envió la extensión. Consulta nuevamente antes de confirmar.",
   EXPIRED: "Esta consulta venció. Consulta las opciones nuevamente.",
+  SUPERSEDED: "Esta consulta se reemplazó por una más reciente. Revisa las opciones de la nueva consulta.",
   DEVICE_BUSY: "Este dispositivo tiene una gestión en curso o pendiente de verificación.",
   FORBIDDEN_DEVICE: "El dispositivo no está disponible dentro de tus registros autorizados.",
   INTERNAL: "No se pudo completar la consulta. Intenta nuevamente más tarde.",
@@ -47,10 +50,10 @@ function errorCode(error: unknown) {
   return typeof code === "string" && Object.hasOwn(errors, code) ? code : "INTERNAL";
 }
 function uniqueError(error: unknown) { return (error as { code?: unknown })?.code === "P2002"; }
-function logInvalidProviderResponse(error: unknown) {
-  if (error instanceof PayJoyExtensionsProviderError && error.code === "INVALID_RESPONSE") {
+function logProviderFailure(error: unknown) {
+  if (error instanceof PayJoyExtensionsProviderError && (error.code === "INVALID_RESPONSE" || error.code === "AUTH")) {
     // Fixed classification only: never log remote payloads, tokens or customer identifiers.
-    console.warn("PAYJOY_EXTENSIONS_INVALID_RESPONSE", { stage: error.stage || "unknown" });
+    console.warn(`PAYJOY_EXTENSIONS_${error.code}`, { stage: error.stage || "unknown" });
   }
 }
 function ownScope(session: Session) { return { usuarioId: session.id, perfilId: session.perfilId, sedeId: session.sedeId }; }
@@ -90,7 +93,7 @@ export async function buscarDispositivosLocalesPayJoy(session: Session, cedula: 
 
 function view(row: PayJoyExtensionOperation): PayJoyExtensionOperationView {
   return {
-    id: row.id, status: row.status, deviceTag: row.deviceTag, imei: row.imei,
+    id: row.id, registroId: row.registroId, status: row.status, deviceTag: row.deviceTag, imei: row.imei,
     clienteDocumentoUltimos4: row.clienteDocumentoUltimos4, asesorNombre: row.asesorNombre,
     createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt?.toISOString() || null,
     currentValidThrough: row.currentValidThrough?.toISOString() || null,
@@ -161,59 +164,74 @@ export async function prepararExtensionPayJoy(session: Session, input: Record<st
     OR: [{ activeDeviceKey: lock }, ...(imei ? [{ imei }] : [])],
   } });
   if (active) {
-    if (active.usuarioId === session.id && active.perfilId === session.perfilId && active.sedeId === session.sedeId) return view(active);
-    throw new PayJoyExtensionsError("DEVICE_BUSY", 409);
+    if (active.usuarioId !== session.id || active.perfilId !== session.perfilId || active.sedeId !== session.sedeId) {
+      throw new PayJoyExtensionsError("DEVICE_BUSY", 409);
+    }
+    if (active.status !== "LISTA" || active.selectedOption || active.inputHash !== inputHash || active.idempotencyKey === key) return view(active);
   }
   // Bound accidental floods; never use in-memory rate limits for a multi-replica deployment.
   const recent = await prisma.payJoyExtensionOperation.count({ where: { ...ownScope(session), createdAt: { gt: new Date(Date.now() - 60_000) } } });
   if (recent >= 10) throw new PayJoyExtensionsError("RATE_LIMIT", 429);
   const id = randomUUID();
-  let row: PayJoyExtensionOperation;
+  // Keep the resolved tag locked even when the original lookup used a local IMEI.
+  const activeDeviceKey = active?.activeDeviceKey ?? lock;
+  const data = {
+    id, idempotencyKey: key, inputHash, ...ownScope(session), asesorNombre: session.perfilNombre || session.nombre,
+    registroId: record?.id || null, clienteDocumentoUltimos4: record?.documentoNumero.slice(-4) || null,
+    imei, deviceTag: tag, status: "PREPARANDO", activeDeviceKey,
+    providerIdempotencyKey: `conectamos-${id}`, options: [], expiresAt: new Date(Date.now() + TTL),
+  };
+  let row: PayJoyExtensionOperation | null;
   try {
-    row = await prisma.payJoyExtensionOperation.create({ data: {
-      id, idempotencyKey: key, inputHash, ...ownScope(session), asesorNombre: session.perfilNombre || session.nombre,
-      registroId: record?.id || null, clienteDocumentoUltimos4: record?.documentoNumero.slice(-4) || null,
-      imei, deviceTag: tag, status: "PREPARANDO", activeDeviceKey: lock,
-      providerIdempotencyKey: `conectamos-${id}`, options: [], expiresAt: new Date(Date.now() + TTL),
-    } });
+    row = active ? await prisma.$transaction(async (tx) => {
+      // Refresh and confirmation compete for the same LISTA row. Only one may
+      // win, and the previous offer and its replacement must change together.
+      const replaced = await tx.payJoyExtensionOperation.updateMany({
+        where: { ...ownScope(session), id: active.id, status: "LISTA", inputHash, activeDeviceKey },
+        data: { status: "EXPIRADA", errorCode: "SUPERSEDED", expiresAt: new Date(), activeDeviceKey: null },
+      });
+      if (replaced.count !== 1) return null;
+      return tx.payJoyExtensionOperation.create({ data });
+    }) : await prisma.payJoyExtensionOperation.create({ data });
   } catch (error) {
     if (!uniqueError(error)) throw error;
-    const existing = await prisma.payJoyExtensionOperation.findFirst({ where: { ...ownScope(session), OR: [{ idempotencyKey: key, inputHash }, { activeDeviceKey: lock }] } });
+    row = null;
+  }
+  if (!row) {
+    const existing = await prisma.payJoyExtensionOperation.findFirst({ where: { ...ownScope(session), OR: [{ idempotencyKey: key, inputHash }, { activeDeviceKey }] } });
     if (existing) return view(existing);
     throw new PayJoyExtensionsError("DEVICE_BUSY", 409);
   }
   try {
     let deviceTag = tag;
-    if (imei || isPayJoyRetailConfigured()) {
-      let device: Pick<Awaited<ReturnType<typeof readPayJoyExtensionDevice>>, "imei" | "deviceTag" | "customerId"> | null = null;
-      try { device = await readPayJoyExtensionDevice(imei || tag!); }
+    if (record && imei) {
+      let device = null;
+      try { device = await readPayJoyExtensionDevice(imei); }
       catch (error) {
+        if (errorCode(error) === "AUTH") {
+          console.warn("PAYJOY_EXTENSIONS_AUTH", { stage: "retail" });
+          throw new PayJoyExtensionsError("RETAIL_AUTH", 502);
+        }
         // Only the observed empty response can use an independently verified association.
         // Transport/authentication errors or contradictory identities never use this fallback.
         if (errorCode(error) !== "DEVICE_UNRESOLVED") throw error;
       }
-      if (!device?.deviceTag) {
-        // Imported reports only resolve a verified identity. They do not broaden
-        // the cédula search or grant access to another advisor's commercial record.
-        const stored = await findStoredPayJoyExtensionDevice(record
-          ? { imei: record.serialImei!.trim(), documentoNumero: record.documentoNumero }
-          : { deviceTag: tag! });
-        if (stored) {
-          device = { imei: stored.imei, deviceTag: stored.deviceTag, customerId: device?.customerId || null };
-        } else if (tag) {
-          // PayJoy's extension service validates the supplied tag and availability.
-          // Do not infer an IMEI or customer from an empty Retail response.
-          device = { imei: null, deviceTag: tag, customerId: null };
-        } else {
-          throw new PayJoyExtensionsError(device ? "MISSING_DEVICE_TAG" : "DEVICE_UNRESOLVED", 422);
-        }
-      }
-      deviceTag = device.deviceTag;
-      if (!deviceTag) throw new PayJoyExtensionsError("MISSING_DEVICE_TAG", 422);
-      row = await prisma.payJoyExtensionOperation.update({ where: { id }, data: {
-        deviceTag, activeDeviceKey: deviceTag, imei: device.imei, clienteIdPayjoy: device.customerId,
-        registroId: record?.id || null, clienteDocumentoUltimos4: record?.documentoNumero.slice(-4) || null,
+      deviceTag = device?.deviceTag ?? (await findStoredPayJoyExtensionDevice({ imei, documentoNumero: record.documentoNumero }))?.deviceTag ?? null;
+      if (!deviceTag) throw new PayJoyExtensionsError(device ? "MISSING_DEVICE_TAG" : "DEVICE_UNRESOLVED", 422);
+      const resolved = await prisma.payJoyExtensionOperation.updateMany({ where: { id, status: "PREPARANDO" }, data: {
+        deviceTag, activeDeviceKey: deviceTag, clienteIdPayjoy: device?.customerId ?? null,
       } });
+      if (resolved.count !== 1) throw new PayJoyExtensionsError("INTERRUPTED", 409);
+    } else if (tag) {
+      // The official link already supplies the identifier required by Extensions.
+      // Keep local conflict checks, but never require a separate Retail session.
+      const stored = await findStoredPayJoyExtensionDevice({ deviceTag: tag });
+      if (stored) {
+        const linked = await prisma.payJoyExtensionOperation.updateMany({
+          where: { id, status: "PREPARANDO" }, data: { imei: stored.imei },
+        });
+        if (linked.count !== 1) throw new PayJoyExtensionsError("INTERRUPTED", 409);
+      }
     }
     if (!deviceTag) throw new PayJoyExtensionsError("MISSING_DEVICE_TAG", 422);
     const response = await beginPayJoyExtension(deviceTag, row.providerIdempotencyKey);
@@ -226,12 +244,17 @@ export async function prepararExtensionPayJoy(session: Session, input: Record<st
     if (saved.count !== 1) throw new PayJoyExtensionsError("INTERRUPTED", 409);
   } catch (error) {
     // Preparing only creates a provider request; it never grants an extension.
-    logInvalidProviderResponse(error);
+    logProviderFailure(error);
     await prisma.payJoyExtensionOperation.updateMany({ where: { id, status: "PREPARANDO" }, data: {
       status: "ERROR", activeDeviceKey: null, errorCode: uniqueError(error) ? "DEVICE_BUSY" : errorCode(error), completedAt: new Date(),
     } });
   }
   return view((await prisma.payJoyExtensionOperation.findUniqueOrThrow({ where: { id } })));
+}
+
+function comparableOption(option: PayJoyExtensionOption) {
+  // Compare every key/label pair, regardless of the provider's display order.
+  return { ...option, reasons: [...option.reasons].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0) };
 }
 
 export async function confirmarExtensionPayJoy(session: Session, input: Record<string, unknown>) {
@@ -277,7 +300,7 @@ export async function confirmarExtensionPayJoy(session: Session, input: Record<s
     const current = fresh.find((item) => item.id === option.id);
     // JSONB may reorder object properties. Compare every value without treating
     // that storage detail as a change to the terms reviewed by the advisor.
-    if (!current?.available || !isDeepStrictEqual(current, option)) throw new PayJoyExtensionsError("OPTIONS_CHANGED", 409);
+    if (!current?.available || !isDeepStrictEqual(comparableOption(current), comparableOption(option))) throw new PayJoyExtensionsError("OPTIONS_CHANGED", 409);
     dispatched = true;
     const result = await selectPayJoyExtension(row.deviceTag, row.providerRequestId, row.providerIdempotencyKey, {
       extensionType: option.extensionType, extensionTime: option.extensionTime, reason: input.reason,
@@ -290,11 +313,13 @@ export async function confirmarExtensionPayJoy(session: Session, input: Record<s
   } catch (error) {
     // Any error after dispatch may have happened after PayJoy applied the change.
     // Retain the device lock and never resend automatically, including DB failures.
-    logInvalidProviderResponse(error);
+    logProviderFailure(error);
     const uncertain = dispatched && !(error instanceof PayJoyExtensionsProviderError && !error.ambiguous);
+    const code = error instanceof PayJoyExtensionsProviderError && error.stage === "select" && error.code === "AUTH"
+      ? "SELECT_AUTH" : errorCode(error);
     row = await prisma.payJoyExtensionOperation.update({ where: { id: row.id }, data: {
-      status: uncertain ? "INDETERMINADA" : errorCode(error) === "REJECTED" ? "RECHAZADA" : "ERROR",
-      errorCode: uncertain ? "INTERRUPTED" : errorCode(error),
+      status: uncertain ? "INDETERMINADA" : code === "REJECTED" ? "RECHAZADA" : "ERROR",
+      errorCode: uncertain ? "INTERRUPTED" : code,
       ...(uncertain ? {} : { activeDeviceKey: null }), completedAt: new Date(),
     } });
   }

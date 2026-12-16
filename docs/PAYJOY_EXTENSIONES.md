@@ -1,6 +1,6 @@
 # Extensiones PayJoy
 
-Implementación revisada el 27 de octubre de 2026. Pantalla: `/vendedor/payjoy/extensiones`. API interna: `/api/payjoy/extensiones`.
+Implementación revisada el 15 de diciembre de 2026. La pantalla `/vendedor/payjoy/extensiones` usa la API interna `/api/payjoy/extensiones`.
 
 ## Integración existente y búsqueda de dispositivos
 
@@ -12,13 +12,15 @@ Al seleccionar un equipo se reutiliza el cliente Retail para resolver su IMEI a 
 
 Si Retail entrega esa respuesta vacía, o verifica el IMEI pero omite el tag, se consulta como respaldo la asociación importada en `payjoy_cortes_guardados`: pareja exacta IMEI/documento del registro comercial ya autorizado, dentro de los últimos 120 cortes. Debe existir un único tag y la comprobación inversa del tag debe devolver únicamente la misma pareja. No se elige entre asociaciones contradictorias, no se crean tablas durante esta lectura y no se envía la cédula a PayJoy. Las opciones siempre se consultan en vivo al servicio de extensiones, nunca se toman del reporte importado.
 
-Si no existe asociación se pide el código manual, sin deducirlo de la cédula o del ID interno. La entrada manual acepta el tag del dispositivo (no una URL arbitraria). Por autorización operativa del 27 de octubre de 2026, todos los perfiles habilitados pueden consultar y gestionar por código equipos de cualquier asesor o sede, incluso sin venta local. Si Retail está configurado se conserva la verificación de identidad y el respaldo por asociación importada única; una respuesta vacía sin asociación permite consultar directamente el tag al servicio de extensiones, sin inventar IMEI ni cliente. Sin configuración Retail, la consulta manual usa directamente ese servicio. PayJoy determina si el código existe y tiene opciones disponibles. Los errores de autenticación, transporte o identidades contradictorias no activan el respaldo; las asociaciones importadas ambiguas siguen bloqueadas.
+Si no existe asociación o Retail rechaza la consulta por IMEI, se ofrece la entrada manual. Todos los perfiles habilitados pueden gestionar por código equipos de cualquier asesor o sede, incluso sin venta local. El asesor puede pegar el código o el enlace oficial `https://pay.payjoy.com/extensions/device/{deviceTag}`. El navegador extrae únicamente el código y el servidor vuelve a validar su formato.
+
+Con el código ya identificado, el único servicio externo que se consulta es Extensiones. Los cortes locales permiten verificar un IMEI asociado al código y detectar conflictos. Una asociación ambigua sigue bloqueada. Si no hay coincidencia, se usa el código sin atribuirle un cliente ni un IMEI. La disponibilidad siempre la decide PayJoy. Un fallo de autorización de Retail (`RETAIL_AUTH`) al buscar por IMEI se distingue de una denegación de Extensiones al consultar (`AUTH`) o seleccionar (`SELECT_AUTH`). El registro técnico de autorización indica solo la etapa.
 
 `lib/payjoy.ts` consulta saldo y vencimiento por tag; sus importes de cuotas y `paymentOptions` no se usan como opciones de extensión.
 
 ## Servicio de extensiones verificado
 
-La ruta proporcionada por el usuario, [PayJoy Pay](https://pay.payjoy.com/extensions/device/), carga una aplicación web. El segmento `device` corresponde a `deviceTag`, según su enrutador. Se inspeccionaron sus archivos públicos [config.js](https://pay.payjoy.com/config.js) y [main.cc406e9a.js](https://pay.payjoy.com/js/main.cc406e9a.js); no se ejecutó una extensión real durante el desarrollo.
+La ruta de [PayJoy Pay](https://pay.payjoy.com/extensions/device/) carga una aplicación web. El valor que sigue a `device/` corresponde a `deviceTag`. Se revisaron [config.js](https://pay.payjoy.com/config.js) y [main.d83ecde9.js](https://pay.payjoy.com/js/main.d83ecde9.js), y se compararon las opciones reales con la pantalla de PayJoy sin aplicar prórrogas.
 
 El contrato observado, separado de la API Retail, usa `https://extensions.payjoy.io/api/v1/extensions/`:
 
@@ -39,7 +41,11 @@ Consulta y gestión: vendedor, apoyo operativo, supervisor, administrador y audi
 
 Cuando una consulta está `LISTA` y tiene opciones, «Revisar gestión» permanece visible para los perfiles autorizados. Se habilita al elegir una opción disponible y, cuando corresponde, un motivo válido. La ayuda indica qué selección falta; los estados cerrados o indeterminados no permiten iniciar otra confirmación.
 
-`PayJoyExtensionOperation` registra usuario, perfil, nombre del asesor, sede, referencia del registro local, últimos cuatro dígitos de documento, ID PayJoy cuando existe, dispositivo, opciones obtenidas, selección/motivo, fechas, respuesta mínima y estado. No duplica documentos completos, teléfono, domicilio ni respuestas sin filtrar. El historial muestra las últimas 30 gestiones de la misma identidad y sede. Las consultas manuales nuevas dejan `registroId` y documento local vacíos: no leen ni vinculan una venta ajena. Guardan el tag, el IMEI si se verifica y el ID de cliente si Retail lo devuelve. Las operaciones iniciadas desde un registro local conservan su vínculo y vuelven a validar su pertenencia antes de confirmar.
+`PayJoyExtensionOperation` registra usuario, perfil, nombre del asesor, sede, referencia del registro local, últimos cuatro dígitos de documento, ID PayJoy cuando existe, dispositivo, opciones obtenidas, selección/motivo, fechas, respuesta mínima y estado. No duplica documentos completos, teléfono, domicilio ni respuestas sin filtrar. El historial muestra las últimas 30 gestiones de la misma identidad y sede. Las consultas manuales nuevas guardan el código y el IMEI si se verifica, sin vincular una venta, documento o cliente. Las operaciones iniciadas desde un registro local conservan su vínculo y vuelven a validar su pertenencia antes de confirmar.
+
+La pantalla conserva el orden del portal, oculta las opciones excluidas por país y muestra las denegadas sin permitir seleccionarlas. La opción `align_to_salary_pay_date` se presenta como «Esperar hasta el día de tu pago». La duración técnica de esa opción no se anuncia como una prórroga fija. Las otras duraciones se toman de la respuesta.
+
+«Actualizar opciones» crea una consulta nueva. En una sola transacción se vence la oferta `LISTA` de la misma persona y origen y se reserva la nueva consulta. Si gana la confirmación, la recarga no libera el bloqueo ni envía otra selección. Ante una respuesta perdida se conserva la clave del intento. Al revalidar se comparan los pares de identificador y etiqueta de cada motivo independientemente del orden de presentación.
 
 La consulta crea una intención persistente antes de llamar al proveedor. Una clave única impide repetir esa intención, y `activeDeviceKey` evita operaciones simultáneas sobre el mismo equipo incluso con diferentes asesores o claves. La confirmación reclama atómicamente la operación, vuelve a consultar opciones y comprueba que la selección y el motivo siguen vigentes. Solo entonces ejecuta el POST externo. No hay reintentos automáticos de ejecución.
 

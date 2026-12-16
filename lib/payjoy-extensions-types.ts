@@ -2,6 +2,7 @@ import type { PayJoyExtensionOption, PayJoyExtensionResult } from "@/lib/payjoy-
 
 export type PayJoyExtensionOperationView = {
   id: string;
+  registroId: number | null;
   status: string;
   deviceTag: string | null;
   imei: string | null;

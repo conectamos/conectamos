@@ -56,6 +56,18 @@ function setup(options = {}) {
   const calls = [];
   const providerCalls = [];
   const prisma = {};
+  // Serialize competing replacements and undo the expiry if insertion fails.
+  let pending = Promise.resolve();
+  prisma.$transaction = (work) => {
+    const transaction = pending.then(async () => {
+      const data = rows.payJoyExtensionOperation;
+      const before = copy(data);
+      try { return await work(prisma); }
+      catch (error) { data.splice(0, data.length, ...before); throw error; }
+    });
+    pending = transaction.catch(() => {});
+    return transaction;
+  };
   for (const [table, data] of Object.entries(rows)) {
     const select = (args = {}) => {
       let selected = data.filter((row) => matches(row, args.where));
@@ -222,7 +234,7 @@ test("código manual importado permite gestionar sin vincular ventas ni document
   }
 });
 
-test("todos los perfiles autorizados gestionan un código manual con Retail vacío y sin asociación", async () => {
+test("todos los perfiles autorizados gestionan un código manual sin depender de Retail ni de una venta local", async () => {
   for (const actor of [vendor, admin, auditor,
     { ...vendor, perfilTipo: "APOYO_OPERATIVO" }, { ...vendor, perfilTipo: "SUPERVISOR_TIENDA" },
     { ...vendor, rolNombre: "ADMIN" }, { ...vendor, rolNombre: "AUDITOR" },
@@ -262,16 +274,33 @@ test("código manual sin configuración Retail consulta y confirma directamente 
   assert.equal(f.calls.filter(call => call.table === "registroVendedorVenta").length, 0);
 });
 
-test("respuesta contradictoria, auth y transporte no usan reportes para esconder el fallo", async () => {
+test("los fallos de Retail detienen la búsqueda por IMEI y no afectan a la consulta directa por código", async () => {
   for (const code of ["INVALID_RESPONSE", "AUTH", "TIMEOUT", "UNAVAILABLE", "NOT_FOUND"]) {
-    for (const input of [prepare(), { idempotencyKey: randomUUID(), deviceTag: tag }]) {
-      const f = setup({ lookupError: Object.assign(new Error("private"), { code }), storedDevice });
-      const result = await f.prepararExtensionPayJoy(vendor, input);
-      assert.equal(result.errorCode, code);
-      assert.equal(f.calls.filter(call => call.table === "storedAssociation").length, 0);
-      assert.equal(countProvider(f, "beginPayJoyExtension"), 0);
-      assert.equal(countProvider(f, "selectPayJoyExtension"), 0);
-    }
+    const f = setup({ lookupError: Object.assign(new Error("private"), { code }), storedDevice });
+    const result = await f.prepararExtensionPayJoy(vendor, prepare());
+    assert.equal(result.errorCode, code === "AUTH" ? "RETAIL_AUTH" : code);
+    if (code === "AUTH") assert.match(result.errorMessage, /IMEI.*código/);
+    assert.equal(f.calls.filter(call => call.table === "storedAssociation").length, 0);
+    assert.equal(countProvider(f, "beginPayJoyExtension"), 0);
+    const direct = await f.prepararExtensionPayJoy(vendor, { idempotencyKey: randomUUID(), deviceTag: tag });
+    assert.equal(direct.status, "LISTA");
+    assert.equal(countProvider(f, "readPayJoyExtensionDevice"), 1);
+    assert.equal(countProvider(f, "beginPayJoyExtension"), 1);
+    assert.equal(countProvider(f, "selectPayJoyExtension"), 0);
+  }
+});
+
+test("distingue denegación al consultar extensiones, al revalidar y al confirmar sin reenviar", async () => {
+  for (const [method, stage] of [["beginPayJoyExtension", "prepare"], ["refreshPayJoyExtensionOptions", "options"], ["selectPayJoyExtension", "select"]]) {
+    const f = setup({ provider: { [method]: async () => { throw new PayJoyExtensionsProviderError("AUTH", 502, false, stage); } } });
+    const op = await f.prepararExtensionPayJoy(vendor, { idempotencyKey: randomUUID(), deviceTag: tag });
+    const result = op.status === "LISTA" ? await f.confirmarExtensionPayJoy(vendor, confirm(op)) : op;
+    assert.equal(result.status, "ERROR");
+    assert.equal(result.errorCode, stage === "select" ? "SELECT_AUTH" : "AUTH");
+    assert.match(result.errorMessage, stage === "select" ? /confirmación/ : /consulta de extensiones/);
+    await f.confirmarExtensionPayJoy(vendor, confirm(op));
+    assert.equal(countProvider(f, "selectPayJoyExtension"), stage === "select" ? 1 : 0);
+    assert.equal(countProvider(f, "readPayJoyExtensionDevice"), 0);
   }
 });
 
@@ -313,6 +342,93 @@ test("dos preparaciones concurrentes con la misma clave crean una operación y u
   assert.equal(results[0].id, results[1].id);
   assert.equal(f.rows.payJoyExtensionOperation.length, 1);
   assert.equal(countProvider(f, "beginPayJoyExtension"), 1);
+});
+
+test("una clave nueva renueva LISTA desde registro o código sin confirmar ni reutilizar la oferta anterior", async () => {
+  for (const input of [prepare(), { idempotencyKey: randomUUID(), deviceTag: tag }]) {
+    let begins = 0;
+    const fresh = { ...copy(option), id: "courtesy:48", extensionTime: 48 };
+    const f = setup({ provider: {
+      beginPayJoyExtension: async () => ({ requestId: "request" + ++begins, currentValidThrough: null, options: [copy(begins === 1 ? option : fresh)] }),
+    } });
+    const original = await f.prepararExtensionPayJoy(vendor, input);
+    const nextInput = { ...input, idempotencyKey: randomUUID() };
+    const next = await f.prepararExtensionPayJoy(vendor, nextInput);
+    assert.notEqual(next.id, original.id);
+    assert.equal(next.status, "LISTA");
+    assert.deepEqual(next.options, [fresh]);
+    assert.equal(next.registroId, input.registroId ?? null);
+    assert.equal(next.clienteDocumentoUltimos4, input.registroId ? "6789" : null);
+    assert.deepEqual(await f.prepararExtensionPayJoy(vendor, nextInput), next);
+    const old = await f.prepararExtensionPayJoy(vendor, input);
+    assert.equal(old.status, "EXPIRADA");
+    assert.equal(old.errorCode, "SUPERSEDED");
+    assert.deepEqual(await f.confirmarExtensionPayJoy(vendor, confirm(original)), old);
+    const [expired, ready] = f.rows.payJoyExtensionOperation;
+    assert.notEqual(expired.providerIdempotencyKey, ready.providerIdempotencyKey);
+    assert.equal(expired.activeDeviceKey, null);
+    assert.equal(ready.activeDeviceKey, tag);
+    assert.equal(countProvider(f, "beginPayJoyExtension"), 2);
+    assert.equal(countProvider(f, "selectPayJoyExtension"), 0);
+  }
+});
+
+test("otro origen no reemplaza la consulta y dos recargas simultáneas comparten la renovación", async () => {
+  const f = setup();
+  const first = await f.prepararExtensionPayJoy(vendor, prepare());
+  const manual = await f.prepararExtensionPayJoy(vendor, { idempotencyKey: randomUUID(), deviceTag: tag });
+  assert.equal(manual.id, first.id);
+  const [a, b] = await Promise.all([f.prepararExtensionPayJoy(vendor, prepare()), f.prepararExtensionPayJoy(vendor, prepare())]);
+  assert.notEqual(a.id, first.id);
+  assert.equal(a.id, b.id);
+  assert.equal(f.rows.payJoyExtensionOperation.filter(row => row.activeDeviceKey === tag).length, 1);
+  assert.equal(countProvider(f, "beginPayJoyExtension"), 2);
+  assert.equal(countProvider(f, "selectPayJoyExtension"), 0);
+});
+
+test("si la confirmación gana la carrera la recarga conserva el resultado y el bloqueo", async () => {
+  const f = setup({ beforeDb: async (_table, method, args) => {
+    if (method === "updateMany" && args.data.errorCode === "SUPERSEDED") {
+      await f.confirmarExtensionPayJoy(vendor, confirm(original));
+    }
+  } });
+  const original = await f.prepararExtensionPayJoy(vendor, prepare());
+  const result = await f.prepararExtensionPayJoy(vendor, prepare());
+  assert.equal(result.id, original.id);
+  assert.equal(result.status, "EXITOSA");
+  assert.equal(f.rows.payJoyExtensionOperation[0].activeDeviceKey, tag);
+  assert.equal(countProvider(f, "beginPayJoyExtension"), 1);
+  assert.equal(countProvider(f, "selectPayJoyExtension"), 1);
+});
+
+test("si la recarga gana la carrera la confirmación anterior no envía la selección", async () => {
+  const f = setup({ beforeDb: async (_table, method, args) => {
+    if (method === "updateMany" && args.data.status === "EJECUTANDO") {
+      await f.prepararExtensionPayJoy(vendor, prepare());
+    }
+  } });
+  const original = await f.prepararExtensionPayJoy(vendor, prepare());
+  const result = await f.confirmarExtensionPayJoy(vendor, confirm(original));
+  assert.equal(result.status, "EXPIRADA");
+  assert.equal(f.rows.payJoyExtensionOperation[1].activeDeviceKey, tag);
+  assert.equal(countProvider(f, "beginPayJoyExtension"), 2);
+  assert.equal(countProvider(f, "selectPayJoyExtension"), 0);
+});
+
+test("los límites y el fallo de inserción conservan la última consulta lista", async () => {
+  let fail = false;
+  const f = setup({ beforeDb: (_table, method) => { if (fail && method === "create") throw new Error("DB offline"); } });
+  const input = prepare();
+  const first = await f.prepararExtensionPayJoy(vendor, input);
+  fail = true;
+  await assert.rejects(f.prepararExtensionPayJoy(vendor, prepare()), /DB offline/);
+  assert.deepEqual(await f.prepararExtensionPayJoy(vendor, input), first);
+  fail = false;
+  for (let i = 1; i < 10; i++) await f.prepararExtensionPayJoy(vendor, prepare());
+  await assert.rejects(f.prepararExtensionPayJoy(vendor, prepare()), { code: "RATE_LIMIT" });
+  assert.equal(countProvider(f, "beginPayJoyExtension"), 10);
+  assert.equal(f.rows.payJoyExtensionOperation.at(-1).status, "LISTA");
+  assert.equal(f.rows.payJoyExtensionOperation.at(-1).activeDeviceKey, tag);
 });
 
 test("claves distintas concurrentes para el mismo equipo comparten el bloqueo persistente", async () => {
@@ -373,17 +489,19 @@ test("otro asesor o sede no recibe historial ni detalles por reutilizar clave, o
   }
 });
 
-test("código manual verificado por Retail gestiona equipos de cualquier asesor o sede una sola vez", async () => {
+test("código manual va directo a extensiones para cualquier asesor o sede y se confirma una sola vez", async () => {
   for (const record of [local(), local({ perfilVendedorId: 22 }), local({ sedeId: 202 }), local({ eliminadoEn: new Date() })]) {
     const f = setup({ records: [record] });
     const input = { idempotencyKey: randomUUID(), deviceTag: tag };
     const operation = await f.prepararExtensionPayJoy(vendor, input);
     assert.equal(operation.status, "LISTA");
-    assert.equal(operation.imei, imei);
+    assert.equal(operation.imei, null);
     assert.equal(operation.clienteDocumentoUltimos4, null);
     const row = f.rows.payJoyExtensionOperation[0];
     assert.equal(row.registroId, null);
-    assert.equal(row.clienteIdPayjoy, snapshot.customerId);
+    assert.equal(row.clienteIdPayjoy, null);
+    assert.equal(countProvider(f, "readPayJoyExtensionDevice"), 0);
+    assert.equal(f.providerCalls[0].args[0], tag);
     assert.equal(countProvider(f, "selectPayJoyExtension"), 0);
     f.rows.registroVendedorVenta.length = 0;
     assert.equal((await f.confirmarExtensionPayJoy(vendor, confirm(operation))).status, "EXITOSA");
@@ -572,6 +690,23 @@ test("confirma una sola vez si JSONB reordena las claves de las opciones guardad
     assert.equal((await f.confirmarExtensionPayJoy(vendor, confirm(operation))).status, "EXITOSA");
     assert.equal(countProvider(f, "refreshPayJoyExtensionOptions"), 1);
     assert.equal(countProvider(f, "selectPayJoyExtension"), 1);
+  }
+});
+
+test("acepta un cambio de orden de motivos sin cambiar el orden en pantalla ni ignorar cambios de texto", async () => {
+  const extra = { id: "other_reason", label: "Otro" };
+  const initial = { ...copy(option), reasons: [extra, ...option.reasons] };
+  for (const changed of [false, true]) {
+    const f = setup({ provider: {
+      beginPayJoyExtension: async () => ({ requestId: "request1", currentValidThrough: null, options: [copy(initial)] }),
+      refreshPayJoyExtensionOptions: async () => [{ ...copy(option), reasons: [...option.reasons, changed ? { ...extra, label: "Distinto" } : extra] }],
+    } });
+    const operation = await f.prepararExtensionPayJoy(vendor, prepare());
+    const result = await f.confirmarExtensionPayJoy(vendor, confirm(operation));
+    assert.equal(result.status, changed ? "ERROR" : "EXITOSA");
+    assert.equal(result.errorCode, changed ? "OPTIONS_CHANGED" : null);
+    assert.deepEqual(result.options[0].reasons, initial.reasons);
+    assert.equal(countProvider(f, "selectPayJoyExtension"), changed ? 0 : 1);
   }
 });
 

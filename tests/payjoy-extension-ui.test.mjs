@@ -142,6 +142,89 @@ test("conserva la UUID al reintentar una consulta cuya respuesta se perdió y bl
   assert.equal(ui.state.operation.id, ready.id);
 });
 
+test("acepta el enlace de extensiones o el código y sólo envía el identificador normalizado", async () => {
+  const ui = probe({ initial: { manual: true }, fetchImpl: async call =>
+    response(call.method === "GET" ? { operations: [], canManage: true } : { operation: ready }),
+  });
+  let tree = await ui.mount();
+  const url = "https://pay.payjoy.com/extensions/device/dabc1234";
+  assert.ok((byId(tree, "payjoy-device-tag").props.maxLength ?? Infinity) >= url.length);
+  for (const value of [url, "  dAbC1234  "]) {
+    byId(tree, "payjoy-device-tag").props.onChange({ target: { value } });
+    tree = ui.render();
+    byId(tree, "payjoy-manual").props.onSubmit(submit());
+    await settle(); tree = ui.render();
+  }
+  const writes = ui.calls.filter(call => call.method === "POST");
+  assert.equal(writes.length, 2);
+  assert.notEqual(writes[0].body.idempotencyKey, writes[1].body.idempotencyKey);
+  for (const { body, url: route } of writes) {
+    assert.equal(route, "/api/payjoy/extensiones");
+    assert.deepEqual(body, { action: "preparar", deviceTag: "DABC1234", idempotencyKey: body.idempotencyKey });
+  }
+  for (const value of [url.replace("https:", "http:"), url.replace("payjoy.com", "payjoy.com.example.org"), url + "?other=DFAKE01", url + "/other", "D" + "1".repeat(32)]) {
+    byId(tree, "payjoy-device-tag").props.onChange({ target: { value } });
+    tree = ui.render();
+    byId(tree, "payjoy-manual").props.onSubmit(submit());
+    await settle(); tree = ui.render();
+    assert.equal(byId(tree, "payjoy-device-tag").props["aria-invalid"], true);
+  }
+  assert.equal(ui.calls.filter(call => call.method === "POST").length, 2);
+});
+
+test("actualizar conserva el origen de la consulta y exige elegir de nuevo sin ejecutar la extensión", async () => {
+  for (const registroId of [null, 27]) {
+    const previous = { ...ready, registroId };
+    const unavailable = { ...previous, id: "new-options", status: "SIN_OPCIONES", options: [] };
+    const ui = probe({ initial: { operation: previous, optionId: option.id, reason: "medical" }, fetchImpl: async call =>
+      response(call.method === "GET" ? { operations: [previous], canManage: true } : { operation: unavailable }),
+    });
+    let tree = await ui.mount();
+    getButton(tree, "Actualizar opciones").props.onClick();
+    await settle(); tree = ui.render();
+    assert.match(textOf(tree), /Sin extensiones disponibles/);
+    assert.equal(ui.state.optionId, "");
+    assert.equal(ui.state.reason, "");
+    assert.equal(ui.state.confirmed, false);
+    getButton(tree, "Consultar nuevamente").props.onClick();
+    await settle();
+    const writes = ui.calls.filter(call => call.method === "POST");
+    assert.equal(writes.length, 2);
+    assert.notEqual(writes[0].body.idempotencyKey, writes[1].body.idempotencyKey);
+    for (const { body } of writes) {
+      assert.deepEqual(body, { action: "preparar", idempotencyKey: body.idempotencyKey, ...(registroId ? { registroId } : { deviceTag: ready.deviceTag }) });
+    }
+  }
+});
+
+test("respeta las opciones y los motivos de PayJoy, sin presentar una duración fija para el día de pago", async () => {
+  const short = { ...option, id: "customer_voluntary_short:4", extensionType: "customer_voluntary_short", extensionTime: 4, reasons: [] };
+  const long = { ...option, id: "customer_voluntary_long:24", extensionType: "customer_voluntary_long" };
+  const payday = { ...option, id: "align_to_salary_pay_date:72", extensionType: "align_to_salary_pay_date", extensionTime: 72,
+    available: false, status: "denied", reason: "Only available on days: 12, 13, 14, 27, 28 and 29 of month" };
+  const operation = { ...ready, options: [short, long, payday] };
+  const ui = probe({ initial: { operation }, fetchImpl: async () => response({ operations: [operation], canManage: true }) });
+  let tree = await ui.mount();
+  const radios = () => elements(tree).filter(node => node.type === "input" && node.props.name === "payjoy-option");
+  assert.deepEqual(radios().map(node => node.props.disabled), [false, false, true]);
+  assert.match(textOf(tree), /4 horas.*Un poco más de tiempo para pagar/);
+  assert.match(textOf(tree), /24 horas.*Mover mi fecha de pago un día/);
+  assert.match(textOf(tree), /Esperar hasta el día de tu pago.*Disponible 3 días antes del día de pago/);
+  assert.doesNotMatch(textOf(tree), /72 horas|Only available on days/);
+  radios()[0].props.onChange(); tree = ui.render();
+  assert.equal(byId(tree, "payjoy-reason"), undefined);
+  assert.equal(getButton(tree, "Revisar gestión").props.disabled, false);
+  radios()[1].props.onChange(); tree = ui.render();
+  assert.equal(getButton(tree, "Revisar gestión").props.disabled, true);
+  assert.match(textOf(byId(tree, "payjoy-reason")), /Motivo comunicado por PayJoy/);
+  assert.deepEqual(ui.calls.map(call => call.method), ["GET"]);
+  const applied = { ...granted, selectedOption: { ...payday, available: true, status: "available", reason: null } };
+  const saved = probe({ initial: { operation: applied } });
+  const result = textOf(confirmedResult(await saved.mount()));
+  assert.match(result, /Esperar hasta el día de tu pago/);
+  assert.doesNotMatch(result, /72 horas/);
+});
+
 test("exige motivo real, revisión y confirmación; el doble clic solo ejecuta una gestión", async () => {
   let finish;
   const ui = probe({ initial: { operation: ready }, fetchImpl: async call => {
@@ -244,7 +327,7 @@ test("un error de consulta permite una nueva consulta explícita sin confirmar u
 });
 
 test("una respuesta sin dispositivo ofrece la consulta manual y conserva cliente y equipo sin reintentar el IMEI", async () => {
-  for (const errorCode of ["DEVICE_UNRESOLVED", "MISSING_DEVICE_TAG"]) {
+  for (const errorCode of ["DEVICE_UNRESOLVED", "MISSING_DEVICE_TAG", "RETAIL_AUTH", "CONFIG"]) {
     const device = { registroId: 7, clienteNombre: "Cliente QA", documentoUltimos4: "4321", imei: ready.imei, modelo: "Equipo QA" };
     const failed = { ...ready, status: "ERROR", deviceTag: null, options: [], errorCode, errorMessage: "PayJoy no devolvió los datos del equipo. Ingresa su identificador." };
     const ui = probe({ initial: { cedula: "10004321" }, fetchImpl: async call => {

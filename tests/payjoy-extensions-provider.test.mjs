@@ -68,13 +68,14 @@ test("uses the observed auth, initiation and options contract and only returns s
   });
 });
 
-test("denied and country-unavailable options cannot be selected, and there are no synthetic offers", async () => {
+test("like the portal, hides country exclusions, keeps denied options disabled and adds no offers", async () => {
   await withFetch([response({ token }), response({ options: [
     { ...option, status: "denied" },
     { ...option, extensionType: "align_to_salary_pay_date", reasonsKey: "Not available in this country" },
   ] })], async () => {
     const options = await provider.refreshPayJoyExtensionOptions(tag, "request-002");
-    assert.equal(options.length, 2);
+    assert.equal(options.length, 1);
+    assert.equal(options[0].extensionType, "customer_voluntary_long");
     assert.ok(options.every(({ available }) => !available));
   });
   await withFetch([response({ token }), response({ options: [] })], async () => {

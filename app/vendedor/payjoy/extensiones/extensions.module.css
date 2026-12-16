@@ -120,6 +120,7 @@
 .summary dd { margin:4px 0 0; font-size:14px; font-weight:700; overflow-wrap:anywhere; }
 .mono { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 .optionHeading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.refreshOptions { margin-top:16px; }
 .optionHeading > strong { font-size:16px; line-height:1.3; }
 .optionDetails { margin:12px 0 0; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 16px; }
 .optionDetails > div { min-width:0; padding:8px 0; border-top:1px solid #e2e8f0; }
