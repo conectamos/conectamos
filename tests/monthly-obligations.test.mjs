@@ -34,14 +34,29 @@ const postCategory = (payload, requestOrigin = origin) => new Request(`${base}/c
 const patchName = (payload, requestOrigin = origin) => new Request(`${base}/conceptos`, {
   method: "PATCH", headers: { Origin: requestOrigin, "Content-Type": "application/json" }, body: JSON.stringify(payload),
 });
-function multipart(id, payload, bytes = pdf, requestOrigin = origin, name = filename) {
+function uploadSupports(id, payload, files, requestOrigin = origin) {
   const form = new FormData();
   form.set("payload", JSON.stringify(payload));
-  if (bytes) form.set("receipt", new Blob([bytes], { type: "application/pdf" }), name);
+  for (const { name, bytes } of files) {
+    form.append("receipt", new Blob([bytes], { type: "application/pdf" }), name);
+  }
   return new Request(`${base}/${id}/support`, { method: "POST", headers: { Origin: requestOrigin }, body: form });
 }
+function multipart(id, payload, bytes = pdf, requestOrigin = origin, name = filename) {
+  return uploadSupports(id, payload, bytes ? [{ name, bytes }] : [], requestOrigin);
+}
 const getMonth = (month = createInput.month) => new Request(`${base}?month=${encodeURIComponent(month)}`);
-const download = id => new Request(`${base}/${id}/support`);
+function download(id, receiptId) {
+  const url = new URL(`${base}/${id}/support`);
+  if (receiptId !== undefined) url.searchParams.set("receiptId", receiptId);
+  return new Request(url);
+}
+
+function supportFile(part, paddingBytes = 0) {
+  const header = Buffer.from(`%PDF-1.7\n% Parte ${part}\n`);
+  const body = pdf.subarray(pdf.indexOf(0x0a) + 1);
+  return { name: `Nómina QA parte ${part}.pdf`, bytes: Buffer.concat([header, Buffer.alloc(paddingBytes, 0x20), body]) };
+}
 
 async function created(x, input = createInput) {
   const result = await x.month.POST(json(input));
@@ -124,6 +139,95 @@ test("los reintentos simultáneos conservan un solo registro y un único soporte
   assert.deepEqual(await monthItems(x), [paidItems[0]]);
 });
 
+test("un lote de varios PDF registra un solo pago y permite descargar cada comprobante", async (t) => {
+  const x = await setup(t);
+  const item = await created(x);
+  const other = await created(x, { ...createInput, requestId: "obligacion-qa-002", concept: "Otro servicio QA" });
+  const files = [supportFile(1), supportFile(2), supportFile(3)];
+  const send = () => x.support.POST(uploadSupports(item.id, supportInput, files), context(item.id));
+  const results = await Promise.all([send(), send()]);
+  assert.deepEqual(results.map(response => response.status).sort(), [200, 201]);
+  const [first, second] = await Promise.all(results.map(response => response.json()));
+  assert.deepEqual(second, first);
+  const paid = first.item;
+  assert.equal(paid.paidOn, supportInput.paidOn);
+  assert.equal(paid.amount, item.amount);
+  assert.deepEqual(paid.receipt, { filename: files[0].name, size: files[0].bytes.length });
+  const extras = paid.additionalReceipts.map(({ filename, size }) => ({ filename, size }));
+  extras.sort((left, right) => left.filename.localeCompare(right.filename));
+  assert.deepEqual(extras, files.slice(1).map(file => ({
+    filename: file.name, size: file.bytes.length,
+  })));
+  assert.equal(new Set(paid.additionalReceipts.map(receipt => receipt.id)).size, files.length - 1);
+  assert.deepEqual(await monthItems(x), [other, paid]);
+
+  const targets = [paid.receipt, ...paid.additionalReceipts];
+  for (const target of targets) {
+    const response = await x.support.GET(download(item.id, target.id), context(item.id));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(response.headers.get("content-type"), "application/pdf");
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), files.find(file => file.name === target.filename).bytes);
+  }
+  const borrowedReceipt = paid.additionalReceipts[0].id;
+  assert.equal((await x.support.GET(download(other.id, borrowedReceipt), context(other.id))).status, 404);
+  assert.equal((await x.support.POST(uploadSupports(other.id, supportInput, files), context(other.id))).status, 409);
+  await x.applySchemaAgain();
+  assert.deepEqual(await monthItems(x), [other, paid]);
+});
+
+test("un soporte adicional conserva el importe, la fecha y el PDF original de una obligación pagada", async (t) => {
+  const x = await setup(t);
+  const item = await created(x);
+  const original = await x.support.POST(multipart(item.id, supportInput), context(item.id));
+  assert.equal(original.status, 201);
+  const { item: paid } = await original.json();
+  const files = [supportFile(2), supportFile(3)];
+  const input = { requestId: "soporte-adicional-qa-001", paidOn: null };
+  const send = (payload = input, selected = files) => x.support.POST(uploadSupports(item.id, payload, selected), context(item.id));
+
+  const first = await send();
+  assert.equal(first.status, 201, await first.clone().text());
+  const { item: updated } = await first.json();
+  const { additionalReceipts, ...fields } = updated;
+  assert.deepEqual(fields, paid);
+  assert.deepEqual(additionalReceipts.map(receipt => receipt.filename).sort(), files.map(file => file.name));
+  const replay = await send();
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { item: updated });
+  assert.equal((await send(input, [files[0], supportFile(4)])).status, 409);
+  const previous = await x.support.GET(download(item.id), context(item.id));
+  assert.deepEqual(Buffer.from(await previous.arrayBuffer()), pdf);
+  assert.deepEqual(await monthItems(x), [updated]);
+});
+
+test("el lote se rechaza completo ante un archivo inválido, exceso de tamaño o más de cinco PDF", async (t) => {
+  const x = await setup(t);
+  const item = await created(x);
+  const send = (payload, files) => x.support.POST(uploadSupports(item.id, payload, files), context(item.id));
+  const valid = supportFile(1);
+  const invalid = { ...supportFile(2), bytes: Buffer.from("PDF incompleto") };
+  const maxFileBytes = 5 * 1024 * 1024;
+  const combinedLimitHalf = 4 * 1024 * 1024;
+  const tooMany = Array.from({ length: 6 }, (_, index) => supportFile(index + 1));
+  for (const [payload, files] of [
+    [supportInput, [valid, invalid]],
+    [supportInput, [valid, supportFile(2, maxFileBytes)]],
+    [supportInput, [supportFile(1, combinedLimitHalf), supportFile(2, combinedLimitHalf)]],
+    [supportInput, tooMany],
+    [{ ...supportInput, paidOn: null }, [valid]],
+  ]) {
+    const response = await send(payload, files);
+    assert.ok(response.status >= 400 && response.status < 500, await response.clone().text());
+    assert.deepEqual(await monthItems(x), [item]);
+  }
+  assert.equal((await x.support.GET(download(item.id), context(item.id))).status, 404);
+
+  const accepted = await send(supportInput, tooMany.slice(0, 5));
+  assert.equal(accepted.status, 201, await accepted.clone().text());
+  assert.equal((await accepted.json()).item.additionalReceipts.length, 4);
+});
+
 test("fechas, montos y PDF inválidos no modifican las obligaciones", async (t) => {
   const x = await setup(t);
   assert.equal((await x.month.GET(getMonth("2026-13"))).status, 400);
@@ -161,6 +265,7 @@ test("API y soporte exigen administrador central, y las escrituras verifican el 
     assert.equal((await x.catalogue.PATCH(patchName(change))).status, expected);
     assert.equal((await x.catalogue.PATCH(patchName({ id: change.id, version: 0, active: false }))).status, expected);
     assert.equal((await x.support.GET(download(id), context(id))).status, expected);
+    assert.equal((await x.support.GET(download(id, "1ae4c19d-9ce3-4be0-8afe-c2437eb6eec1"), context(id))).status, expected);
     assert.equal((await x.support.POST(multipart(id, supportInput), context(id))).status, expected);
   }
   const x = monthlyObligationRoutes(unexpectedQuery);
@@ -322,10 +427,10 @@ test("una etiqueta de Canon sede 1 editada antes de la migración aparece en su 
   const supportHash = hash(JSON.stringify({ id, paidOn: supportInput.paidOn, filename, sha256: receiptHash }));
 
   const x = await setup(t, async (pg, migration) => {
-    // The deployed catalogue had overrides but did not yet have custom categories or an active flag.
-    const catalogueStart = migration.indexOf('CREATE TABLE IF NOT EXISTS "MonthlyObligationCategoryName"');
-    assert.ok(catalogueStart > 0);
-    await pg.exec(migration.slice(0, catalogueStart) + `
+    // The legacy schema stored the PDF on the obligation and only supported catalogue overrides.
+    const legacySchemaEnd = migration.indexOf('CREATE TABLE IF NOT EXISTS "MonthlyObligationAdditionalReceipt"');
+    assert.ok(legacySchemaEnd > 0);
+    await pg.exec(migration.slice(0, legacySchemaEnd) + `
       CREATE TABLE "MonthlyObligationCategoryName" (
         "id" TEXT PRIMARY KEY,
         "label" VARCHAR(160) NOT NULL CHECK (length(btrim("label")) > 0),
@@ -374,4 +479,14 @@ test("una etiqueta de Canon sede 1 editada antes de la migración aparece en su 
   assert.equal(retireDefault.status, 200, await retireDefault.clone().text());
   assert.deepEqual(await retireDefault.json(), { category: { ...untouched, active: false, version: 1 } });
   assert.deepEqual(await monthItems(x), items);
+
+  const extra = supportFile(2);
+  const added = await x.support.POST(uploadSupports(id, { requestId: "soporte-legado-qa-002", paidOn: null }, [extra]), context(id));
+  assert.equal(added.status, 201, await added.clone().text());
+  const { item: withExtra } = await added.json();
+  assert.equal(withExtra.paidOn, supportInput.paidOn);
+  assert.deepEqual(withExtra.receipt, items[0].receipt);
+  assert.equal(withExtra.additionalReceipts.length, 1);
+  const originalAfterAppend = await x.support.GET(download(id), context(id));
+  assert.deepEqual(Buffer.from(await originalAfterAppend.arrayBuffer()), pdf);
 });

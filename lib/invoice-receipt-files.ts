@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { MAX_OBLIGATION_RECEIPTS_PER_UPLOAD, MAX_OBLIGATION_RECEIPTS_TOTAL_BYTES } from "@/lib/monthly-obligation-types";
 
 export const MAX_INVOICE_RECEIPT_BYTES = 5 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES = 8 * 1024;
-const MAX_MULTIPART_BYTES = MAX_INVOICE_RECEIPT_BYTES + 32 * 1024;
+const MAX_MULTIPART_OVERHEAD_BYTES = 32 * 1024;
 
 export type InvoiceReceiptFile = { name: string; bytes: Uint8Array; size: number; sha256: string };
 export class InvoiceReceiptFileError extends Error {
@@ -73,29 +74,60 @@ function jsonPayload(text: string) {
   catch { throw new InvoiceReceiptFileError("Los datos enviados no son JSON válido.", 400, "INVALID_JSON"); }
 }
 
-export async function readInvoicePaymentRequest(request: Request, { requireReceipt = false }: { requireReceipt?: boolean } = {}): Promise<{ payload: unknown; receipt?: InvoiceReceiptFile }> {
-  const contentType = request.headers.get("content-type") || "";
-  const mime = contentType.split(";", 1)[0].trim().toLowerCase();
-  if (mime === "application/json" && !requireReceipt) {
-    const body = await limitedBody(request, MAX_PAYLOAD_BYTES);
-    return { payload: jsonPayload(body.toString("utf8")) };
+function contentMime(contentType: string) {
+  return contentType.split(";", 1)[0].trim().toLowerCase();
+}
+
+async function readPaymentForm(request: Request, contentType: string, maximumFileBytes: number) {
+  if (contentMime(contentType) !== "multipart/form-data") {
+    throw new InvoiceReceiptFileError("Envía los datos del pago y el comprobante en el formato permitido.", 415, "INVALID_CONTENT_TYPE");
   }
-  if (mime !== "multipart/form-data") throw new InvoiceReceiptFileError("Envía los datos del pago y el comprobante en el formato permitido.", 415, "INVALID_CONTENT_TYPE");
-  const body = await limitedBody(request, MAX_MULTIPART_BYTES);
-  let form: FormData;
+  const body = await limitedBody(request, maximumFileBytes + MAX_MULTIPART_OVERHEAD_BYTES);
   try {
-    form = await new Request("http://localhost/invoice-receipt", { method: "POST", headers: { "Content-Type": contentType }, body }).formData();
+    return await new Request("http://localhost/invoice-receipt", { method: "POST", headers: { "Content-Type": contentType }, body }).formData();
   } catch { throw new InvoiceReceiptFileError("La carga del comprobante está incompleta o no es válida. Selecciona el archivo e intenta de nuevo.", 400, "INVALID_MULTIPART"); }
+}
+
+function paymentFormFields(form: FormData, maximumFiles: number) {
   const fields = [...form.keys()];
-  if (fields.some(key => key !== "payload" && key !== "receipt") || form.getAll("payload").length !== 1 || form.getAll("receipt").length > 1) {
+  const files = form.getAll("receipt");
+  if (fields.some(key => key !== "payload" && key !== "receipt") || form.getAll("payload").length !== 1 || files.length > maximumFiles) {
     throw new InvoiceReceiptFileError("La solicitud del comprobante contiene campos no permitidos o repetidos.");
   }
   const payload = form.get("payload");
   if (typeof payload !== "string") throw new InvoiceReceiptFileError("Faltan los datos del pago.");
-  const parsed = jsonPayload(payload);
-  const file = form.get("receipt");
-  if (file === null && !requireReceipt) return { payload: parsed };
-  if (!file || typeof file === "string") throw new InvoiceReceiptFileError("Selecciona un comprobante PDF.");
+  return { payload: jsonPayload(payload), files };
+}
+
+async function uploadedReceiptFile(file: File) {
   if (file.size > MAX_INVOICE_RECEIPT_BYTES) throw new InvoiceReceiptFileError("El PDF debe pesar máximo 5 MB.", 413, "RECEIPT_TOO_LARGE");
-  return { payload: parsed, receipt: receiptFile(file.name, new Uint8Array(await file.arrayBuffer()), file.type) };
+  return receiptFile(file.name, new Uint8Array(await file.arrayBuffer()), file.type);
+}
+
+export async function readInvoicePaymentRequest(request: Request, { requireReceipt = false }: { requireReceipt?: boolean } = {}): Promise<{ payload: unknown; receipt?: InvoiceReceiptFile }> {
+  const contentType = request.headers.get("content-type") || "";
+  if (contentMime(contentType) === "application/json" && !requireReceipt) {
+    const body = await limitedBody(request, MAX_PAYLOAD_BYTES);
+    return { payload: jsonPayload(body.toString("utf8")) };
+  }
+  const form = await readPaymentForm(request, contentType, MAX_INVOICE_RECEIPT_BYTES);
+  const { payload, files: [file] } = paymentFormFields(form, 1);
+  if (file === undefined && !requireReceipt) return { payload };
+  if (!file || typeof file === "string") throw new InvoiceReceiptFileError("Selecciona un comprobante PDF.");
+  return { payload, receipt: await uploadedReceiptFile(file) };
+}
+
+export async function readMonthlyObligationSupportRequest(request: Request): Promise<{ payload: unknown; receipts: InvoiceReceiptFile[] }> {
+  const contentType = request.headers.get("content-type") || "";
+  const form = await readPaymentForm(request, contentType, MAX_OBLIGATION_RECEIPTS_TOTAL_BYTES);
+  const { payload, files } = paymentFormFields(form, MAX_OBLIGATION_RECEIPTS_PER_UPLOAD);
+  if (!files.length || !files.every((file): file is File => typeof file !== "string")) {
+    throw new InvoiceReceiptFileError("Selecciona al menos un soporte PDF.");
+  }
+  if (files.reduce((total, file) => total + file.size, 0) > MAX_OBLIGATION_RECEIPTS_TOTAL_BYTES) {
+    throw new InvoiceReceiptFileError("Los soportes pueden pesar máximo 8 MB en total.", 413, "REQUEST_TOO_LARGE");
+  }
+  const receipts = [];
+  for (const file of files) receipts.push(await uploadedReceiptFile(file));
+  return { payload, receipts };
 }

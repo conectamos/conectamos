@@ -26,6 +26,9 @@ export type MonthlyObligationCategory = {
   active: boolean;
 };
 
+export const MAX_OBLIGATION_RECEIPTS_PER_UPLOAD = 5;
+export const MAX_OBLIGATION_RECEIPTS_TOTAL_BYTES = 8 * 1024 * 1024;
+
 export type MonthlyObligation = {
   id: string;
   month: string;
@@ -35,6 +38,7 @@ export type MonthlyObligation = {
   dueDate: string | null;
   paidOn: string | null;
   receipt: { filename: string; size: number } | null;
+  additionalReceipts?: { id: string; filename: string; size: number }[];
 };
 
 export function obligationConceptLabel(

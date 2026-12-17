@@ -5,7 +5,10 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import { obligationsNavigation } from "@/app/dashboard/_components/obligations-navigation";
 import { DashboardSidebar, type NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
-import { obligationConceptLabel, type MonthlyObligation, type MonthlyObligationCategory } from "@/lib/monthly-obligation-types";
+import {
+  MAX_OBLIGATION_RECEIPTS_PER_UPLOAD, MAX_OBLIGATION_RECEIPTS_TOTAL_BYTES,
+  obligationConceptLabel, type MonthlyObligation, type MonthlyObligationCategory,
+} from "@/lib/monthly-obligation-types";
 import { formatoPesos } from "@/lib/monthly-reports-view";
 import styles from "./workspace.module.css";
 
@@ -28,6 +31,7 @@ const dateFormatter = new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogo
 const monthName = (month: string) => monthFormatter.format(new Date(`${month}-01T12:00:00Z`));
 const dateName = (date: string) => dateFormatter.format(new Date(`${date}T12:00:00Z`));
 const maxReceiptSize = 5 * 1024 * 1024;
+const maxReceiptTotalMB = MAX_OBLIGATION_RECEIPTS_TOTAL_BYTES / (1024 * 1024);
 const newConceptOption = "nuevo";
 
 type View = "mensual" | "soportes";
@@ -40,7 +44,10 @@ type WriteIntent = { endpoint: string; request: RequestInit; concept?: { action:
 
 const isPaid = (item: MonthlyObligation) => Boolean(item.receipt && item.paidOn);
 const isOverdue = (item: MonthlyObligation, today: string) => !isPaid(item) && !!item.dueDate && item.dueDate < today;
-const supportUrl = (id: string) => `/api/obligaciones/${encodeURIComponent(id)}/support`;
+function supportUrl(id: string, receiptId?: string | null) {
+  const base = `/api/obligaciones/${encodeURIComponent(id)}/support`;
+  return receiptId ? `${base}?${new URLSearchParams({ receiptId })}` : base;
+}
 const conceptOptionLabel = (entry: MonthlyObligationCategory) => entry.active ? entry.label : `${entry.label} (retirado)`;
 const conceptConfirmation: Record<ConceptAction, string> = {
   add: "se agregó al catálogo.",
@@ -48,6 +55,21 @@ const conceptConfirmation: Record<ConceptAction, string> = {
   retire: "se retiró del desplegable.",
   restore: "volvió al desplegable.",
 };
+
+function receiptSelectionError(files: File[]) {
+  if (!files.length) return "Selecciona al menos un comprobante PDF.";
+  if (files.length > MAX_OBLIGATION_RECEIPTS_PER_UPLOAD) {
+    return `Puedes adjuntar hasta ${MAX_OBLIGATION_RECEIPTS_PER_UPLOAD} comprobantes por guardado.`;
+  }
+  const invalid = files.find((file) =>
+    !/\.pdf$/i.test(file.name) || (file.type && file.type !== "application/pdf") || !file.size || file.size > maxReceiptSize,
+  );
+  if (invalid) return `«${invalid.name}» debe ser un PDF con contenido y pesar máximo 5 MB.`;
+  if (files.reduce((total, file) => total + file.size, 0) > MAX_OBLIGATION_RECEIPTS_TOTAL_BYTES) {
+    return `La suma de los archivos debe pesar máximo ${maxReceiptTotalMB} MB por guardado.`;
+  }
+  return "";
+}
 
 function parseAmount(value: string) {
   const text = value.trim().replace(/[\s$]/g, "");
@@ -81,6 +103,9 @@ function ObligationRow({ item, concept, today, busy, onAttach }: {
 }) {
   const paid = isPaid(item);
   const overdue = isOverdue(item, today);
+  const [showReceipts, setShowReceipts] = useState(false);
+  const receipts = [...(item.receipt ? [{ ...item.receipt, id: null }] : []), ...(item.additionalReceipts ?? [])];
+  const receiptListId = `obligation-receipts-${item.id}`;
   return (
     <li className={styles.row}>
       <div className={styles.rowTitle}>
@@ -96,16 +121,24 @@ function ObligationRow({ item, concept, today, busy, onAttach }: {
         <span className={`${styles.badge} ${paid ? styles.paid : overdue ? styles.overdue : styles.pending}`}>
           {paid ? "Pagada" : overdue ? "Vencida" : "Pendiente"}
         </span>
-        {item.receipt ? (
-          <a className={styles.secondary} href={supportUrl(item.id)} aria-label={`Descargar PDF de ${concept}`} title={item.receipt.filename}>
-            <DashboardIcon name="download" />Descargar PDF
-          </a>
-        ) : (
-          <button type="button" className={styles.secondary} disabled={busy} onClick={(event) => onAttach(item, event.currentTarget)} aria-label={`Adjuntar soporte para ${concept}`}>
-            <DashboardIcon name="document-add" />Adjuntar soporte
+        {receipts.length > 0 && (
+          <button type="button" className={styles.secondary} aria-expanded={showReceipts} aria-controls={receiptListId} onClick={() => setShowReceipts((value) => !value)}>
+            <DashboardIcon name="document" />{showReceipts ? "Ocultar soportes" : `Ver soportes (${receipts.length})`}
           </button>
         )}
+        <button type="button" className={styles.secondary} disabled={busy} onClick={(event) => onAttach(item, event.currentTarget)}
+          aria-label={`${paid ? "Agregar soportes" : "Adjuntar soportes"} para ${concept}`}>
+          <DashboardIcon name="document-add" />{paid ? "Agregar soportes" : "Adjuntar soportes"}
+        </button>
       </div>
+      {receipts.length > 0 && <ul id={receiptListId} className={styles.receiptList} aria-label={`Soportes de ${concept}`} hidden={!showReceipts}>
+        {receipts.map((receipt) => <li key={receipt.id ?? "original"}>
+          <span>{receipt.filename}</span>
+          <a className={styles.secondary} href={supportUrl(item.id, receipt.id)} aria-label={`Descargar PDF ${receipt.filename}`}>
+            <DashboardIcon name="download" />Descargar PDF
+          </a>
+        </li>)}
+      </ul>}
     </li>
   );
 }
@@ -120,6 +153,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
   const [form, setForm] = useState<OpenForm | null>(null);
   const [category, setCategory] = useState("");
   const [newLabel, setNewLabel] = useState("");
+  const [selectedReceipts, setSelectedReceipts] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
   const [pendingIntent, setPendingIntent] = useState<WriteIntent | null>(null);
   const [notice, setNotice] = useState("");
@@ -127,6 +161,8 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
   const writeLock = useRef(false);
   const pageHeading = useRef<HTMLHeadingElement>(null);
   const formHeading = useRef<HTMLHeadingElement>(null);
+  const receiptPicker = useRef<HTMLInputElement>(null);
+  const receiptPickerButton = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const supports = view === "soportes";
   const locked = saving || pendingIntent !== null;
@@ -196,6 +232,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
 
   function closeForm() {
     setForm(null);
+    setSelectedReceipts([]);
     setFormError("");
     setPendingIntent(null);
     requestAnimationFrame(() => {
@@ -217,6 +254,16 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
     setReport(null);
     setMonth(monthInput);
     setRefresh((value) => value + 1);
+  }
+
+  function selectReceipts(input: HTMLInputElement) {
+    const files = Array.from(input.files ?? []);
+    input.value = "";
+    if (!files.length) return;
+    const selected = [...selectedReceipts, ...files];
+    const error = receiptSelectionError(selected);
+    setFormError(error);
+    if (!error) setSelectedReceipts(selected);
   }
 
   function prepareWrite(form: PaymentForm, values: FormData): WriteIntent | null {
@@ -246,14 +293,14 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
         }),
       };
     } else {
-      const file = values.get("receipt");
-      if (!(file instanceof File) || !file.size || file.size > maxReceiptSize || !/\.pdf$/i.test(file.name)) {
-        setFormError("Selecciona un comprobante PDF de máximo 5 MB.");
+      const error = receiptSelectionError(selectedReceipts);
+      if (error) {
+        setFormError(error);
         return null;
       }
       const body = new FormData();
-      body.set("payload", JSON.stringify({ requestId: form.requestId, paidOn: values.get("paidOn") }));
-      body.set("receipt", file);
+      body.set("payload", JSON.stringify({ requestId: form.requestId, paidOn: isPaid(form.item) ? null : values.get("paidOn") }));
+      for (const receipt of selectedReceipts) body.append("receipt", receipt);
       endpoint = supportUrl(form.item.id);
       request = { method: "POST", body };
     }
@@ -271,15 +318,26 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
     let response: Response | undefined;
     try {
       response = await fetch(intent.endpoint, intent.request);
-      if (form.kind === "create" && response.status === 409) {
+      if (response.status === 409) {
         const error = await response.clone().json().catch(() => null);
-        if (error?.code === "CATEGORY_INACTIVE") {
+        if (form.kind === "create" && error?.code === "CATEGORY_INACTIVE") {
           const data = await readMonth(month).catch(() => null);
           if (data) setReport({ month, ...data });
           setCategory("");
           setPendingIntent(null);
           setFormError("Ese concepto fue retirado. Selecciona otro para registrar la obligación.");
           return;
+        }
+        if (form.kind === "support" && error?.code === "RECEIPT_EXISTS") {
+          const data = await readMonth(month).catch(() => null);
+          const updated = data?.items.find((item) => item.id === form.item.id);
+          if (data && updated && isPaid(updated)) {
+            setReport({ month, ...data });
+            setPendingIntent(null);
+            setForm({ ...form, item: updated, requestId: crypto.randomUUID() });
+            setFormError("La obligación se pagó mientras la consultabas. Puedes guardar los PDF seleccionados como soportes adicionales.");
+            return;
+          }
         }
       }
       const { item } = await readResponse<{ item: MonthlyObligation }>(response, "No pudimos guardar el registro. Intenta de nuevo.");
@@ -294,7 +352,11 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
           : [item, ...existing];
         return { ...previous, items };
       });
-      setNotice(form.kind === "create" ? "Obligación registrada." : "Soporte guardado. La obligación quedó pagada.");
+      if (form.kind === "create") setNotice("Obligación registrada.");
+      else {
+        const saved = selectedReceipts.length === 1 ? "Soporte guardado." : `${selectedReceipts.length} soportes guardados.`;
+        setNotice(isPaid(form.item) ? saved : `${saved} La obligación quedó pagada.`);
+      }
       closeForm();
     } catch (error) {
       // If the response was lost, the server may already have committed the write.
@@ -469,11 +531,13 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
             </div>
           </form>}
 
-          {form && form.kind !== "catalogue" && <form className={styles.editor} onSubmit={saveForm}>
-            <h3 ref={formHeading} tabIndex={-1}>{form.kind === "create" ? "Nueva obligación" : "Adjuntar soporte de pago"}</h3>
-            <p>{form.kind === "create"
-              ? `Registra el valor previsto para ${monthText}.`
-              : `${obligationConceptLabel(form.item, categories)} · ${formatoPesos(form.item.amount)}. Al guardar el archivo, la obligación quedará pagada.`}</p>
+          {form && form.kind !== "catalogue" && <form className={styles.editor} aria-labelledby="obligation-form-title" onSubmit={saveForm}>
+            <h3 id="obligation-form-title" ref={formHeading} tabIndex={-1}>{form.kind === "create" ? "Nueva obligación" : isPaid(form.item) ? "Agregar soportes de pago" : "Adjuntar soportes de pago"}</h3>
+            {form.kind === "create" ? <p>Registra el valor previsto para {monthText}.</p> : <p>
+              {obligationConceptLabel(form.item, categories)} · {formatoPesos(form.item.amount)}. {form.item.paidOn
+                ? <>Pagada el <time dateTime={form.item.paidOn}>{dateName(form.item.paidOn)}</time>.</>
+                : "Al guardar los comprobantes, la obligación quedará pagada."}
+            </p>}
             <fieldset disabled={locked}>
               {form.kind === "create" ? <>
                 <label>Concepto<select name="category" value={category} onChange={(event) => setCategory(event.target.value)} required>
@@ -485,16 +549,31 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
                 <label>Valor en COP<input name="amount" inputMode="decimal" placeholder="125.000,50" required /></label>
                 <label>Vencimiento (opcional)<input name="dueDate" type="date" min="1900-01-01" max="2100-12-31" /></label>
               </> : <>
-                <label>Fecha de pago<input name="paidOn" type="date" defaultValue={today} min="1900-01-01" max={today} required /></label>
-                <label>Comprobante PDF<input name="receipt" type="file" accept=".pdf,application/pdf" required aria-describedby="obligations-file-info" />
-                  <small id="obligations-file-info">Tamaño máximo de 5 MB.</small>
-                </label>
+                {!isPaid(form.item) && <label>Fecha de pago<input name="paidOn" type="date" defaultValue={today} min="1900-01-01" max={today} required /></label>}
+                <div className={styles.uploadField}>
+                  <span>Comprobantes PDF</span>
+                  <input ref={receiptPicker} type="file" accept=".pdf,application/pdf" multiple hidden onChange={(event) => selectReceipts(event.currentTarget)} />
+                  <button ref={receiptPickerButton} type="button" className={styles.secondary} aria-describedby="obligations-file-info" onClick={() => receiptPicker.current?.click()}>
+                    <DashboardIcon name="document-add" />{selectedReceipts.length ? "Añadir más PDF" : "Seleccionar PDF"}
+                  </button>
+                  <small id="obligations-file-info">Hasta {MAX_OBLIGATION_RECEIPTS_PER_UPLOAD} PDF por guardado. Máximo 5 MB por archivo y {maxReceiptTotalMB} MB en total.</small>
+                </div>
               </>}
             </fieldset>
+            {form.kind === "support" && selectedReceipts.length > 0 && <ul className={styles.receiptList} aria-label="Comprobantes seleccionados">
+              {selectedReceipts.map((file, index) => <li key={`${file.name}-${index}`}>
+                <span>{file.name}</span>
+                <button type="button" className={styles.secondary} disabled={locked} aria-label={`Quitar ${file.name} de la selección`} onClick={() => {
+                  setSelectedReceipts((selected) => selected.filter((_, position) => position !== index));
+                  setFormError("");
+                  receiptPickerButton.current?.focus();
+                }}>Quitar</button>
+              </li>)}
+            </ul>}
             {formError && <p className={styles.error} role="alert">{formError}</p>}
             <div className={styles.formActions}>
               <button type="button" className={styles.secondary} onClick={closeForm} disabled={locked}>Cancelar</button>
-              <button type="submit" className={styles.primary} disabled={saving}>{saving ? "Guardando…" : pendingIntent ? "Reintentar guardado" : form.kind === "create" ? "Registrar obligación" : "Guardar soporte"}</button>
+              <button type="submit" className={styles.primary} disabled={saving || (form.kind === "support" && !selectedReceipts.length)}>{saving ? "Guardando…" : pendingIntent ? "Reintentar guardado" : form.kind === "create" ? "Registrar obligación" : "Guardar soportes"}</button>
             </div>
           </form>}
 

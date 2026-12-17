@@ -1,6 +1,6 @@
 import { getSessionUser } from "@/lib/auth";
 import { assertInvoiceWriteRequest, invoiceErrorResponse, invoiceJson } from "@/lib/invoice-payments";
-import { readInvoicePaymentRequest } from "@/lib/invoice-receipt-files";
+import { readMonthlyObligationSupportRequest } from "@/lib/invoice-receipt-files";
 import { assertMonthlyObligationsAccess, attachMonthlyObligationSupport, monthlyObligationId, readMonthlyObligationSupport } from "@/lib/monthly-obligations";
 
 export const runtime = "nodejs";
@@ -13,16 +13,17 @@ export async function POST(request: Request, context: Context) {
     assertMonthlyObligationsAccess(session);
     assertInvoiceWriteRequest(request, { allowMultipart: true });
     const id = monthlyObligationId((await context.params).id);
-    const { payload, receipt } = await readInvoicePaymentRequest(request, { requireReceipt: true });
-    const result = await attachMonthlyObligationSupport(id, payload, receipt, session);
+    const { payload, receipts } = await readMonthlyObligationSupportRequest(request);
+    const result = await attachMonthlyObligationSupport(id, payload, receipts, session);
     return invoiceJson({ item: result.item }, result.replayed ? 200 : 201);
   } catch (error) { return invoiceErrorResponse(error); }
 }
 
-export async function GET(_request: Request, context: Context) {
+export async function GET(request: Request, context: Context) {
   try {
     const session = await getSessionUser();
-    const file = await readMonthlyObligationSupport((await context.params).id, session);
+    const receiptId = new URL(request.url).searchParams.get("receiptId");
+    const file = await readMonthlyObligationSupport((await context.params).id, session, receiptId);
     const asciiName = file.name.replace(/[^\x20-\x7e]|["\\]/g, "_");
     const encodedName = encodeURIComponent(file.name).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
     return new Response(Uint8Array.from(file.bytes), { headers: {

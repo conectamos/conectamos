@@ -17,10 +17,11 @@ type Session = {
   perfilTipo?: unknown;
 };
 
-type ObligationRow = Omit<MonthlyObligation, "amount" | "receipt"> & {
+type ObligationRow = Omit<MonthlyObligation, "amount" | "receipt" | "additionalReceipts"> & {
   amountCents: bigint;
   receiptFilename: string | null;
   receiptSize: number | null;
+  additionalReceipts: MonthlyObligation["additionalReceipts"] | null;
 };
 
 type StoredObligation = ObligationRow & {
@@ -207,14 +208,21 @@ function dto(row: ObligationRow): MonthlyObligation {
     id: row.id, month: row.month, category: row.category, concept: row.concept,
     amount: Number(row.amountCents) / 100, dueDate: row.dueDate, paidOn: row.paidOn,
     receipt: row.receiptFilename && row.receiptSize !== null ? { filename: row.receiptFilename, size: row.receiptSize } : null,
+    ...(row.additionalReceipts?.length ? { additionalReceipts: row.additionalReceipts } : {}),
   };
 }
 
-async function findObligation(key: { id: string; requestId?: never } | { id?: never; requestId: string }) {
-  const [row] = await prisma.$queryRaw<StoredObligation[]>`
+async function findObligation(
+  key: { id: string; requestId?: never } | { id?: never; requestId: string },
+  db: Pick<typeof prisma, "$queryRaw"> = prisma,
+) {
+  const [row] = await db.$queryRaw<StoredObligation[]>`
     SELECT "id"::text, "month", "category", "concept", "amountCents",
       TO_CHAR("dueDate", 'YYYY-MM-DD') AS "dueDate", TO_CHAR("paidOn", 'YYYY-MM-DD') AS "paidOn",
-      "receiptFilename", "receiptSize", "createRequestHash", "supportRequestId", "supportRequestHash"
+      "receiptFilename", "receiptSize", "createRequestHash", "supportRequestId", "supportRequestHash",
+      (SELECT json_agg(json_build_object('id', r."id", 'filename', r."filename", 'size', r."size")
+        ORDER BY r."createdAt", r."position", r."id")
+        FROM "MonthlyObligationAdditionalReceipt" r WHERE r."obligationId" = "MonthlyObligation"."id") AS "additionalReceipts"
     FROM "MonthlyObligation"
     WHERE "id" = ${key.id ?? null}::uuid OR "createRequestId" = ${key.requestId ?? null}
   `;
@@ -227,7 +235,10 @@ export async function listMonthlyObligations(value: string | null, session: Sess
   const rows = await prisma.$queryRaw<ObligationRow[]>`
     SELECT "id"::text, "month", "category", "concept", "amountCents",
       TO_CHAR("dueDate", 'YYYY-MM-DD') AS "dueDate", TO_CHAR("paidOn", 'YYYY-MM-DD') AS "paidOn",
-      "receiptFilename", "receiptSize"
+      "receiptFilename", "receiptSize",
+      (SELECT json_agg(json_build_object('id', r."id", 'filename', r."filename", 'size', r."size")
+        ORDER BY r."createdAt", r."position", r."id")
+        FROM "MonthlyObligationAdditionalReceipt" r WHERE r."obligationId" = "MonthlyObligation"."id") AS "additionalReceipts"
     FROM "MonthlyObligation" WHERE "month" = ${month}
     ORDER BY ("paidOn" IS NOT NULL), "dueDate" NULLS LAST, "concept", "id"
   `;
@@ -273,50 +284,96 @@ function uniqueConflict(error: unknown) {
     && "code" in error.meta && error.meta.code === "23505";
 }
 
-export async function attachMonthlyObligationSupport(idValue: string, payload: unknown, file: unknown, session: Session | null) {
+export async function attachMonthlyObligationSupport(idValue: string, payload: unknown, files: readonly unknown[], session: Session | null) {
   assertMonthlyObligationsAccess(session);
   const id = monthlyObligationId(idValue);
   const data = record(payload, ["requestId", "paidOn"]);
   const requestId = requestKey(data.requestId);
-  const paidOn = dateKey(data.paidOn, "La fecha de pago");
-  if (paidOn > getDateKeyInColombia()) throw new InvoicePaymentsError("La fecha de pago no puede ser posterior a hoy.");
-  const receipt = validateInvoiceReceiptFile(file);
-  const requestHash = digest({ id, paidOn, filename: receipt.name, sha256: receipt.sha256 });
-  let attached: { id: string } | undefined;
+  const paidOn = data.paidOn === null ? null : dateKey(data.paidOn, "La fecha de pago");
+  if (paidOn && paidOn > getDateKeyInColombia()) throw new InvoicePaymentsError("La fecha de pago no puede ser posterior a hoy.");
+  const [first, ...remaining] = files.map(validateInvoiceReceiptFile);
+  if (!first) throw new InvoicePaymentsError("Selecciona al menos un comprobante PDF.");
+  const receipts = [first, ...remaining];
+  const requestHash = paidOn && remaining.length === 0
+    ? digest({ id, paidOn, filename: first.name, sha256: first.sha256 })
+    : digest({ id, paidOn, receipts: receipts.map(({ name, sha256 }) => ({ name, sha256 })) });
+
   try {
-    [attached] = await prisma.$queryRaw<{ id: string }[]>`
-      UPDATE "MonthlyObligation" SET "paidOn" = ${paidOn}::date,
-        "supportRequestId" = ${requestId}, "supportRequestHash" = ${requestHash},
-        "receiptFilename" = ${receipt.name}, "receiptSize" = ${receipt.size}, "receiptSha256" = ${receipt.sha256},
-        "receiptBytes" = ${new Uint8Array(receipt.bytes)}, "paidById" = ${session.id},
-        "paidByProfileId" = ${session.perfilId ?? null}, "paidBy" = ${actorName(session)}, "paidRecordedAt" = NOW()
-      WHERE "id" = ${id}::uuid AND "paidOn" IS NULL
-      RETURNING "id"::text
-    `;
+    return await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "MonthlyObligation" WHERE "id" = ${id}::uuid FOR UPDATE`;
+      const stored = await findObligation({ id }, tx);
+      if (!stored) throw new InvoicePaymentsError("No se encontró la obligación.", 404, "NOT_FOUND");
+
+      const [previous] = await tx.$queryRaw<{ requestHash: string }[]>`
+        SELECT "requestHash" FROM "MonthlyObligationAdditionalReceipt"
+        WHERE "obligationId" = ${id}::uuid AND "requestId" = ${requestId} LIMIT 1
+      `;
+      const replayHash = stored.supportRequestId === requestId ? stored.supportRequestHash : previous?.requestHash;
+      if (replayHash) {
+        if (replayHash !== requestHash) {
+          throw new InvoicePaymentsError("El intento ya se usó con datos de pago diferentes.", 409, "IDEMPOTENCY_CONFLICT");
+        }
+        return { item: dto(stored), replayed: true };
+      }
+      if (paidOn && stored.paidOn) {
+        throw new InvoicePaymentsError("La obligación ya está pagada. Actualiza el mes para agregar más soportes.", 409, "RECEIPT_EXISTS");
+      }
+      if (!paidOn && !stored.paidOn) {
+        throw new InvoicePaymentsError("Registra primero la fecha y el soporte de pago de esta obligación.", 409, "PAYMENT_REQUIRED");
+      }
+
+      const author = actorName(session);
+      if (paidOn) {
+        await tx.$queryRaw`
+          UPDATE "MonthlyObligation" SET "paidOn" = ${paidOn}::date,
+            "supportRequestId" = ${requestId}, "supportRequestHash" = ${requestHash},
+            "receiptFilename" = ${first.name}, "receiptSize" = ${first.size}, "receiptSha256" = ${first.sha256},
+            "receiptBytes" = ${first.bytes}, "paidById" = ${session.id},
+            "paidByProfileId" = ${session.perfilId ?? null}, "paidBy" = ${author}, "paidRecordedAt" = NOW()
+          WHERE "id" = ${id}::uuid RETURNING "id"::text
+        `;
+      }
+
+      const additional = paidOn ? remaining : receipts;
+      for (const [index, receipt] of additional.entries()) {
+        await tx.$queryRaw`
+          INSERT INTO "MonthlyObligationAdditionalReceipt" (
+            "id", "obligationId", "requestId", "requestHash", "position", "filename", "size", "sha256", "bytes",
+            "createdById", "createdByProfileId", "createdBy"
+          ) VALUES (
+            ${randomUUID()}::uuid, ${id}::uuid, ${requestId}, ${requestHash}, ${index + 1}, ${receipt.name},
+            ${receipt.size}, ${receipt.sha256}, ${receipt.bytes}, ${session.id}, ${session.perfilId ?? null}, ${author}
+          ) RETURNING "id"::text
+        `;
+      }
+      const saved = await findObligation({ id }, tx);
+      if (!saved) throw new InvoicePaymentsError("No fue posible verificar los soportes.", 503, "UNAVAILABLE");
+      return { item: dto(saved), replayed: false };
+    }, { timeout: 15_000 });
   } catch (error) {
     if (!uniqueConflict(error)) throw error;
     throw new InvoicePaymentsError("El intento ya se usó para guardar otro soporte.", 409, "IDEMPOTENCY_CONFLICT");
   }
-  const stored = await findObligation({ id });
-  if (!stored) throw new InvoicePaymentsError("No se encontró la obligación.", 404, "NOT_FOUND");
-  if (stored.supportRequestId !== requestId) {
-    throw new InvoicePaymentsError("La obligación ya tiene un soporte registrado.", 409, "RECEIPT_EXISTS");
-  }
-  if (stored.supportRequestHash !== requestHash) {
-    throw new InvoicePaymentsError("El intento ya se usó con datos de pago diferentes.", 409, "IDEMPOTENCY_CONFLICT");
-  }
-  return { item: dto(stored), replayed: !attached };
 }
 
-export async function readMonthlyObligationSupport(idValue: string, session: Session | null) {
+export async function readMonthlyObligationSupport(idValue: string, session: Session | null, receiptId: string | null = null) {
   assertMonthlyObligationsAccess(session);
   const id = monthlyObligationId(idValue);
-  const [file] = await prisma.$queryRaw<{
+  if (receiptId !== null && !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(receiptId)) {
+    throw new InvoicePaymentsError("El identificador del soporte no es válido.");
+  }
+  type StoredReceipt = {
     name: string | null; size: number | null; sha256: string | null; bytes: Uint8Array | null;
-  }[]>`
-    SELECT "receiptFilename" AS "name", "receiptSize" AS "size", "receiptSha256" AS "sha256", "receiptBytes" AS "bytes"
-    FROM "MonthlyObligation" WHERE "id" = ${id}::uuid
-  `;
+  };
+  const [file] = receiptId === null
+    ? await prisma.$queryRaw<StoredReceipt[]>`
+        SELECT "receiptFilename" AS "name", "receiptSize" AS "size", "receiptSha256" AS "sha256", "receiptBytes" AS "bytes"
+        FROM "MonthlyObligation" WHERE "id" = ${id}::uuid
+      `
+    : await prisma.$queryRaw<StoredReceipt[]>`
+        SELECT "filename" AS "name", "size", "sha256", "bytes" FROM "MonthlyObligationAdditionalReceipt"
+        WHERE "obligationId" = ${id}::uuid AND "id" = ${receiptId}::uuid
+      `;
   if (!file?.bytes) throw new InvoicePaymentsError("No se encontró el soporte de pago.", 404, "RECEIPT_NOT_FOUND");
   return validateInvoiceReceiptFile(file);
 }

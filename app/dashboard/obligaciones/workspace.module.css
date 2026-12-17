@@ -78,7 +78,7 @@
   min-width: 0;
 }
 .toolbar { padding: 0 22px 18px; }
-.toolbar label, .editor label {
+.toolbar label, .editor label, .uploadField {
   display: grid;
   align-content: start;
   gap: 7px;
@@ -134,15 +134,7 @@
   padding: 0;
 }
 .editor small { color: #475569; font-size: 12px; font-weight: 400; }
-.editor input::file-selector-button {
-  margin-inline-end: 8px;
-  border-radius: 6px;
-  border: 1px solid #cbd5e1;
-  padding: 3px 8px;
-  background: #f1f5f9;
-  color: #334155;
-  cursor: pointer;
-}
+.uploadField .secondary { justify-self: start; }
 .formActions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .error, .editor .error, .success { margin: 12px 22px; border: 1px solid; border-radius: 9px; padding: 10px 12px; font-size: 14px; }
 .error, .editor .error { border-color: #fecaca; background: #fef2f2; color: #991b1b; }
@@ -171,6 +163,21 @@
 .rowFacts .money { font-weight: 750; }
 .rowActions { justify-content: flex-end; flex-wrap: wrap; }
 .rowActions .secondary { padding-inline: 9px; font-size: 13px; }
+.receiptList { grid-column: 1 / -1; list-style: none; margin: 0; padding: 0; }
+.editor .receiptList { margin-bottom: 16px; }
+.receiptList li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  border-top: 1px solid #e2e8f0;
+  padding: 8px 0;
+  color: #334155;
+  font-size: 14px;
+}
+.receiptList li span { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.receiptList .secondary { flex: none; }
 .badge { flex: none; align-self: center; border: 1px solid; border-radius: 6px; padding: 4px 7px; font-size: 12px; font-weight: 700; }
 .paid { border-color: #a7f3d0; background: #ecfdf5; color: #047857; }
 .overdue { border-color: #fecaca; background: #fef2f2; color: #991b1b; }

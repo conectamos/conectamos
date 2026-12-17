@@ -42,6 +42,23 @@ CREATE TABLE IF NOT EXISTS "MonthlyObligation" (
 CREATE INDEX IF NOT EXISTS "MonthlyObligation_month_dueDate_idx"
   ON "MonthlyObligation" ("month", "dueDate");
 
+CREATE TABLE IF NOT EXISTS "MonthlyObligationAdditionalReceipt" (
+  "id" UUID PRIMARY KEY,
+  "obligationId" UUID NOT NULL REFERENCES "MonthlyObligation" ("id") ON DELETE RESTRICT,
+  "requestId" VARCHAR(160) NOT NULL,
+  "requestHash" VARCHAR(64) NOT NULL,
+  "position" SMALLINT NOT NULL CHECK ("position" BETWEEN 1 AND 5),
+  "filename" VARCHAR(160) NOT NULL,
+  "size" INTEGER NOT NULL CHECK ("size" BETWEEN 1 AND 5242880),
+  "sha256" VARCHAR(64) NOT NULL,
+  "bytes" BYTEA NOT NULL CHECK (octet_length("bytes") = "size"),
+  "createdById" INTEGER NOT NULL,
+  "createdByProfileId" INTEGER,
+  "createdBy" TEXT NOT NULL,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE ("obligationId", "requestId", "position")
+);
+
 CREATE TABLE IF NOT EXISTS "MonthlyObligationCategoryName" (
   "id" TEXT PRIMARY KEY,
   "label" VARCHAR(160) NOT NULL CHECK (length(btrim("label")) > 0),
