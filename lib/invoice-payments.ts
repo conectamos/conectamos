@@ -17,12 +17,12 @@ type InvoiceSession = { id: number; perfilId?: number | null; perfilNombre?: str
 type DecimalLike = number | string | { toString(): string };
 type InvoiceRecord = {
   id: number; number: string; provider: string; providerId?: number | null; date: Date; amount: DecimalLike; paidAmount: DecimalLike;
-  dueDate?: Date | null; paidDate?: Date | null; deletedAt?: Date | null; deletedBy?: string | null;
+  creditAmount?: DecimalLike; dueDate?: Date | null; paidDate?: Date | null; deletedAt?: Date | null; deletedBy?: string | null;
   status: string; version: number; _count?: { payments: number };
 };
 export type InvoiceDueStatus = "SIN_FECHA" | "AL_DIA" | "PROXIMA" | "HOY" | "VENCIDA" | "PAGADA";
 export type AdministrativeInvoice = {
-  id: number; number: string; provider: string; providerId: number | null; date: string; amount: number; paidAmount: number;
+  id: number; number: string; provider: string; providerId: number | null; date: string; amount: number; paidAmount: number; creditAmount: number;
   dueDate: string | null; paidDate: string | null; dueStatus: InvoiceDueStatus; deletedAt: string | null; deletedBy: string | null;
   balance: number; status: "PENDIENTE" | "PAGADA"; paymentCount: number; version: number;
 };
@@ -119,14 +119,16 @@ function uniqueConflict(error: unknown) { return Boolean(error && typeof error =
 function invoiceDto(row: InvoiceRecord, paymentCount = row._count?.payments ?? 0, today = getDateKeyInColombia()): AdministrativeInvoice {
   const amount = storedCents(row.amount);
   const paid = storedCents(row.paidAmount);
-  if (paid > amount) throw new InvoicePaymentsError("El saldo registrado requiere revisión.", 503, "INVALID_STORED_BALANCE");
+  const credits = storedCents(row.creditAmount ?? 0);
+  const balance = amount - paid - credits;
+  if (balance < 0) throw new InvoicePaymentsError("El saldo registrado requiere revisión.", 503, "INVALID_STORED_BALANCE");
   const dueDate = row.dueDate?.toISOString().slice(0, 10) ?? null;
   return { id: row.id, number: row.number, provider: row.provider, providerId: row.providerId ?? null, date: row.date.toISOString().slice(0, 10),
-    dueDate, paidDate: paid === amount ? row.paidDate?.toISOString().slice(0, 10) ?? null : null,
-    dueStatus: invoiceDueStatus(dueDate, paid === amount, today),
+    dueDate, paidDate: balance === 0 ? row.paidDate?.toISOString().slice(0, 10) ?? null : null,
+    dueStatus: invoiceDueStatus(dueDate, balance === 0, today),
     deletedAt: row.deletedAt?.toISOString() ?? null, deletedBy: row.deletedBy ?? null,
-    amount: amount / 100, paidAmount: paid / 100, balance: (amount - paid) / 100,
-    status: paid === amount ? "PAGADA" : "PENDIENTE", paymentCount, version: row.version };
+    amount: amount / 100, paidAmount: paid / 100, creditAmount: credits / 100, balance: balance / 100,
+    status: balance === 0 ? "PAGADA" : "PENDIENTE", paymentCount, version: row.version };
 }
 
 function replayResult(hash: string, expected: string, response: unknown) {
@@ -139,7 +141,7 @@ function replayResult(hash: string, expected: string, response: unknown) {
   // Keep their financial/version result while supplying the new nullable fields.
   return { invoice: { ...invoice, providerId: invoice.providerId ?? null, dueDate: invoice.dueDate ?? null, paidDate: invoice.paidDate ?? null,
     dueStatus: invoice.dueStatus ?? invoiceDueStatus(invoice.dueDate ?? null, invoice.status === "PAGADA"),
-    deletedAt: invoice.deletedAt ?? null, deletedBy: invoice.deletedBy ?? null }, replayed: true };
+    creditAmount: invoice.creditAmount ?? 0, deletedAt: invoice.deletedAt ?? null, deletedBy: invoice.deletedBy ?? null }, replayed: true };
 }
 
 export function parseAdministrativeInvoice(value: unknown) {
@@ -235,7 +237,7 @@ export async function readInvoicePayments(params: URLSearchParams, session: Invo
   const afterSoon = new Date(todayDate); afterSoon.setUTCDate(afterSoon.getUTCDate() + 8);
   return prisma.$transaction(async (tx) => {
     const [summary, pendingCount, paidCount, overdueCount, dueSoonCount, providerOptions, undatedPaidCount] = await Promise.all([
-      tx.facturaAdministrativa.aggregate({ where, _sum: { amount: true, paidAmount: true }, _count: { _all: true } }),
+      tx.facturaAdministrativa.aggregate({ where, _sum: { amount: true, paidAmount: true, creditAmount: true }, _count: { _all: true } }),
       tx.facturaAdministrativa.count({ where: pendingWhere }),
       tx.facturaAdministrativa.count({ where: paidWhere }),
       tx.facturaAdministrativa.count({ where: { ...pendingWhere, dueDate: { lt: todayDate } } }),
@@ -263,8 +265,11 @@ export async function readInvoicePayments(params: URLSearchParams, session: Invo
     };
     const total = sumCents(summary._sum.amount);
     const collected = sumCents(summary._sum.paidAmount);
+    const credits = sumCents(summary._sum.creditAmount);
+    if (credits > total - collected) throw new InvoicePaymentsError("El saldo registrado requiere revisión.", 503, "INVALID_STORED_BALANCE");
     return { month, today, pendingScope: "ALL_MONTHS" as const, paidMonth: month, summary: { invoiceCount: summary._count._all, totalAmount: total / 100,
-      paidAmount: collected / 100, balance: (total - collected) / 100, pendingCount, paidCount, overdueCount, dueSoonCount, undatedPaidCount }, pending, paid, providerOptions };
+      paidAmount: collected / 100, creditAmount: credits / 100, balance: (total - collected - credits) / 100, pendingCount, paidCount,
+      overdueCount, dueSoonCount, undatedPaidCount }, pending, paid, providerOptions };
   }, { isolationLevel: "RepeatableRead", timeout: 20_000 });
 }
 
@@ -275,13 +280,13 @@ export async function readInvoiceAlerts(session: InvoiceSession | null) {
   const rows = await prisma.facturaAdministrativa.findMany({ where: {
     deletedAt: null, status: "PENDIENTE", dueDate: { lt: afterSoon },
   }, orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { date: "asc" }, { id: "asc" }],
-  select: { id: true, number: true, provider: true, dueDate: true, amount: true, paidAmount: true, version: true } });
+  select: { id: true, number: true, provider: true, dueDate: true, amount: true, paidAmount: true, creditAmount: true, version: true } });
   const counts = { overdue: 0, dueToday: 0, dueSoon: 0 };
   let balanceCents = BigInt(0);
   const entries = rows.map((row) => {
     const dueDate = row.dueDate!.toISOString().slice(0, 10);
     const dueStatus = invoiceDueStatus(dueDate, false, today);
-    const balance = storedCents(row.amount) - storedCents(row.paidAmount);
+    const balance = storedCents(row.amount) - storedCents(row.paidAmount) - storedCents(row.creditAmount ?? 0);
     if (balance <= 0) throw new InvoicePaymentsError("El saldo registrado requiere revisión.", 503, "INVALID_STORED_BALANCE");
     balanceCents += BigInt(balance);
     if (dueStatus === "VENCIDA") counts.overdue += 1;
@@ -318,12 +323,17 @@ export async function readAdministrativeInvoice(id: number, session: InvoiceSess
     const row = await tx.facturaAdministrativa.findUnique({ where: { id },
       include: { payments: { orderBy: [{ date: "desc" }, { id: "desc" }],
         include: { receipt: { select: { id: true, filename: true, size: true } } } },
+      creditNotes: { orderBy: [{ date: "desc" }, { id: "desc" }],
+        select: { id: true, number: true, date: true, amount: true, reason: true, createdBy: true, createdAt: true } },
       events: { orderBy: [{ createdAt: "desc" }, { id: "desc" }] } } });
     if (!row) throw new InvoicePaymentsError("Factura no encontrada.", 404, "NOT_FOUND");
     return { invoice: { ...invoiceDto(row, row.payments.length), payments: row.payments.map((payment) => ({
       id: payment.id, date: payment.date.toISOString().slice(0, 10), amount: storedCents(payment.amount) / 100,
       reference: payment.reference, createdBy: payment.createdBy, createdAt: payment.createdAt.toISOString(),
       receipt: payment.receipt ? { id: payment.receipt.id, filename: payment.receipt.filename, size: payment.receipt.size } : null,
+    })), creditNotes: row.creditNotes.map((note) => ({
+      id: note.id, number: note.number, date: note.date.toISOString().slice(0, 10), amount: storedCents(note.amount) / 100,
+      reason: note.reason, createdBy: note.createdBy, createdAt: note.createdAt.toISOString(),
     })), events: row.events.map((event) => ({ id: event.id, action: event.action, createdBy: event.createdBy,
       createdAt: event.createdAt.toISOString(), snapshot: event.snapshot })) } };
   }, { isolationLevel: "RepeatableRead", timeout: 15_000 });
@@ -367,15 +377,19 @@ export async function createAdministrativeInvoice(value: unknown, session: Invoi
 
 type InvoiceAdminAction = "EDIT" | "DELETE" | "RESTORE";
 
-async function completedInvoicePaidDate(tx: Prisma.TransactionClient, invoiceId: number, totalCents: number,
+async function completedInvoicePaidDate(tx: Prisma.TransactionClient, invoiceId: number, paidCents: number, creditCents: number,
   incoming?: { date: Date; cents: number }) {
-  const recorded = await tx.pagoFacturaAdministrativa.aggregate({ where: { invoiceId }, _sum: { amount: true }, _max: { date: true } });
-  const recordedCents = storedCents(recorded._sum.amount ?? 0);
-  // A partial/incomplete history cannot establish when the invoice was settled.
-  // The new payment is included before its INSERT in this same locked transaction.
-  if (recordedCents + (incoming?.cents ?? 0) !== totalCents) return null;
-  const previousDate = recorded._max.date;
-  return incoming && (!previousDate || incoming.date > previousDate) ? incoming.date : previousDate;
+  const payments = await tx.pagoFacturaAdministrativa.aggregate({ where: { invoiceId }, _sum: { amount: true }, _max: { date: true } });
+  const recordedPaid = storedCents(payments._sum.amount ?? 0) + (incoming?.cents ?? 0);
+  const previousDate = payments._max.date;
+  const paymentDate = incoming && (!previousDate || incoming.date > previousDate) ? incoming.date : previousDate;
+  if (creditCents === 0) return recordedPaid === paidCents ? paymentDate : null;
+
+  const notes = await tx.notaCreditoFacturaAdministrativa.aggregate({ where: { invoiceId }, _sum: { amount: true }, _max: { date: true } });
+  const creditDate = notes._max.date;
+  if (storedCents(notes._sum.amount ?? 0) !== creditCents || !creditDate || recordedPaid > paidCents) return null;
+  // A recorded credit note supplies a date even when older cash lacks a payment row.
+  return !paymentDate || creditDate > paymentDate ? creditDate : paymentDate;
 }
 
 function administrativeChangeInput(id: number, action: InvoiceAdminAction, value: unknown) {
@@ -414,15 +428,21 @@ async function changeAdministrativeInvoice(id: number, value: unknown, action: I
         if (invoice.deletedAt) throw new InvoicePaymentsError("La factura está eliminada. Restáurala para corregirla.", 409, "INVOICE_DELETED");
         const fields = input.fields!;
         const paid = storedCents(invoice.paidAmount);
-        if (fields.cents < paid) throw new InvoicePaymentsError("El valor de la factura no puede ser menor que el total pagado.", 409, "AMOUNT_BELOW_PAID");
+        const credits = storedCents(invoice.creditAmount ?? 0);
+        const settled = paid + credits;
+        if (fields.cents < settled) {
+          throw new InvoicePaymentsError(credits > 0
+            ? "El valor de la factura no puede ser menor que los pagos y las notas crédito aplicadas."
+            : "El valor de la factura no puede ser menor que el total pagado.", 409, "AMOUNT_BELOW_PAID");
+        }
         const dueDate = input.dueDateProvided ? fields.dueDate : invoice.dueDate;
         if (dueDate && dueDate < fields.date) throw new InvoicePaymentsError("El vencimiento no puede ser anterior a la fecha de la factura.");
         const provider = await resolveInvoiceProvider(tx, { ...fields, existing: invoice });
         resolvedProviderId = provider.id;
-        const paidDate = fields.cents === paid ? await completedInvoicePaidDate(tx, id, fields.cents) : null;
+        const paidDate = fields.cents === settled ? await completedInvoicePaidDate(tx, id, paid, credits) : null;
         data = { number: fields.number, numberNormalized: normalized(fields.number).replace(/\s+/g, ""),
           provider: provider.name, providerId: provider.id, providerNormalized: normalized(provider.name), date: fields.date, dueDate,
-          amount: decimal(fields.cents), paidDate, status: fields.cents === paid ? "PAGADA" : "PENDIENTE", version: { increment: 1 } };
+          amount: decimal(fields.cents), paidDate, status: fields.cents === settled ? "PAGADA" : "PENDIENTE", version: { increment: 1 } };
       } else if (action === "DELETE") {
         if (invoice.deletedAt) throw new InvoicePaymentsError("La factura ya está en Facturas eliminadas.", 409, "ALREADY_DELETED");
         data = { deletedAt: new Date(), deletedById: creator.createdById, deletedByProfileId: creator.createdByProfileId,
@@ -498,7 +518,8 @@ export async function editAdministrativeInvoicePayment(id: number, paymentId: nu
       const recorded = storedCents(payment.amount);
       const otherPaid = storedCents(invoice.paidAmount) - recorded;
       if (otherPaid < 0) throw new InvoicePaymentsError("El saldo registrado requiere revisión.", 503, "INVALID_STORED_BALANCE");
-      const available = total - otherPaid;
+      const credits = storedCents(invoice.creditAmount ?? 0);
+      const available = total - otherPaid - credits;
       if (cents > available) throw new InvoicePaymentsError("El abono corregido supera el saldo disponible para este pago.", 409, "OVERPAYMENT");
       const remaining = available - cents;
       const paymentBefore = paymentEditSnapshot(payment);
@@ -509,7 +530,7 @@ export async function editAdministrativeInvoicePayment(id: number, paymentId: nu
           mode: remaining === 0 ? payment.mode : "partial",
         }) },
       });
-      const paidDate = remaining === 0 ? await completedInvoicePaidDate(tx, id, total) : null;
+      const paidDate = remaining === 0 ? await completedInvoicePaidDate(tx, id, otherPaid + cents, credits) : null;
       const updated = await tx.facturaAdministrativa.update({ where: { id }, data: {
         paidAmount: decimal(otherPaid + cents), paidDate,
         status: remaining === 0 ? "PAGADA" : "PENDIENTE", version: { increment: 1 },
@@ -550,12 +571,13 @@ export async function recordAdministrativeInvoicePayment(id: number, value: unkn
       if (invoice.version !== input.version) throw new InvoicePaymentsError("La factura cambió. Actualiza y revisa el saldo antes de registrar el pago.", 409, "STALE_VERSION");
       const total = storedCents(invoice.amount);
       const alreadyPaid = storedCents(invoice.paidAmount);
-      const balance = total - alreadyPaid;
+      const credits = storedCents(invoice.creditAmount ?? 0);
+      const balance = total - alreadyPaid - credits;
       if (balance <= 0) throw new InvoicePaymentsError("La factura ya está pagada.", 409, "ALREADY_PAID");
       const cents = input.cents ?? balance;
       if (cents > balance) throw new InvoicePaymentsError("El abono no puede superar el saldo de la factura.", 409, "OVERPAYMENT");
       const afterBalance = balance - cents;
-      const paidDate = afterBalance === 0 ? await completedInvoicePaidDate(tx, id, total, { date: input.date, cents }) : null;
+      const paidDate = afterBalance === 0 ? await completedInvoicePaidDate(tx, id, alreadyPaid + cents, credits, { date: input.date, cents }) : null;
       const updated = await tx.facturaAdministrativa.update({ where: { id }, data: { paidAmount: decimal(alreadyPaid + cents),
         paidDate, status: afterBalance === 0 ? "PAGADA" : "PENDIENTE", version: { increment: 1 } } });
       const result = { invoice: invoiceDto(updated, invoice._count.payments + 1) };
@@ -573,6 +595,59 @@ export async function recordAdministrativeInvoicePayment(id: number, value: unkn
     const previous = await prisma.pagoFacturaAdministrativa.findUnique({ where: { requestId: input.requestId } });
     if (previous) return replayResult(previous.requestHash, input.requestHash, previous.responseSnapshot);
     throw new InvoicePaymentsError("No fue posible confirmar este intento. Reintenta con los mismos datos.", 409, "IDEMPOTENCY_CONFLICT");
+  }
+}
+
+export async function recordAdministrativeInvoiceCreditNote(id: number, value: unknown, session: InvoiceSession | null) {
+  assertInvoicePaymentsAccess(session);
+  const body = record(value, ["requestId", "version", "date", "number", "amount", "reason"]);
+  if (typeof body.version !== "number" || !Number.isSafeInteger(body.version) || body.version < 1) {
+    throw new InvoicePaymentsError("Actualiza la factura antes de registrar una nota crédito.");
+  }
+  const key = requestId(body.requestId);
+  const date = validDate(body.date, "La fecha de la nota crédito");
+  const number = inputText(body.number, "El número de la nota crédito", 160);
+  const numberNormalized = normalized(number).replace(/\s+/g, "");
+  if (!numberNormalized) throw new InvoicePaymentsError("Ingresa un número válido para la nota crédito.");
+  const cents = moneyCents(body.amount, "El valor de la nota crédito");
+  const reason = inputText(body.reason, "El motivo", 500, true) || null;
+  const requestHash = digest({ id, version: body.version, date: body.date, number, cents, reason });
+  const creator = actor(session);
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: number }>>`SELECT "id" FROM "FacturaAdministrativa" WHERE "id" = ${id} FOR UPDATE`;
+      if (!locked.length) throw new InvoicePaymentsError("Factura no encontrada.", 404, "NOT_FOUND");
+      const previous = await tx.notaCreditoFacturaAdministrativa.findUnique({ where: { requestId: key } });
+      if (previous) return replayResult(previous.requestHash, requestHash, previous.responseSnapshot);
+      const invoice = await tx.facturaAdministrativa.findUniqueOrThrow({ where: { id }, include: { _count: { select: { payments: true } } } });
+      if (invoice.deletedAt) throw new InvoicePaymentsError("La factura está eliminada. Restáurala antes de registrar la nota crédito.", 409, "INVOICE_DELETED");
+      if (invoice.version !== body.version) throw new InvoicePaymentsError("La factura cambió. Actualiza y revisa el saldo antes de guardar.", 409, "STALE_VERSION");
+
+      const paid = storedCents(invoice.paidAmount);
+      const credited = storedCents(invoice.creditAmount ?? 0);
+      const balance = storedCents(invoice.amount) - paid - credited;
+      if (balance <= 0) throw new InvoicePaymentsError("La factura ya tiene saldo cero.", 409, "ALREADY_PAID");
+      if (cents > balance) throw new InvoicePaymentsError("La nota crédito no puede superar el saldo pendiente de la factura.", 409, "OVERPAYMENT");
+
+      const note = await tx.notaCreditoFacturaAdministrativa.create({ data: {
+        invoiceId: id, number, numberNormalized, date, amount: decimal(cents), reason, requestId: key, requestHash, ...creator,
+      } });
+      const creditTotal = credited + cents;
+      const settled = cents === balance;
+      const paidDate = settled ? await completedInvoicePaidDate(tx, id, paid, creditTotal) : null;
+      const updated = await tx.facturaAdministrativa.update({ where: { id }, data: {
+        creditAmount: decimal(creditTotal), paidDate, status: settled ? "PAGADA" : "PENDIENTE", version: { increment: 1 },
+      } });
+      const result = { invoice: invoiceDto(updated, invoice._count.payments) };
+      await tx.notaCreditoFacturaAdministrativa.update({ where: { id: note.id }, data: { responseSnapshot: result } });
+      return { ...result, replayed: false };
+    }, { timeout: 15_000 });
+  } catch (error) {
+    if (!uniqueConflict(error)) throw error;
+    const previous = await prisma.notaCreditoFacturaAdministrativa.findUnique({ where: { requestId: key } });
+    if (previous) return replayResult(previous.requestHash, requestHash, previous.responseSnapshot);
+    throw new InvoicePaymentsError("Ya existe una nota crédito con ese número en la factura.", 409, "DUPLICATE_CREDIT_NOTE");
   }
 }
 

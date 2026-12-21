@@ -29,7 +29,7 @@ test("alta guarda factura independiente, fecha civil, dinero decimal e identidad
   const result = await service.createAdministrativeInvoice(createInput({ amount: 1234567.29 }), admin);
   assert.deepEqual(result.invoice, { id: 1, number: "FAC-001", provider: "Proveedor QA", providerId: 1, date: "2026-10-31", amount: 1234567.29,
     dueDate: null, paidDate: null, dueStatus: "SIN_FECHA", deletedAt: null, deletedBy: null,
-    paidAmount: 0, balance: 1234567.29, status: "PENDIENTE", paymentCount: 0, version: 1 });
+    paidAmount: 0, creditAmount: 0, balance: 1234567.29, status: "PENDIENTE", paymentCount: 0, version: 1 });
   const saved = db.tables.facturaAdministrativa[0];
   assert.equal(saved.amount, "1234567.29");
   assert.equal(saved.date.toISOString(), "2026-10-31T00:00:00.000Z");
@@ -147,7 +147,7 @@ test("resumen completo combina todos los pendientes con pagadas del mes y búsqu
   rows.push(invoice(900, { date: new Date("2026-09-30T00:00:00Z") }), invoice(901, { date: new Date("2026-11-01T00:00:00Z") }));
   const { service } = setup({ facturaAdministrativa: rows });
   const result = await service.readInvoicePayments(new URLSearchParams("month=2026-10&pendingPage=2&paidPage=2"), admin);
-  assert.deepEqual(result.summary, { invoiceCount: 37, totalAmount: 2003500, paidAmount: 1775, balance: 2001725, pendingCount: 25, paidCount: 12, overdueCount: 0, dueSoonCount: 0, undatedPaidCount: 0 });
+  assert.deepEqual(result.summary, { invoiceCount: 37, totalAmount: 2003500, paidAmount: 1775, creditAmount: 0, balance: 2001725, pendingCount: 25, paidCount: 12, overdueCount: 0, dueSoonCount: 0, undatedPaidCount: 0 });
   assert.equal(result.pendingScope, "ALL_MONTHS"); assert.equal(result.paidMonth, "2026-10");
   assert.equal(result.pending.page, 2); assert.equal(result.pending.items.length, 10); assert.equal(result.pending.total, 25);
   assert.equal(result.paid.page, 2); assert.equal(result.paid.items.length, 2); assert.equal(result.paid.total, 12);
@@ -235,7 +235,7 @@ test("esquema independiente y migración aditiva mantienen restricciones de dine
   const schema = readFileSync(new URL("../prisma/schema.prisma", import.meta.url), "utf8");
   assert.match(sql, /CREATE TABLE IF NOT EXISTS "FacturaAdministrativa"/);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS "PagoFacturaAdministrativa"/);
-  assert.match(sql, /"paidAmount" <= "amount"/);
+  assert.match(sql, /"paidAmount" \+ "creditAmount" <= "amount"/);
   assert.match(sql, /"balanceAfter" = "balanceBefore" - "amount"/);
   assert.match(sql, /"invoiceId" INTEGER NOT NULL REFERENCES "FacturaAdministrativa" \("id"\) ON DELETE RESTRICT/);
   assert.match(schema, /model PagoFacturaAdministrativa[\s\S]*?requestId\s+String\s+@unique/);

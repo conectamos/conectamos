@@ -37,7 +37,7 @@ export function modules(prisma, options = {}) {
 export function invoice(id, changes = {}) {
   return { id, number: `FACT-${id}`, numberNormalized: `FACT-${id}`, provider: "Proveedor QA", providerId: null, providerNormalized: "PROVEEDOR QA",
     date: new Date("2026-10-15T00:00:00.000Z"), dueDate: null, paidDate: null, deletedAt: null, deletedById: null, deletedByProfileId: null, deletedBy: null,
-    amount: "1000000.00", paidAmount: "0.00", status: "PENDIENTE", version: 1,
+    amount: "1000000.00", paidAmount: "0.00", creditAmount: "0.00", status: "PENDIENTE", version: 1,
     createRequestId: `seed-${id}`, createRequestHash: "seed", createResult: null,
     createdById: 7, createdByProfileId: 11, createdBy: "Administrador QA", createdAt: new Date("2026-10-15T18:00:00Z"),
     updatedAt: new Date("2026-10-15T18:00:00Z"), ...changes };
@@ -82,7 +82,7 @@ const conflict = () => Object.assign(new Error("Unique constraint"), { code: "P2
 export function database(seed = {}, options = {}) {
   const tables = { facturaAdministrativa: clone(seed.facturaAdministrativa || []), pagoFacturaAdministrativa: clone(seed.pagoFacturaAdministrativa || []), invoiceAdminEvent: clone(seed.invoiceAdminEvent || []),
     proveedorAdministrativo: clone(seed.proveedorAdministrativo || []), proveedorAdministrativoAlias: clone(seed.proveedorAdministrativoAlias || []), proveedorAdministrativoEvento: clone(seed.proveedorAdministrativoEvento || []),
-    invoicePaymentReceipt: clone(seed.invoicePaymentReceipt || []) };
+    invoicePaymentReceipt: clone(seed.invoicePaymentReceipt || []), notaCreditoFacturaAdministrativa: clone(seed.notaCreditoFacturaAdministrativa || []) };
   // Mirror the additive migration backfill so seeded historical invoices have
   // stable provider identities. Tests still exercise the real catalog resolver.
   for (const row of tables.facturaAdministrativa) {
@@ -125,6 +125,8 @@ export function database(seed = {}, options = {}) {
         if (args.include.payments.include?.receipt) value.receipt = decorate(source.invoicePaymentReceipt.find((receipt) => receipt.paymentId === payment.id), args.include.payments.include.receipt);
         return value;
       });
+      if (args.include?.creditNotes) result.creditNotes = ordered(source.notaCreditoFacturaAdministrativa.filter((note) => note.invoiceId === row.id), args.include.creditNotes.orderBy)
+        .map((note) => decorate(note, { select: args.include.creditNotes.select }));
       if (args.include?.events) result.events = clone(ordered(source.invoiceAdminEvent.filter((event) => event.invoiceId === row.id), args.include.events.orderBy));
       return args.select ? Object.fromEntries(Object.entries(args.select).filter(([, allowed]) => allowed === true).map(([key]) => [key, result[key]])) : result;
     }
@@ -140,7 +142,7 @@ export function database(seed = {}, options = {}) {
         count: async (args) => rows.filter((row) => matches(row, args.where)).length,
         aggregate: async (args) => {
           const found = rows.filter((row) => matches(row, args.where));
-          const sum = (field) => (found.reduce((total, row) => total + Math.round(Number(row[field]) * 100), 0) / 100).toFixed(2);
+          const sum = (field) => (found.reduce((total, row) => total + Math.round(Number(row[field] ?? 0) * 100), 0) / 100).toFixed(2);
           return { _count: { _all: found.length }, _sum: Object.fromEntries(Object.keys(args._sum || {}).map(field => [field, found.length ? sum(field) : null])),
             _max: Object.fromEntries(Object.keys(args._max || {}).map(field => [field, found.length ? ordered(found, [{ [field]: "desc" }])[0][field] : null])) };
         },
@@ -158,6 +160,8 @@ export function database(seed = {}, options = {}) {
             await acquire(`${table}:${data.requestId}`, ctx);
             if (tables[table].some((row) => row.requestId === data.requestId)) throw conflict();
             if (table === "pagoFacturaAdministrativa" && options.failPaymentWrite || table === "invoiceAdminEvent" && options.failEventWrite) throw Error("Synthetic storage failure");
+            if (table === "notaCreditoFacturaAdministrativa" && tables[table].some((row) => row.invoiceId === data.invoiceId &&
+              row.numberNormalized === data.numberNormalized)) throw conflict();
             if (table === "invoicePaymentReceipt") {
               await acquire(`receipt-payment:${data.paymentId}`, ctx);
               if (tables[table].some((row) => row.paymentId === data.paymentId)) throw conflict();

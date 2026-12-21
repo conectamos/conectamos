@@ -7,7 +7,7 @@ import { DashboardSidebar, type NavigationItem } from "@/app/dashboard/_componen
 import { obligationsNavigation } from "@/app/dashboard/_components/obligations-navigation";
 import { formatoPesos } from "@/lib/monthly-reports-view";
 import { triggerLiveRefresh } from "@/lib/use-live-refresh";
-import type { InvoiceDetail, InvoiceItem, InvoicePage, InvoicePageSize, InvoicePayment, InvoiceProvider, InvoiceProviderOption, InvoiceReport } from "./types";
+import type { InvoiceCreditNote, InvoiceDetail, InvoiceItem, InvoicePage, InvoicePageSize, InvoicePayment, InvoiceProvider, InvoiceProviderOption, InvoiceReport } from "./types";
 import InvoiceReminderStatus from "./reminder-status";
 import styles from "./pago-facturas.module.css";
 
@@ -32,6 +32,7 @@ const count = (value: number) => value.toLocaleString("es-CO");
 const dateLabel = (value: string) => new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", day: "2-digit", month: "short", year: "numeric" }).format(new Date(`${value}T12:00:00Z`));
 const monthLabel = (value: string) => new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", month: "long", year: "numeric" }).format(new Date(`${value}-01T12:00:00Z`));
 const timeLabel = (value: string) => new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+const paidStatusLabel = (invoice: InvoiceItem) => (invoice.creditAmount ?? 0) > 0 && invoice.paidAmount === 0 ? "Liquidada con nota crédito" : "Pagada";
 function moneyInput(value: string) {
   const compact = value.trim().replace(/[\s$]/g, "");
   if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,2})?$/.test(compact)) return null;
@@ -116,6 +117,20 @@ function ReceiptInput({ file, error, disabled, required = false, onChange }: { f
   return <div className={styles.receiptInput}><label>{required ? "Comprobante PDF" : "Comprobante PDF (opcional)"}<input type="file" accept=".pdf,application/pdf" disabled={disabled} autoFocus={required} onChange={(event) => { const selected = event.currentTarget.files?.[0]; if (selected) onChange(selected); event.currentTarget.value = ""; }} aria-describedby="receipt-help" aria-invalid={Boolean(error)} /></label><p id="receipt-help">Solo PDF, máximo 5 MB. Queda asociado a este pago.</p>{file && <div className={styles.selectedReceipt}><strong>{file.name}</strong><span>{(file.size / 1024).toLocaleString("es-CO", { maximumFractionDigits: 1 })} KB</span></div>}{(file || error) && <button type="button" className={styles.attachReceiptButton} disabled={disabled} onClick={() => onChange(null)}>Quitar archivo</button>}{error && <p className={styles.receiptError} role="alert">{error}</p>}</div>;
 }
 
+function InvoiceCreditNoteHistory({ notes }: { notes: InvoiceCreditNote[] }) {
+  if (!notes.length) return null;
+  return <section aria-label="Historial de notas crédito">
+    <h3 className={styles.historyTitle}>Notas crédito ({count(notes.length)})</h3>
+    <div className={styles.paymentHistory}>
+      <ol>{notes.map((note) => <li key={note.id}>
+        <div><span>Nota crédito {note.number} · <time dateTime={note.date}>{dateLabel(note.date)}</time></span><strong>{formatoPesos(note.amount)}</strong></div>
+        {note.reason && <p>{note.reason}</p>}
+        <small>Registrada por {note.createdBy} · {timeLabel(note.createdAt)}</small>
+      </li>)}</ol>
+    </div>
+  </section>;
+}
+
 function InvoiceTable({ tab, page, loading, failed, onPage, onDetail, onRestore }: {
   tab: InvoiceTab; page?: InvoicePage | null; loading: boolean; failed: boolean;
   onPage: (page: number) => void;
@@ -125,7 +140,7 @@ function InvoiceTable({ tab, page, loading, failed, onPage, onDetail, onRestore 
   const pending = tab === "pending";
   const paid = tab === "paid";
   const group = invoiceTabs.find((item) => item.id === tab)!.label.toLowerCase();
-  const dateHeading = pending ? "Vencimiento" : paid ? "Fecha de pago" : "Fecha de factura";
+  const dateHeading = pending ? "Vencimiento" : paid ? "Fecha de cierre" : "Fecha de factura";
   const amountHeading = pending ? "Saldo pendiente" : "Valor factura";
 
   return <section className={styles.column} aria-label={`Facturas ${group}`} aria-busy={loading}>
@@ -144,9 +159,10 @@ function InvoiceTable({ tab, page, loading, failed, onPage, onDetail, onRestore 
         </thead>
         <tbody role="rowgroup">{page.items.map((invoice) => {
           const date = pending ? invoice.dueDate : paid ? invoice.paidDate : invoice.date;
+          const creditAmount = invoice.creditAmount ?? 0;
           const overdue = pending && invoice.dueStatus === "VENCIDA";
           const upcoming = pending && (invoice.dueStatus === "HOY" || invoice.dueStatus === "PROXIMA");
-          const status = paid ? "Pagada" : !pending ? "Eliminada" : overdue ? "Vencida"
+          const status = paid ? paidStatusLabel(invoice) : !pending ? "Eliminada" : overdue ? "Vencida"
             : invoice.dueStatus === "HOY" ? "Vence hoy" : upcoming ? "Próxima a vencer" : "Pendiente";
           const tone = paid ? styles.badgePaid : overdue ? styles.overdueBadge : upcoming ? styles.upcomingBadge : styles.badgePending;
           return <tr className={styles.invoice} key={invoice.id} role="row">
@@ -157,6 +173,7 @@ function InvoiceTable({ tab, page, loading, failed, onPage, onDetail, onRestore 
             <td className={styles.rowAmount} role="cell">
               <span className={styles.cellLabel} aria-hidden="true">{amountHeading}</span>
               <strong className={pending ? styles.pendingBalance : undefined}>{formatoPesos(pending ? invoice.balance : invoice.amount)}</strong>
+              {paid && creditAmount > 0 && <span className={styles.rowCredit}>Notas crédito {formatoPesos(creditAmount)}</span>}
             </td>
             <td role="cell"><span className={`${styles.badge} ${tone}`}>{status}</span></td>
             <td className={styles.rowActions} role="cell">
@@ -186,7 +203,8 @@ function InvoiceTable({ tab, page, loading, failed, onPage, onDetail, onRestore 
 
 type InvoiceDraft = { number: string; providerId: string; date: string; dueDate: string; amount: string };
 type PaymentDraft = { date: string; mode: "partial" | "full"; amount: string; reference: string };
-type InvoiceModalKind = "payment" | "history" | "edit" | "delete" | "restore";
+type CreditNoteDraft = { number: string; date: string; amount: string; reason: string };
+type InvoiceModalKind = "payment" | "credit" | "history" | "edit" | "delete" | "restore";
 type Modal = { kind: "create" | "providers" } | { kind: InvoiceModalKind; invoice: InvoiceItem };
 
 export default function InvoicePaymentsWorkspace({ today, userName }: { today: string; userName: string }) {
@@ -215,6 +233,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   const [providerReload, setProviderReload] = useState(0);
   const [providerDraft, setProviderDraft] = useState({ name: "", mode: "create" as "create" | "edit" | "delete", provider: null as InvoiceProvider | null });
   const [paymentDraft, setPaymentDraft] = useState<PaymentDraft>({ date: today, mode: "full", amount: "", reference: "" });
+  const [creditDraft, setCreditDraft] = useState<CreditNoteDraft>({ date: today, number: "", amount: "", reason: "" });
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [receiptError, setReceiptError] = useState("");
   const [attachmentPaymentId, setAttachmentPaymentId] = useState<number | string | null>(null);
@@ -241,6 +260,8 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   const attachingReceipt = modalKind === "history" && attachmentPaymentId !== null;
   const editingPayment = modalKind === "history" && editingPaymentId !== null;
   const paymentToEdit = editingPayment ? detail?.payments.find((payment) => payment.id === editingPaymentId) : undefined;
+  const detailCreditAmount = detail?.creditAmount ?? 0;
+  // The stored balance has already deducted the notes. Add back only the payment being edited.
   const editablePaymentMaxCents = detail && paymentToEdit
     ? Math.round(detail.balance * 100) + Math.round(paymentToEdit.amount * 100)
     : 0;
@@ -365,6 +386,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
     resetIntent(); setUncertain(false); setDetail(null); setDetailError(""); setDetailLoading(true);
     setReceiptFile(null); setReceiptError(""); setAttachmentPaymentId(null); setEditingPaymentId(null); setHistoryNotice("");
     setConfirmedDelete(false); if (kind === "edit") { setProviderLoading(true); setProviderError(""); }
+    if (kind === "credit") setCreditDraft({ date: today, number: "", amount: "", reason: "" });
     setPaymentDraft({ date: today, mode: "full", amount: "", reference: "" }); setModal({ kind, invoice });
   }
   function openProviders(trigger: HTMLButtonElement) { triggerRef.current = trigger; resetIntent(); setNotice(""); setUncertain(false); setConfirmedDelete(false); setProviderDraft({ name: "", mode: "create", provider: null }); setProviderLoading(true); setProviderError(""); setModal({ kind: "providers" }); }
@@ -381,6 +403,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   }
   function updateInvoice(patch: Partial<InvoiceDraft>) { if (!locked) { resetIntent(); setInvoiceDraft((value) => ({ ...value, ...patch })); } }
   function updatePayment(patch: Partial<PaymentDraft>) { if (!locked) { resetIntent(); setPaymentDraft((value) => ({ ...value, ...patch })); } }
+  function updateCredit(patch: Partial<CreditNoteDraft>) { if (!locked) { resetIntent(); setCreditDraft((value) => ({ ...value, ...patch })); } }
   function updateReceipt(file: File | null) {
     if (locked) return;
     resetIntent(); setReceiptError("");
@@ -443,9 +466,29 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
         if (!validDate(invoiceDraft.date)) { setFormError("Selecciona una fecha de factura válida."); return; }
         if (invoiceDraft.dueDate && (!validDate(invoiceDraft.dueDate) || invoiceDraft.dueDate < invoiceDraft.date)) { setFormError("El vencimiento debe ser una fecha válida igual o posterior a la fecha de la factura."); return; }
         if (amount === null) { setFormError("Escribe un valor mayor que cero, con máximo dos decimales. Ejemplo: 1.250.000,50."); return; }
-        if (modal.kind === "edit" && detail && Math.round(amount * 100) < Math.round(detail.paidAmount * 100)) { setFormError(`El valor de la factura no puede ser menor que los ${formatoPesos(detail.paidAmount)} ya abonados.`); return; }
+        if (modal.kind === "edit" && detail) {
+          const appliedCents = Math.round(detail.paidAmount * 100) + Math.round(detailCreditAmount * 100);
+          if (Math.round(amount * 100) < appliedCents) {
+            setFormError(detailCreditAmount > 0 ? `El valor de la factura no puede ser menor que los ${formatoPesos(appliedCents / 100)} aplicados entre abonos y notas crédito.` : `El valor de la factura no puede ser menor que los ${formatoPesos(detail.paidAmount)} ya abonados.`);
+            return;
+          }
+        }
         const providerBody = invoiceDraft.providerId === "legacy" ? { provider: detail?.provider } : { providerId: Number(invoiceDraft.providerId) };
         intent = { url: modal.kind === "edit" ? `/api/pago-facturas/${detail!.id}` : "/api/pago-facturas", method: modal.kind === "edit" ? "PATCH" : "POST", body: { requestId: requestId.current, ...(modal.kind === "edit" ? { version: detail!.version } : {}), number: invoiceDraft.number.trim(), ...providerBody, date: invoiceDraft.date, dueDate: invoiceDraft.dueDate || null, amount } };
+      } else if (modal.kind === "credit") {
+        if (creditFieldsUnavailable || !detail) return;
+        const number = creditDraft.number.trim();
+        const amount = moneyInput(creditDraft.amount);
+        if (!number) { setFormError("Indica el número de la nota crédito."); return; }
+        if (!validDate(creditDraft.date)) { setFormError("Selecciona una fecha válida para la nota crédito."); return; }
+        if (amount === null || Math.round(amount * 100) > Math.round(detail.balance * 100)) {
+          setFormError(`El valor de la nota crédito debe ser mayor que cero y no superar el saldo de ${formatoPesos(detail.balance)}.`);
+          return;
+        }
+        const reason = creditDraft.reason.trim();
+        intent = { url: `/api/pago-facturas/${detail.id}/credit-notes`, method: "POST", body: {
+          requestId: requestId.current, version: detail.version, date: creditDraft.date, number, amount, ...(reason ? { reason } : {}),
+        } };
       } else if (modal.kind === "payment") {
         if (!detail || detailLoading || detailError || detail.balance <= 0 || detail.deletedAt) return;
         if (receiptError) return;
@@ -482,6 +525,19 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
         return;
       }
       if (attachingReceipt) { setDetail(invoice as InvoiceDetail); setAttachmentPaymentId(null); setReceiptFile(null); setReceiptError(""); setHistoryNotice("Comprobante PDF guardado."); resetIntent(); return; }
+      if (modal.kind === "credit") {
+        if (invoice.status === "PAGADA" && invoice.paidDate) {
+          const month = invoice.paidDate.slice(0, 7);
+          setActiveTab("paid");
+          setFilters((value) => ({ ...value, month }));
+          setApplied((value) => ({ ...value, month }));
+          setPaidPage(1);
+          setNotice(`Nota crédito ${intent.body.number} registrada. La factura ${invoice.number} quedó en Pagadas de ${monthLabel(month)}.`);
+        } else {
+          setNotice(`Nota crédito ${intent.body.number} registrada en la factura ${invoice.number}. Saldo ${formatoPesos(invoice.balance)}.`);
+        }
+        dialogRef.current?.close(); setModal(null); pageTitleRef.current?.focus({ preventScroll: true }); refreshReport(); return;
+      }
       const legacyPaymentDates = [...(detail?.payments.map(payment => payment.date) || []), ...(modal.kind === "payment" && typeof intent.body.date === "string" ? [intent.body.date] : [])].filter(validDate).sort();
       const paidDate = invoice.paidDate === undefined ? detail?.paidDate || legacyPaymentDates.at(-1) || null : invoice.paidDate;
       const paidLocation = paidDate ? `Disponible en pagadas de ${monthLabel(paidDate.slice(0, 7))}.` : "La fecha de pago está pendiente de confirmar.";
@@ -495,15 +551,19 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   }
 
   const modalInvoice = detail || (modal && "invoice" in modal ? modal.invoice : null);
+  const modalCreditAmount = modalInvoice?.creditAmount ?? 0;
   const partialAmount = moneyInput(paymentDraft.amount);
+  const creditAmount = moneyInput(creditDraft.amount);
   const projectedBalance = detail ? paymentDraft.mode === "full" ? 0 : partialAmount === null ? null : (Math.round(detail.balance * 100) - Math.round(partialAmount * 100)) / 100 : null;
-  const heading = editingPayment ? "Editar abono" : attachingReceipt ? "Adjuntar comprobante PDF" : modal?.kind === "create" ? "Nueva factura" : modal?.kind === "payment" ? "Registrar pago" : modal?.kind === "edit" ? "Editar factura" : modal?.kind === "delete" ? "Eliminar factura" : modal?.kind === "restore" ? "Restaurar factura" : modal?.kind === "providers" ? "Gestionar proveedores" : "Detalle de factura";
+  const balanceAfterCredit = detail && creditAmount !== null ? (Math.round(detail.balance * 100) - Math.round(creditAmount * 100)) / 100 : null;
+  const heading = editingPayment ? "Editar abono" : attachingReceipt ? "Adjuntar comprobante PDF" : modal?.kind === "create" ? "Nueva factura" : modal?.kind === "payment" ? "Registrar pago" : modal?.kind === "credit" ? "Registrar nota crédito" : modal?.kind === "edit" ? "Editar factura" : modal?.kind === "delete" ? "Eliminar factura" : modal?.kind === "restore" ? "Restaurar factura" : modal?.kind === "providers" ? "Gestionar proveedores" : "Detalle de factura";
   const invoiceFieldsLocked = locked || providerLoading || Boolean(providerError) || (modal?.kind === "edit" && (detailLoading || Boolean(detailError) || !detail));
   const freshDetailUnavailable = detailLoading || Boolean(detailError) || !detail;
+  const creditFieldsUnavailable = freshDetailUnavailable || !detail || detail.balance <= 0 || Boolean(detail.deletedAt) || paymentEditConflict;
   const paymentEditFieldsLocked = locked || freshDetailUnavailable || !paymentToEdit || Boolean(detail?.deletedAt) || paymentEditConflict;
   const editedBalance = partialAmount === null ? null : (editablePaymentMaxCents - Math.round(partialAmount * 100)) / 100;
   const historySubform = attachingReceipt || editingPayment;
-  const submitLabel = uncertain ? editingPayment ? "Reintentar edición" : modal?.kind === "payment" ? "Reintentar pago" : "Reintentar registro" : editingPayment ? "Guardar cambios" : attachingReceipt ? "Guardar comprobante" : modal?.kind === "create" ? "Registrar factura" : modal?.kind === "edit" ? "Guardar cambios" : modal?.kind === "delete" ? "Eliminar factura" : modal?.kind === "restore" ? "Restaurar factura" : modal?.kind === "providers" ? providerDraft.mode === "delete" ? "Eliminar proveedor" : providerDraft.mode === "edit" ? "Guardar proveedor" : "Crear proveedor" : "Registrar pago";
+  const submitLabel = uncertain ? editingPayment ? "Reintentar edición" : modal?.kind === "payment" ? "Reintentar pago" : "Reintentar registro" : editingPayment ? "Guardar cambios" : attachingReceipt ? "Guardar comprobante" : modal?.kind === "create" ? "Registrar factura" : modal?.kind === "edit" ? "Guardar cambios" : modal?.kind === "delete" ? "Eliminar factura" : modal?.kind === "restore" ? "Restaurar factura" : modal?.kind === "credit" ? "Registrar nota crédito" : modal?.kind === "providers" ? providerDraft.mode === "delete" ? "Eliminar proveedor" : providerDraft.mode === "edit" ? "Guardar proveedor" : "Crear proveedor" : "Registrar pago";
   const attachmentPayment = detail?.payments.find((payment) => payment.id === attachmentPaymentId);
 
   const activePage = activeTab === "deleted" ? deletedReport : report?.[activeTab];
@@ -512,6 +572,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   const tabTotals = { pending: report?.pending.total, paid: report?.paid.total, deleted: deletedReport?.total };
   const paidPeriod = monthLabel(report?.paidMonth || applied.month);
   const summary = report?.summary;
+  const reportCreditAmount = summary?.creditAmount ?? 0;
 
   return <div className={styles.shell}>
     <DashboardSidebar includeCierre={true} activeHref="/pago-facturas" coverageLabel="Administración central" items={navigation} />
@@ -535,7 +596,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
         <p>{loadError}{report && " Se conservan los últimos datos consultados."}</p>
         <button type="button" className={styles.secondaryButton} onClick={refreshReport} disabled={loading}>Reintentar</button>
       </div>}
-      <section className={styles.metrics} aria-label="Resumen de facturas consultadas" aria-busy={loading}>
+      <section className={`${styles.metrics} ${reportCreditAmount > 0 ? styles.metricsWithCredits : ""}`} aria-label="Resumen de facturas consultadas" aria-busy={loading}>
         <article>
           <span className={styles.metricIcon}><DashboardIcon name="document" /></span>
           <div><h3>Total facturas</h3><strong>{summary ? formatoPesos(summary.totalAmount) : "—"}</strong><p>Pendientes de todos los meses y pagadas en {paidPeriod}</p></div>
@@ -544,6 +605,10 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
           <span className={`${styles.metricIcon} ${styles.paidIcon}`}><DashboardIcon name="check" /></span>
           <div><h3>Abonado</h3><strong>{summary ? formatoPesos(summary.paidAmount) : "—"}</strong><p>De pendientes de todos los meses y pagadas en {paidPeriod}</p></div>
         </article>
+        {reportCreditAmount > 0 && <article>
+          <span className={styles.metricIcon}><DashboardIcon name="document" /></span>
+          <div><h3>Notas crédito</h3><strong>{formatoPesos(reportCreditAmount)}</strong><p>De pendientes de todos los meses y pagadas en {paidPeriod}</p></div>
+        </article>}
         <article className={styles.mainMetric}>
           <span className={styles.metricIcon}><DashboardIcon name="clock" /></span>
           <div><h3>Saldo pendiente</h3><strong>{summary ? formatoPesos(summary.balance) : "—"}</strong><p>Pendientes de todos los meses</p></div>
@@ -585,7 +650,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
           </label>
           <button type="submit" className={styles.secondaryButton} disabled={loading}>Consultar</button>
           <p className={styles.filterNote}>
-            {activeTab === "pending" ? "Pendientes de todos los meses." : activeTab === "paid" ? `Pagadas por fecha de pago en ${paidPeriod}.` : `Eliminadas por fecha de factura en ${monthLabel(applied.month)}.`}
+            {activeTab === "pending" ? "Pendientes de todos los meses." : activeTab === "paid" ? `Pagadas por fecha de cierre en ${paidPeriod}.` : `Eliminadas por fecha de factura en ${monthLabel(applied.month)}.`}
             {unapplied && <span>Filtros sin aplicar · pulsa Consultar.</span>}
           </p>
         </form>
@@ -611,19 +676,30 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
 
     {modal && <dialog ref={dialogRef} className={styles.dialog} aria-labelledby="invoice-dialog-title" aria-describedby="invoice-dialog-context" onCancel={(event) => { event.preventDefault(); closeModal(); }} onClose={() => { setModal(null); restoreFocus(); }}>
       <header className={styles.dialogHeader}><div><p>Pago de facturas</p><h2 id="invoice-dialog-title" ref={dialogTitleRef} tabIndex={-1}>{heading}</h2><span id="invoice-dialog-context">{modal.kind === "create" ? "Registra la factura con su fecha real" : modal.kind === "providers" ? "Catálogo de proveedores para tus facturas" : `${modalInvoice?.provider} · Factura ${modalInvoice?.number}`}</span></div><button type="button" className={styles.closeButton} disabled={locked} aria-label="Cerrar ventana" onClick={closeModal}><DashboardIcon name="close" /></button></header>
-      {"invoice" in modal && <><dl className={styles.detailAmounts}><div><dt>Valor factura</dt><dd>{formatoPesos(modalInvoice?.amount ?? 0)}</dd></div><div><dt>Abonado</dt><dd>{formatoPesos(modalInvoice?.paidAmount ?? 0)}</dd></div><div><dt>Saldo</dt><dd>{formatoPesos(modalInvoice?.balance ?? 0)}</dd></div></dl>{detailLoading && <p role="status" className={styles.help}>Consultando el estado actual de la factura…</p>}{detailError && <div className={styles.error} role="alert"><p>{detailError}</p><button type="button" className={styles.secondaryButton} onClick={refreshInvoice} disabled={locked}>Reintentar consulta</button></div>}{detail?.deletedAt && modal.kind !== "restore" && <p className={styles.help}>Esta factura está eliminada del reporte. Se conserva su historial.</p>}</>}
+      {"invoice" in modal && <>
+        <dl className={`${styles.detailAmounts} ${modalCreditAmount > 0 ? styles.detailAmountsWithCredits : ""}`}>
+          <div><dt>Valor factura</dt><dd>{formatoPesos(modalInvoice?.amount ?? 0)}</dd></div>
+          <div><dt>Abonado</dt><dd>{formatoPesos(modalInvoice?.paidAmount ?? 0)}</dd></div>
+          {modalCreditAmount > 0 && <div><dt>Notas crédito</dt><dd>{formatoPesos(modalCreditAmount)}</dd></div>}
+          <div><dt>Saldo</dt><dd>{formatoPesos(modalInvoice?.balance ?? 0)}</dd></div>
+        </dl>
+        {detailLoading && <p role="status" className={styles.help}>Consultando el estado actual de la factura…</p>}
+        {detailError && <div className={styles.error} role="alert"><p>{detailError}</p><button type="button" className={styles.secondaryButton} onClick={refreshInvoice} disabled={locked}>Reintentar consulta</button></div>}
+        {detail?.deletedAt && modal.kind !== "restore" && <p className={styles.help}>Esta factura está eliminada del reporte. Se conserva su historial.</p>}
+      </>}
       {needsProviders && <>{providerLoading && <p role="status" className={styles.help}>Consultando proveedores…</p>}{providerError && <div className={styles.error} role="alert"><p>{providerError}</p><button type="button" className={styles.secondaryButton} onClick={refreshProviders} disabled={locked}>Reintentar proveedores</button></div>}</>}
       {modal.kind === "history" && !historySubform ? <>
         {!freshDetailUnavailable && detail && <>
           <div className={styles.invoiceDetailMeta}>
             <p>Fecha de la factura: <strong>{dateLabel(detail.date)}</strong></p>
-            {detail.status === "PAGADA" && <p>Fecha de pago completo: <strong>{detail.paidDate ? dateLabel(detail.paidDate) : "No disponible"}</strong></p>}
+            {detail.status === "PAGADA" && <p>{detailCreditAmount > 0 ? "Fecha de cierre:" : "Fecha de pago completo:"} <strong>{detail.paidDate ? dateLabel(detail.paidDate) : "No disponible"}</strong></p>}
             <InvoiceDue invoice={detail} />
-            <span className={`${styles.badge} ${detail.status === "PAGADA" ? styles.badgePaid : styles.badgePending}`}>{detail.status === "PAGADA" ? "Pagada" : detail.paidAmount > 0 ? "Abono parcial" : "Pendiente"}</span>
+            <span className={`${styles.badge} ${detail.status === "PAGADA" ? styles.badgePaid : styles.badgePending}`}>{detail.status === "PAGADA" ? paidStatusLabel(detail) : detail.paidAmount > 0 ? "Abono parcial" : "Pendiente"}</span>
           </div>
           <div className={styles.detailActions}>
             {detail.deletedAt ? <button type="button" className={styles.secondaryButton} onClick={() => openInvoice("restore", detail)}>Restaurar factura</button> : <>
               {detail.balance > 0 && <button type="button" className={styles.primaryButton} onClick={() => openInvoice("payment", detail)}>Abonar / pagar</button>}
+              {detail.balance > 0 && <button type="button" className={styles.secondaryButton} onClick={() => openInvoice("credit", detail)}>Agregar nota crédito</button>}
               <button type="button" className={styles.secondaryButton} aria-label={`Editar factura ${detail.number}`} onClick={() => openInvoice("edit", detail)}>Editar</button>
               <button type="button" className={styles.dangerButton} aria-label={`Eliminar factura ${detail.number}`} onClick={() => openInvoice("delete", detail)}>Eliminar</button>
             </>}
@@ -631,6 +707,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
           <h3 className={styles.historyTitle}>Historial de pagos ({count(detail.paymentCount)})</h3>
           {historyNotice && <p className={styles.catalogNotice} role="status">{historyNotice}</p>}
           <InvoicePaymentHistory invoice={detail} onAttach={beginAttachment} onEdit={detail.deletedAt ? undefined : beginPaymentEdit} />
+          <InvoiceCreditNoteHistory notes={detail.creditNotes ?? []} />
         </>}
         <footer className={styles.dialogFooter}><button type="button" className={styles.secondaryButton} onClick={closeModal}>Cerrar</button></footer>
       </> : <form onSubmit={submitForm} noValidate>
@@ -655,7 +732,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
             <label>Fecha de la factura<input type="date" value={invoiceDraft.date} min="1900-01-01" max="2100-12-31" disabled={invoiceFieldsLocked} onChange={(event) => updateInvoice({ date: event.target.value })} /></label>
             <label>Vencimiento (opcional)<input type="date" value={invoiceDraft.dueDate} min={invoiceDraft.date || "1900-01-01"} max="2100-12-31" disabled={invoiceFieldsLocked} onChange={(event) => updateInvoice({ dueDate: event.target.value })} /></label>
             <label>Valor de la factura (COP)<input type="text" inputMode="decimal" value={invoiceDraft.amount} placeholder="Ej. 1.250.000" disabled={invoiceFieldsLocked} onChange={(event) => updateInvoice({ amount: event.target.value })} /></label>
-          </div>{modal.kind === "edit" && <p className={styles.help}>Los pagos registrados se conservan. El valor no puede ser menor que lo abonado. La fecha de la factura se conserva por separado del mes de pago.</p>}
+          </div>{modal.kind === "edit" && <p className={styles.help}>{detailCreditAmount > 0 ? "El valor mínimo es la suma de los abonos y las notas crédito aplicadas. Se conserva el historial de la factura." : "Los pagos registrados se conservan. El valor no puede ser menor que lo abonado. La fecha de la factura se conserva por separado del mes de pago."}</p>}
         </> : modal.kind === "providers" ? <>
           {notice && <p className={styles.catalogNotice} role="status">{notice}</p>}
           <section className={styles.providerCatalog} aria-label="Proveedores activos">{!providerLoading && !providerError && (providers.some((provider) => provider.active) ? <ul>{providers.filter((provider) => provider.active).map((provider) => <li key={provider.id}><strong>{provider.name}</strong><div><button type="button" disabled={locked} aria-label={`Editar proveedor ${provider.name}`} onClick={() => selectProviderAction("edit", provider)}>Editar</button><button type="button" className={styles.deleteLink} disabled={locked} aria-label={`Eliminar proveedor ${provider.name}`} onClick={() => selectProviderAction("delete", provider)}>Eliminar</button></div></li>)}</ul> : <p>No hay proveedores activos. Registra el primero.</p>)}</section>
@@ -663,7 +740,16 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
           {providerDraft.mode !== "create" && <div className={styles.catalogReset}><button type="button" className={styles.secondaryButton} disabled={locked} onClick={() => selectProviderAction("create")}>Cancelar selección / nuevo proveedor</button></div>}
         </> : modal.kind === "delete" || modal.kind === "restore" ? <>
           <div className={styles.confirmation}><h3>{modal.kind === "delete" ? "Retirar esta factura del reporte" : "Volver a incluir esta factura"}</h3><p>{modal.kind === "delete" ? "Se retirará de los totales y de las columnas del mes. Sus pagos se conservan y podrás restaurarla en Facturas eliminadas." : "La factura volverá a pendientes o al mes de su pago completo, con todos sus pagos y el saldo actual."}</p>{detail && !freshDetailUnavailable && <p><strong>{count(detail.paymentCount)} pagos registrados</strong> · {formatoPesos(detail.paidAmount)} abonados.</p>}{modal.kind === "delete" && <label><input type="checkbox" checked={confirmedDelete} disabled={locked || freshDetailUnavailable} onChange={(event) => { resetIntent(); setConfirmedDelete(event.target.checked); }} />Confirmo eliminar esta factura del reporte</label>}</div>
-          {!freshDetailUnavailable && detail && <InvoicePaymentHistory invoice={detail} />}
+          {!freshDetailUnavailable && detail && <><InvoicePaymentHistory invoice={detail} /><InvoiceCreditNoteHistory notes={detail.creditNotes ?? []} /></>}
+        </> : modal.kind === "credit" ? <>
+          <div className={styles.formGrid}>
+            <label>Número de nota crédito<input value={creditDraft.number} maxLength={160} disabled={locked || creditFieldsUnavailable} onChange={(event) => updateCredit({ number: event.target.value })} autoFocus /></label>
+            <label>Fecha de la nota crédito<input type="date" value={creditDraft.date} min="1900-01-01" max="2100-12-31" disabled={locked || creditFieldsUnavailable} onChange={(event) => updateCredit({ date: event.target.value })} /></label>
+            <label>Valor de la nota crédito (COP)<input type="text" inputMode="decimal" value={creditDraft.amount} disabled={locked || creditFieldsUnavailable} onChange={(event) => updateCredit({ amount: event.target.value })} /></label>
+            <label className={styles.fullField}>Motivo (opcional)<input value={creditDraft.reason} maxLength={500} disabled={locked || creditFieldsUnavailable} onChange={(event) => updateCredit({ reason: event.target.value })} /></label>
+          </div>
+          <div className={styles.balancePreview}><span>Saldo después de la nota crédito</span><strong>{creditFieldsUnavailable || balanceAfterCredit === null || balanceAfterCredit < 0 ? "—" : formatoPesos(balanceAfterCredit)}</strong></div>
+          {!freshDetailUnavailable && detail?.balance === 0 && <p className={styles.help}>Esta factura ya está en Pagadas.</p>}
         </> : <div className={styles.paymentForm}>
           <fieldset className={styles.paymentMode} disabled={locked || freshDetailUnavailable || Boolean(detail?.deletedAt)}><legend>Tipo de pago</legend><label><input type="radio" name="payment-mode" checked={paymentDraft.mode === "full"} onChange={() => updatePayment({ mode: "full" })} />Pagar saldo completo</label><label><input type="radio" name="payment-mode" checked={paymentDraft.mode === "partial"} onChange={() => updatePayment({ mode: "partial" })} />Abono parcial</label></fieldset>
           <div className={styles.formGrid}><label>Fecha del pago<input type="date" value={paymentDraft.date} min="1900-01-01" max="2100-12-31" disabled={locked || freshDetailUnavailable || Boolean(detail?.deletedAt)} onChange={(event) => updatePayment({ date: event.target.value })} autoFocus /></label>{paymentDraft.mode === "partial" ? <label>Valor del abono (COP)<input type="text" inputMode="decimal" value={paymentDraft.amount} placeholder="Valor a registrar" disabled={locked || freshDetailUnavailable || Boolean(detail?.deletedAt)} onChange={(event) => updatePayment({ amount: event.target.value })} /></label> : <div className={styles.fullPayment}><span>Valor del pago</span><strong>{detailLoading || !detail ? "—" : formatoPesos(detail.balance)}</strong></div>}<label className={styles.fullField}>Referencia o comprobante (opcional)<input value={paymentDraft.reference} maxLength={200} disabled={locked || freshDetailUnavailable || Boolean(detail?.deletedAt)} onChange={(event) => updatePayment({ reference: event.target.value })} placeholder="Número de transferencia o comprobante" /></label></div>
@@ -674,7 +760,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
         {uncertain && <p className={styles.help}>Los datos se conservan para reintentar exactamente el mismo registro.</p>}
         <footer className={styles.dialogFooter}>
           <button type="button" className={styles.secondaryButton} disabled={locked} onClick={historySubform ? backToHistory : closeModal}>{historySubform ? "Volver al historial" : modal.kind === "providers" ? "Cerrar" : "Cancelar"}</button>
-          <button type="submit" className={styles.primaryButton} disabled={saving || (!uncertain && (modal.kind === "create" || modal.kind === "edit" ? invoiceFieldsLocked || (modal.kind === "edit" && Boolean(detail?.deletedAt)) : modal.kind === "providers" ? providerLoading || Boolean(providerError) || (providerDraft.mode === "delete" && !confirmedDelete) : editingPayment ? paymentEditFieldsLocked : freshDetailUnavailable || (attachingReceipt && (!attachmentPayment || Boolean(attachmentPayment.receipt))) || (modal.kind === "payment" && (!detail || detail.balance <= 0 || Boolean(detail.deletedAt))) || (modal.kind === "delete" && (!confirmedDelete || Boolean(detail?.deletedAt))) || (modal.kind === "restore" && !detail?.deletedAt)))}>{saving ? "Guardando…" : submitLabel}</button>
+          <button type="submit" className={styles.primaryButton} disabled={saving || (!uncertain && (modal.kind === "create" || modal.kind === "edit" ? invoiceFieldsLocked || (modal.kind === "edit" && Boolean(detail?.deletedAt)) : modal.kind === "providers" ? providerLoading || Boolean(providerError) || (providerDraft.mode === "delete" && !confirmedDelete) : editingPayment ? paymentEditFieldsLocked : modal.kind === "credit" ? creditFieldsUnavailable : freshDetailUnavailable || (attachingReceipt && (!attachmentPayment || Boolean(attachmentPayment.receipt))) || (modal.kind === "payment" && (!detail || detail.balance <= 0 || Boolean(detail.deletedAt))) || (modal.kind === "delete" && (!confirmedDelete || Boolean(detail?.deletedAt))) || (modal.kind === "restore" && !detail?.deletedAt)))}>{saving ? "Guardando…" : submitLabel}</button>
         </footer>
       </form>}
     </dialog>}

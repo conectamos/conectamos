@@ -11,8 +11,9 @@ type Db = Pick<typeof prisma, "$queryRaw" | "$executeRaw" | "$transaction">;
 type Session = Parameters<typeof assertInvoicePaymentsAccess>[0];
 type Delivery = { id: string; invoiceId: number; dueDate: Date; recipientHash: string; recipient: string;
   attempts: number; leaseToken: string; leaseUntil: Date; dispatchClaimedAt: Date | null };
-type LiveInvoice = { id: number; number: string; provider: string; dueDate: Date | null; amount: { toString(): string } | string;
-  paidAmount: { toString(): string } | string; status: string; deletedAt: Date | null };
+type DecimalAmount = { toString(): string } | string;
+type LiveInvoice = { id: number; number: string; provider: string; dueDate: Date | null; amount: DecimalAmount;
+  paidAmount: DecimalAmount; creditAmount: DecimalAmount; status: string; deletedAt: Date | null };
 const UUID = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i;
 const LEASE_MS = 120_000;
 const BATCH_SIZE = 5;
@@ -26,7 +27,10 @@ const ready = (config: Config): config is Config & { recipient: string } => conf
 function balance(invoice: LiveInvoice) {
   const total = decimalProveedorACentavos(invoice.amount);
   const paid = decimalProveedorACentavos(invoice.paidAmount);
-  return total !== null && paid !== null && total > paid && paid >= 0 ? (total - paid) / 100 : null;
+  const credited = decimalProveedorACentavos(invoice.creditAmount);
+  if (total === null || paid === null || credited === null || paid < 0 || credited < 0) return null;
+  const remaining = total - paid - credited;
+  return remaining > 0 ? remaining / 100 : null;
 }
 function safeCode(code: unknown) { return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : "TRANSPORT_ERROR"; }
 function messageId(value: unknown) { return typeof value === "string" && /^wamid\.[A-Za-z0-9_+/=-]{8,500}$/.test(value) ? value : null; }
@@ -50,13 +54,13 @@ export function createInvoiceReminderService(dependencies: {
       WHERE d."state" IN ('PENDING','RETRY') AND (d."dueDate" < CAST(${today} AS DATE)
         OR (${currentRecipientHash}::text IS NOT NULL AND d."recipientHash" <> ${currentRecipientHash})
         OR NOT EXISTS (SELECT 1 FROM "FacturaAdministrativa" f WHERE f."id" = d."invoiceId"
-          AND f."deletedAt" IS NULL AND f."status" = 'PENDIENTE' AND f."amount" > f."paidAmount" AND f."dueDate" = d."dueDate"))`;
+          AND f."deletedAt" IS NULL AND f."status" = 'PENDIENTE' AND f."amount" > f."paidAmount" + f."creditAmount" AND f."dueDate" = d."dueDate"))`;
   }
 
   async function enqueue(today: string, instant: Date, recipient: string) {
     const hash = recipientHash(recipient);
     const invoices = await db.$queryRaw<Array<{ id: number }>>`SELECT f."id" FROM "FacturaAdministrativa" f
-      WHERE f."deletedAt" IS NULL AND f."status" = 'PENDIENTE' AND f."amount" > f."paidAmount"
+      WHERE f."deletedAt" IS NULL AND f."status" = 'PENDIENTE' AND f."amount" > f."paidAmount" + f."creditAmount"
         AND f."dueDate" = CAST(${today} AS DATE)
         AND NOT EXISTS (SELECT 1 FROM "InvoiceReminderDelivery" d WHERE d."invoiceId" = f."id"
           AND d."dueDate" = f."dueDate" AND d."recipientHash" = ${hash}) ORDER BY f."id" ASC LIMIT 100`;
@@ -90,7 +94,7 @@ export function createInvoiceReminderService(dependencies: {
       await cancel(delivery, instant); return null;
     }
     return db.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<LiveInvoice[]>`SELECT "id","number","provider","dueDate","amount","paidAmount","status","deletedAt"
+      const rows = await tx.$queryRaw<LiveInvoice[]>`SELECT "id","number","provider","dueDate","amount","paidAmount","creditAmount","status","deletedAt"
         FROM "FacturaAdministrativa" WHERE "id" = ${delivery.invoiceId} FOR UPDATE`;
       const invoice = rows[0];
       const amount = invoice ? balance(invoice) : null;
@@ -124,9 +128,9 @@ export function createInvoiceReminderService(dependencies: {
     const today = getDateKeyInColombia(instant);
     if (!ready(settings) || !started(settings, today) || !permittedTime(instant, today)) return denied;
     return db.$transaction(async (tx) => {
-      // The invoice lock matches editing/payment operations. The subsequent
+      // Invoice edits, payments and credits take the same lock. The subsequent
       // compare-and-set consumes this delivery token only once across replicas.
-      const candidates = await tx.$queryRaw<LiveInvoice[]>`SELECT f."id",f."number",f."provider",f."dueDate",f."amount",f."paidAmount",f."status",f."deletedAt"
+      const candidates = await tx.$queryRaw<LiveInvoice[]>`SELECT f."id",f."number",f."provider",f."dueDate",f."amount",f."paidAmount",f."creditAmount",f."status",f."deletedAt"
         FROM "FacturaAdministrativa" f JOIN "InvoiceReminderDelivery" d ON d."invoiceId" = f."id"
         WHERE d."id" = ${input.deliveryId} AND d."leaseToken" = ${input.token} AND d."state" = 'PROCESSING'
           AND d."dispatchClaimedAt" IS NULL AND d."leaseUntil" > ${instant} FOR UPDATE OF f`;

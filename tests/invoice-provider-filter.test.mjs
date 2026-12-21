@@ -45,7 +45,7 @@ test("proveedor exacto incluye toda su deuda histórica y sólo pagadas del mes,
   assert.equal(result.pending.total, 12); assert.equal(result.pending.items.length, 10); assert.equal(result.pending.pages, 2);
   assert.ok(result.pending.items.every(item => item.providerId === 1));
   assert.deepEqual(result.paid.items.map(item => item.id), [101]);
-  assert.deepEqual(result.summary, { invoiceCount: 13, totalAmount: 1403.67, paidAmount: 321.39, balance: 1082.28,
+  assert.deepEqual(result.summary, { invoiceCount: 13, totalAmount: 1403.67, paidAmount: 321.39, creditAmount: 0, balance: 1082.28,
     pendingCount: 12, paidCount: 1, overdueCount: 1, dueSoonCount: 2, undatedPaidCount: 0 });
   const second = await x.read("month=2026-11&providerId=1&pendingPage=999&paidPage=999");
   assert.equal(second.pending.page, 2); assert.equal(second.pending.items.length, 2); assert.equal(second.paid.page, 1);

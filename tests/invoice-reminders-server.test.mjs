@@ -77,6 +77,32 @@ test("cola de hoy desde las 10:00 Bogotá envía saldo exacto una vez y conserva
   } finally { await x.pg.close(); }
 });
 
+test("las notas crédito reducen el saldo del aviso y una liquidación por nota cancela la entrega pendiente", async () => {
+  const balances = [];
+  const x = await setup({ send: async (payload, service) => {
+    const allowed = await service.authorize({ deliveryId: payload.deliveryId, token: payload.authorizationToken });
+    assert.equal(allowed.allowed, true);
+    balances.push([payload.balance, allowed.balance]);
+    return receipt;
+  } });
+  try {
+    await invoice(x.pg, 1);
+    await invoice(x.pg, 2);
+    await delivery(x.pg, 2, { state: "PENDING" });
+    await x.pg.exec(`UPDATE "FacturaAdministrativa" SET "creditAmount"=20.04 WHERE id=1;
+      UPDATE "FacturaAdministrativa" SET "creditAmount"="amount"-"paidAmount","status"='PAGADA' WHERE id=2;`);
+
+    const result = await x.service.runBatch();
+    assert.equal(result.enqueued, 1);
+    assert.equal(result.sent, 1);
+    assert.equal(result.cancelled, 1);
+    assert.deepEqual(balances, [[70.15, 70.15]]);
+    const [partial, settled] = await jobs(x.pg);
+    assert.equal(partial.payloadSnapshot.balance, 70.15);
+    assert.equal(settled.state, "CANCELLED");
+  } finally { await x.pg.close(); }
+});
+
 test("horario y configuración bloquean envíos antes de las 10:00, apagado o sin plantilla/flujo configurados", async () => {
   const x = await setup({ at: "2026-11-16T14:59:59Z" });
   try {
@@ -155,16 +181,16 @@ test("dos autorizaciones simultáneas sólo entregan datos una vez y el token de
   } finally { await x.pg.close(); }
 });
 
-test("revalidación dispatch respeta abonos recientes y cancela pagadas, eliminadas o vencimiento editado", async () => {
+test("revalidación dispatch considera abonos y notas crédito recientes y cancela entregas que ya no corresponden", async () => {
   const x = await setup();
   try {
     for (let id = 1; id <= 4; id += 1) await invoice(x.pg, id);
     const rows = []; for (let id = 1; id <= 4; id += 1) rows.push(await delivery(x.pg, id));
-    await x.pg.exec(`UPDATE "FacturaAdministrativa" SET "paidAmount"=40.20 WHERE id=1;
-      UPDATE "FacturaAdministrativa" SET "paidAmount"="amount","status"='PAGADA' WHERE id=2;
+    await x.pg.exec(`UPDATE "FacturaAdministrativa" SET "paidAmount"=40.20,"creditAmount"=12.34 WHERE id=1;
+      UPDATE "FacturaAdministrativa" SET "creditAmount"="amount"-"paidAmount","status"='PAGADA' WHERE id=2;
       UPDATE "FacturaAdministrativa" SET "deletedAt"=CURRENT_TIMESTAMP WHERE id=3;
       UPDATE "FacturaAdministrativa" SET "dueDate"='2026-11-17' WHERE id=4;`);
-    assert.equal((await x.service.authorize({ deliveryId: rows[0].id, token: rows[0].token })).balance, 60.09);
+    assert.equal((await x.service.authorize({ deliveryId: rows[0].id, token: rows[0].token })).balance, 47.75);
     for (const row of rows.slice(1)) assert.equal((await x.service.authorize({ deliveryId: row.id, token: row.token })).allowed, false);
     assert.deepEqual((await jobs(x.pg)).slice(1).map((row) => row.state), ["CANCELLED", "CANCELLED", "CANCELLED"]);
   } finally { await x.pg.close(); }

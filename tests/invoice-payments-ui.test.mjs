@@ -80,7 +80,7 @@ function harness({ invoices = [invoice(1)], providers: seededProviders, postOutc
       .sort((a,b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || a.date.localeCompare(b.date) || a.id-b.id);
     const pending = selected.filter((item) => item.balance > 0);
     const paid = selected.filter((item) => item.balance === 0);
-    const sum = (key) => selected.reduce((cents, item) => cents + Math.round(item[key] * 100), 0) / 100;
+    const sum = (key) => selected.reduce((cents, item) => cents + Math.round((item[key] ?? 0) * 100), 0) / 100;
     const pageSize = Number(url.searchParams.get("pageSize")) || 10;
     function page(items, field) {
       const pages = Math.max(1, Math.ceil(items.length / pageSize));
@@ -88,7 +88,7 @@ function harness({ invoices = [invoice(1)], providers: seededProviders, postOutc
       return { items: structuredClone(items.slice((number - 1) * pageSize, number * pageSize)), page: number, pageSize, total: items.length, pages };
     }
     if(url.searchParams.get("deleted")==="1")return { ...page(selected,"page"), providerOptions };
-    return { month, pendingScope: "ALL_MONTHS", paidMonth: month, providerOptions, today: "2026-11-16", summary: { invoiceCount: selected.length, totalAmount: sum("amount"), paidAmount: sum("paidAmount"), balance: sum("balance"), pendingCount: pending.length, paidCount: paid.length,
+    return { month, pendingScope: "ALL_MONTHS", paidMonth: month, providerOptions, today: "2026-11-16", summary: { invoiceCount: selected.length, totalAmount: sum("amount"), paidAmount: sum("paidAmount"), creditAmount: sum("creditAmount"), balance: sum("balance"), pendingCount: pending.length, paidCount: paid.length,
       overdueCount:pending.filter(r=>r.dueDate&&r.dueDate<"2026-11-16").length,dueSoonCount:pending.filter(r=>r.dueDate&&r.dueDate>="2026-11-16"&&r.dueDate<="2026-11-23").length,
       undatedPaidCount:data.filter(item => !item.deletedAt && item.balance === 0 && !item.paidDate && (!providerId || item.providerId === providerId) && `${item.provider} ${item.number}`.toLocaleLowerCase("es-CO").includes(search)).length }, pending: page(pending, "pendingPage"), paid: page(paid, "paidPage") };
   }
@@ -165,6 +165,19 @@ function harness({ invoices = [invoice(1)], providers: seededProviders, postOutc
           saved.balance=(Math.round(saved.amount*100)-Math.round(saved.paidAmount*100))/100;saved.status=saved.balance===0?"PAGADA":"PENDIENTE";saved.version++;
           saved.paidDate=saved.status==="PAGADA"?saved.payments.map(payment=>payment.date).sort().at(-1)||saved.paidDate:null;
         }else if(url.pathname.endsWith("/restore")){saved.deletedAt=null;saved.version++;}
+        else if (url.pathname.endsWith("/credit-notes")) {
+          if (saved.deletedAt) return result({ error: "La factura está eliminada.", code: "INVOICE_DELETED" }, 409);
+          const left = Math.round(saved.balance * 100) - Math.round(body.amount * 100);
+          if (left < 0) return result({ error: "La nota crédito supera el saldo." }, 409);
+          saved.creditNotes ??= [];
+          saved.creditNotes.push({ id: saved.creditNotes.length + 1, number: body.number, date: body.date, amount: body.amount,
+            reason: body.reason ?? null, createdBy: "Administración QA", createdAt: "2026-11-16T16:30:00Z" });
+          saved.creditAmount = (Math.round((saved.creditAmount ?? 0) * 100) + Math.round(body.amount * 100)) / 100;
+          saved.balance = left / 100;
+          saved.status = left === 0 ? "PAGADA" : "PENDIENTE";
+          saved.paidDate = left === 0 ? [...saved.payments, ...saved.creditNotes].map((item) => item.date).sort().at(-1) : null;
+          saved.version++;
+        }
         else{
         const amount = body.mode === "full" ? saved.balance : body.amount;
         saved.paidAmount = (Math.round(saved.paidAmount * 100) + Math.round(amount * 100)) / 100;
@@ -240,6 +253,96 @@ function harness({ invoices = [invoice(1)], providers: seededProviders, postOutc
   async function apply() { await find("form").props.onSubmit({ preventDefault() {} }); await settle(); }
   return { data, providers, calls, refreshEvents, pendingLists, pendingDeletedLists, pendingDetails, dialogs, settle, find, byLabel, field, setControl, selectFile, click, tab, selectTab, openDetail, invoiceAction, openPayment: (number) => invoiceAction("pay", number), submit, apply, text: () => textOf(tree), nodes: () => nodes(tree), unmount: () => slots.forEach((slot) => slot?.cleanup?.()) };
 }
+
+test("a note reduces the balance without changing payments and moves a closed invoice to Pagadas in the settlement month", async () => {
+  const payment = { id: 1, date: "2026-11-08", amount: 200, reference: "TRANSFERENCIA", createdBy: "Administración QA", createdAt: "2026-11-08T16:30:00Z" };
+  const ui = harness({ invoices: [invoice(1, { paidAmount: 200, balance: 800, paymentCount: 1, payments: [payment] })] });
+  await ui.settle();
+
+  async function note(number, date, amount, reason = "") {
+    await ui.openDetail();
+    await ui.click(ui.find("button", "Agregar nota crédito"));
+    await ui.setControl("Número de nota crédito", number);
+    await ui.setControl("Fecha de la nota crédito", date);
+    await ui.setControl("Valor de la nota crédito (COP)", amount);
+    if (reason) await ui.setControl("Motivo (opcional)", reason);
+  }
+
+  await note("NC-001", "2026-11-15", "250,25", "Devolución");
+  assert.match(textOf(ui.find("dialog")), /Saldo después de la nota crédito\$ 549,75/);
+  await ui.submit();
+  assertSummary(ui, 1000, 200, 549.75);
+  assert.equal(ui.data[0].paymentCount, 1);
+  assert.deepEqual(ui.data[0].payments, [payment]);
+  assert.equal(ui.tab("pending").props["aria-selected"], true);
+  assert.match(textOf(ui.byLabel("Resumen de facturas consultadas")), /Notas crédito\$ 250,25/);
+
+  await note("NC-002", "2026-12-02", "549,75");
+  await ui.submit();
+  assert.equal(ui.tab("paid").props["aria-selected"], true);
+  assert.equal(lastReportUrl(ui).searchParams.get("month"), "2026-12");
+  assert.match(ui.text(), /quedó en Pagadas de diciembre de 2026/);
+  assert.match(invoiceRowsText(ui), /FAC-1.*Notas crédito \$ 800.*Pagada/);
+  assertSummary(ui, 1000, 200, 0);
+
+  const records = ui.calls.filter(({ method, path }) => method === "POST" && path.endsWith("/credit-notes"));
+  assert.equal(records.length, 2);
+  assert.equal(records[0].body.amount, 250.25);
+  assert.equal(records[0].body.reason, "Devolución");
+  assert.equal(records[1].body.version, 2);
+  assert.equal(records[1].body.reason, undefined);
+  await ui.openDetail();
+  assert.match(textOf(ui.find("dialog")), /Fecha de cierre: 02 de dic de 2026.*Historial de pagos \(1\).*TRANSFERENCIA.*Notas crédito \(2\).*NC-001.*NC-002/);
+  assert.ok(!ui.nodes().some((node) => node.type === "button" && textOf(node) === "Agregar nota crédito"));
+  ui.unmount();
+});
+
+test("retrying a credit-only settlement preserves its request and displays it without an abono", async () => {
+  const ui = harness({ postOutcomes: ["commit-network"] });
+  await ui.settle();
+  await ui.openDetail();
+  await ui.click(ui.find("button", "Agregar nota crédito"));
+  await ui.setControl("Número de nota crédito", "NC-010");
+  await ui.setControl("Valor de la nota crédito (COP)", "1.001");
+  await ui.submit();
+  assert.match(textOf(ui.find("dialog")), /no superar el saldo/);
+  assert.equal(ui.calls.filter(({ method }) => method === "POST").length, 0);
+
+  await ui.setControl("Valor de la nota crédito (COP)", "1.000");
+  await ui.submit();
+  assert.match(textOf(ui.find("dialog")), /Reintentar registro/);
+  await ui.submit();
+  const writes = ui.calls.filter(({ method }) => method === "POST");
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0].body, writes[1].body);
+  assert.equal(ui.data[0].creditNotes.length, 1);
+  assert.equal(ui.data[0].payments.length, 0);
+  assert.match(invoiceRowsText(ui), /Liquidada con nota crédito/);
+  assertSummary(ui, 1000, 0, 0);
+  ui.unmount();
+});
+
+test("editing invoices and payments respects the existing nota crédito when validating allowed amounts", async () => {
+  const stamp = { createdBy: "Administración QA", createdAt: "2026-11-16T16:30:00Z" };
+  const payment = { id: 1, date: "2026-11-08", amount: 200, reference: "TRANSFERENCIA", ...stamp };
+  const credit = { id: 1, number: "NC-011", date: "2026-11-10", amount: 500, reason: null, ...stamp };
+  const ui = harness({ invoices: [invoice(1, { paidAmount: 200, creditAmount: 500, balance: 300, paymentCount: 1, payments: [payment], creditNotes: [credit] })] });
+  await ui.settle();
+  await ui.invoiceAction("edit");
+  await ui.setControl("Valor de la factura (COP)", "699,99");
+  await ui.submit();
+  assert.match(textOf(ui.find("dialog")), /no puede ser menor que los \$ 700 aplicados entre abonos y notas crédito/);
+  assert.equal(ui.calls.filter(({ method }) => method === "PATCH").length, 0);
+
+  await ui.click(ui.find("button", "Cancelar"));
+  await ui.openDetail();
+  await ui.click(ui.find("button", "Editar abono"));
+  await ui.setControl("Valor del abono (COP)", "500,01");
+  await ui.submit();
+  assert.match(textOf(ui.find("dialog")), /no superar \$ 500/);
+  assert.equal(ui.calls.filter(({ method }) => method === "PATCH").length, 0);
+  ui.unmount();
+});
 
 test("invoice provider is selected from the catalog and sent by stable ID with its due date", async () => {
   const ui=harness({invoices:[],providers:[{id:7,name:"Proveedor catálogo",active:true,version:1}]});await ui.settle();

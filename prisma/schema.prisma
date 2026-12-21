@@ -290,6 +290,7 @@ model FacturaAdministrativa {
   paidDate           DateTime? @db.Date
   amount             Decimal  @db.Decimal(14, 2)
   paidAmount         Decimal  @default(0) @db.Decimal(14, 2)
+  creditAmount       Decimal  @default(0) @db.Decimal(14, 2)
   status             String   @default("PENDIENTE")
   version            Int      @default(1)
   createRequestId    String   @unique
@@ -305,6 +306,7 @@ model FacturaAdministrativa {
   deletedByProfileId Int?
   deletedBy          String?
   payments           PagoFacturaAdministrativa[]
+  creditNotes        NotaCreditoFacturaAdministrativa[]
   events             InvoiceAdminEvent[]
   reminders          InvoiceReminderDelivery[]
 
@@ -381,6 +383,27 @@ model PagoFacturaAdministrativa {
   receipt               InvoicePaymentReceipt?
 
   @@index([invoiceId, createdAt, id])
+}
+
+model NotaCreditoFacturaAdministrativa {
+  id                 Int      @id @default(autoincrement())
+  invoiceId          Int
+  number             String
+  numberNormalized   String
+  date               DateTime @db.Date
+  amount             Decimal  @db.Decimal(14, 2)
+  reason             String?
+  requestId          String   @unique
+  requestHash        String
+  responseSnapshot   Json?
+  createdById        Int
+  createdByProfileId Int?
+  createdBy          String
+  createdAt          DateTime @default(now())
+  invoice            FacturaAdministrativa @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@unique([invoiceId, numberNormalized])
+  @@index([invoiceId, date, id])
 }
 
 // Private PDF bytes are read only by the authorized payment attachment route.

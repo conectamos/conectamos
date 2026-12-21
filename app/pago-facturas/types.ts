@@ -11,6 +11,7 @@ export type InvoiceItem = {
   deletedBy?: string | null;
   amount: number;
   paidAmount: number;
+  creditAmount?: number;
   balance: number;
   status: "PENDIENTE" | "PAGADA";
   paymentCount: number;
@@ -30,7 +31,17 @@ export type InvoicePayment = {
   receipt?: { id: string; filename: string; size: number } | null;
 };
 
-export type InvoiceDetail = InvoiceItem & { payments: InvoicePayment[] };
+export type InvoiceCreditNote = {
+  id: number;
+  number: string;
+  date: string;
+  amount: number;
+  reason: string | null;
+  createdBy: string;
+  createdAt: string;
+};
+
+export type InvoiceDetail = InvoiceItem & { payments: InvoicePayment[]; creditNotes?: InvoiceCreditNote[] };
 
 export type InvoicePageSize = 20 | 50;
 
@@ -53,6 +64,7 @@ export type InvoiceReport = {
     invoiceCount: number;
     totalAmount: number;
     paidAmount: number;
+    creditAmount?: number;
     balance: number;
     pendingCount: number;
     paidCount: number;

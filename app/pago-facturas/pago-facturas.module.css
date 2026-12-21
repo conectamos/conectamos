@@ -42,6 +42,7 @@
   border-radius: 14px;
   background: #f0f2f5;
 }
+.metricsWithCredits { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .metrics article { display: flex; align-items: center; gap: 16px; min-width: 0; padding: 2px 24px; }
 .metrics article + article { border-inline-start: 1px solid #cbd5e1; }
 .metrics article > div { flex: 1; min-width: 0; container-type: inline-size; }
@@ -76,6 +77,7 @@
 .cellLabel { display: none; }
 .rowAmount { text-align: right; }
 .rowAmount strong { color: #11161d; font-size: 16px; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.rowCredit { display: block; margin-top: 4px; color: #475569; font-size: 12px; }
 .pendingBalance { font-weight: 800; }
 .rowActions { text-align: right; }
 .rowActions > :is(button, div) + button { margin-top: 6px; }
@@ -136,6 +138,7 @@
 .fullField { grid-column: 1 / -1; }
 .formGrid input, .formGrid select { font-size: 16px; }
 .detailAmounts { margin: 0; padding: 20px 24px; border-bottom: 1px solid #e2e8f0; background: #fafbfc; }
+.detailAmountsWithCredits { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .detailAmounts dd { font-size: 16px; }
 .invoiceDetailMeta { padding: 18px 24px 0; color: #475569; font-size: 13px; line-height: 1.5; }
 .invoiceDetailMeta > .badge { margin-top: 12px; }
@@ -240,6 +243,12 @@
   .pagination { padding: 10px 14px; }
 }
 
+@media (min-width: 601px) and (max-width: 1020px) {
+  .metricsWithCredits { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 0; }
+  .metricsWithCredits article:nth-child(3) { border-inline-start: 0; }
+  .metricsWithCredits article:nth-child(n + 3) { padding-top: 14px; border-top: 1px solid #d8dce2; }
+}
+
 @media (max-width: 600px) {
   .header p { font-size: 14px; }
   .headerActions { justify-content: stretch; width: 100%; gap: 8px; }
@@ -274,6 +283,7 @@
   .dialogFooter { gap: 8px; }
   .dialogFooter button { flex: 1; padding-inline: 12px; }
   .detailAmounts { gap: 6px; }
+  .detailAmountsWithCredits { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .detailAmounts dd { font-size: 14px; }
   .balancePreview { flex-wrap: wrap; gap: 7px; }
   .error { align-items: flex-start; flex-direction: column; }

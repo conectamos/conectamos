@@ -8,14 +8,18 @@ CREATE TABLE IF NOT EXISTS "FacturaAdministrativa" (
  "id" SERIAL PRIMARY KEY, "number" TEXT NOT NULL, "numberNormalized" TEXT NOT NULL,
  "provider" TEXT NOT NULL, "providerNormalized" TEXT NOT NULL, "date" DATE NOT NULL,
  "amount" DECIMAL(14,2) NOT NULL, "paidAmount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+ "creditAmount" DECIMAL(14,2) NOT NULL DEFAULT 0,
  "status" TEXT NOT NULL DEFAULT 'PENDIENTE', "version" INTEGER NOT NULL DEFAULT 1,
  "createRequestId" TEXT NOT NULL, "createRequestHash" TEXT NOT NULL, "createResult" JSONB,
  "createdById" INTEGER NOT NULL, "createdByProfileId" INTEGER, "createdBy" TEXT NOT NULL,
  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
  "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
- CONSTRAINT "FacturaAdministrativa_amount_check" CHECK ("amount" > 0 AND "paidAmount" >= 0 AND "paidAmount" <= "amount"),
- CONSTRAINT "FacturaAdministrativa_status_check" CHECK (
-   ("status" = 'PENDIENTE' AND "paidAmount" < "amount") OR ("status" = 'PAGADA' AND "paidAmount" = "amount")
+ CONSTRAINT "FacturaAdministrativa_settled_amount_check" CHECK (
+   "amount" > 0 AND "paidAmount" >= 0 AND "creditAmount" >= 0 AND "paidAmount" + "creditAmount" <= "amount"
+ ),
+ CONSTRAINT "FacturaAdministrativa_settlement_status_check" CHECK (
+   ("status" = 'PENDIENTE' AND "paidAmount" + "creditAmount" < "amount")
+   OR ("status" = 'PAGADA' AND "paidAmount" + "creditAmount" = "amount")
  ),
  CONSTRAINT "FacturaAdministrativa_version_check" CHECK ("version" > 0)
 );
@@ -23,6 +27,27 @@ CREATE UNIQUE INDEX IF NOT EXISTS "FacturaAdministrativa_createRequestId_key" ON
 CREATE INDEX IF NOT EXISTS "FacturaAdministrativa_date_status_id_idx" ON "FacturaAdministrativa" ("date", "status", "id");
 ALTER TABLE "FacturaAdministrativa" ADD COLUMN IF NOT EXISTS "dueDate" DATE;
 ALTER TABLE "FacturaAdministrativa" ADD COLUMN IF NOT EXISTS "paidDate" DATE;
+ALTER TABLE "FacturaAdministrativa" ADD COLUMN IF NOT EXISTS "creditAmount" DECIMAL(14,2) NOT NULL DEFAULT 0;
+DO $invoice_credit_balance$
+BEGIN
+ IF (SELECT COUNT(*) FROM pg_constraint WHERE conrelid = '"FacturaAdministrativa"'::regclass
+   AND conname IN ('FacturaAdministrativa_settled_amount_check', 'FacturaAdministrativa_settlement_status_check')) <> 2
+   OR EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '"FacturaAdministrativa"'::regclass
+   AND conname IN ('FacturaAdministrativa_amount_check', 'FacturaAdministrativa_status_check')) THEN
+  ALTER TABLE "FacturaAdministrativa"
+   DROP CONSTRAINT IF EXISTS "FacturaAdministrativa_amount_check",
+   DROP CONSTRAINT IF EXISTS "FacturaAdministrativa_status_check",
+   DROP CONSTRAINT IF EXISTS "FacturaAdministrativa_settled_amount_check",
+   DROP CONSTRAINT IF EXISTS "FacturaAdministrativa_settlement_status_check",
+   ADD CONSTRAINT "FacturaAdministrativa_settled_amount_check" CHECK (
+     "amount" > 0 AND "paidAmount" >= 0 AND "creditAmount" >= 0 AND "paidAmount" + "creditAmount" <= "amount"
+   ),
+   ADD CONSTRAINT "FacturaAdministrativa_settlement_status_check" CHECK (
+     ("status" = 'PENDIENTE' AND "paidAmount" + "creditAmount" < "amount")
+     OR ("status" = 'PAGADA' AND "paidAmount" + "creditAmount" = "amount")
+   );
+ END IF;
+END $invoice_credit_balance$;
 ALTER TABLE "FacturaAdministrativa" ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP(3);
 ALTER TABLE "FacturaAdministrativa" ADD COLUMN IF NOT EXISTS "deletedById" INTEGER;
 ALTER TABLE "FacturaAdministrativa" ADD COLUMN IF NOT EXISTS "deletedByProfileId" INTEGER;
@@ -72,8 +97,44 @@ CREATE TABLE IF NOT EXISTS "PagoFacturaAdministrativa" (
 CREATE UNIQUE INDEX IF NOT EXISTS "PagoFacturaAdministrativa_requestId_key" ON "PagoFacturaAdministrativa" ("requestId");
 CREATE INDEX IF NOT EXISTS "PagoFacturaAdministrativa_invoiceId_createdAt_id_idx"
  ON "PagoFacturaAdministrativa" ("invoiceId", "createdAt", "id");
--- Settlement belongs to the last effective payment date, never invoice.date or
--- the time of synchronization. An incomplete payment history remains undated.
+-- Credit notes are stored independently from payments and their PDF receipts.
+CREATE TABLE IF NOT EXISTS "NotaCreditoFacturaAdministrativa" (
+ "id" SERIAL PRIMARY KEY, "invoiceId" INTEGER NOT NULL REFERENCES "FacturaAdministrativa" ("id") ON DELETE RESTRICT,
+ "number" TEXT NOT NULL, "numberNormalized" TEXT NOT NULL,
+ "date" DATE NOT NULL, "amount" DECIMAL(14,2) NOT NULL, "reason" TEXT,
+ "requestId" TEXT NOT NULL, "requestHash" TEXT NOT NULL, "responseSnapshot" JSONB,
+ "createdById" INTEGER NOT NULL, "createdByProfileId" INTEGER, "createdBy" TEXT NOT NULL,
+ "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CONSTRAINT "NotaCreditoFacturaAdministrativa_amount_check" CHECK ("amount" > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "NotaCreditoFacturaAdministrativa_requestId_key"
+ ON "NotaCreditoFacturaAdministrativa" ("requestId");
+CREATE UNIQUE INDEX IF NOT EXISTS "NotaCreditoFacturaAdministrativa_invoiceId_numberNormalized_key"
+ ON "NotaCreditoFacturaAdministrativa" ("invoiceId", "numberNormalized");
+CREATE INDEX IF NOT EXISTS "NotaCreditoFacturaAdministrativa_invoiceId_date_id_idx"
+ ON "NotaCreditoFacturaAdministrativa" ("invoiceId", "date", "id");
+
+-- Use the latest effective document date for a settled invoice. Cash-only
+-- settlement requires complete payment history. Reconciled credit notes give a
+-- dated record of settlement even when historical paid amounts lack some rows.
+CREATE OR REPLACE FUNCTION invoice_document_settlement_date(
+ invoice_id INTEGER, invoice_total NUMERIC, paid_total NUMERIC, credit_total NUMERIC
+) RETURNS DATE LANGUAGE sql STABLE AS $document_settlement$
+ SELECT CASE
+  WHEN paid_total + credit_total <> invoice_total THEN NULL
+  WHEN credit_total = 0 AND payments.recorded_amount = paid_total THEN payments.last_date
+  WHEN credit_total > 0 AND notes.recorded_amount = credit_total
+   AND COALESCE(payments.recorded_amount, 0) <= paid_total THEN GREATEST(payments.last_date, notes.last_date)
+  ELSE NULL
+ END
+ FROM (
+  SELECT SUM(p."amount") AS recorded_amount, MAX(p."date") AS last_date
+  FROM "PagoFacturaAdministrativa" p WHERE p."invoiceId" = invoice_id
+ ) payments CROSS JOIN (
+  SELECT SUM(n."amount") AS recorded_amount, MAX(n."date") AS last_date
+  FROM "NotaCreditoFacturaAdministrativa" n WHERE n."invoiceId" = invoice_id
+ ) notes;
+$document_settlement$;
 CREATE INDEX IF NOT EXISTS "FacturaAdministrativa_deletedAt_status_paidDate_id_idx"
  ON "FacturaAdministrativa" ("deletedAt", "status", "paidDate", "id");
 -- Old instances may still write between predeploy and the new application.
@@ -86,20 +147,18 @@ BEGIN
  ELSIF TG_OP = 'INSERT' THEN
   NEW."paidDate" := NULL;
  ELSIF NEW."paidDate" IS NOT DISTINCT FROM OLD."paidDate" OR NEW."paidDate" IS NULL THEN
-  SELECT CASE WHEN SUM(p."amount") = NEW."paidAmount" AND NEW."paidAmount" = NEW."amount" THEN MAX(p."date") ELSE NULL END
-   INTO NEW."paidDate" FROM "PagoFacturaAdministrativa" p WHERE p."invoiceId" = NEW."id";
+  NEW."paidDate" := invoice_document_settlement_date(NEW."id", NEW."amount", NEW."paidAmount", NEW."creditAmount");
  END IF;
  RETURN NEW;
 END $settlement_before$;
 DROP TRIGGER IF EXISTS invoice_settlement_date ON "FacturaAdministrativa";
-CREATE TRIGGER invoice_settlement_date BEFORE INSERT OR UPDATE OF "status", "paidAmount", "amount" ON "FacturaAdministrativa"
+CREATE TRIGGER invoice_settlement_date BEFORE INSERT OR UPDATE OF "status", "paidAmount", "creditAmount", "amount" ON "FacturaAdministrativa"
  FOR EACH ROW EXECUTE FUNCTION invoice_settlement_date_before_write();
 CREATE OR REPLACE FUNCTION invoice_settlement_date_after_payment() RETURNS trigger LANGUAGE plpgsql AS $settlement_after$
 BEGIN
- UPDATE "FacturaAdministrativa" f SET "paidDate" = (
-  SELECT CASE WHEN SUM(p."amount") = f."paidAmount" AND f."paidAmount" = f."amount" THEN MAX(p."date") ELSE NULL END
-  FROM "PagoFacturaAdministrativa" p WHERE p."invoiceId" = NEW."invoiceId"
- ) WHERE f."id" = NEW."invoiceId" AND f."status" = 'PAGADA';
+ UPDATE "FacturaAdministrativa" f
+ SET "paidDate" = invoice_document_settlement_date(f."id", f."amount", f."paidAmount", f."creditAmount")
+ WHERE f."id" = NEW."invoiceId" AND f."status" = 'PAGADA';
  RETURN NEW;
 END $settlement_after$;
 DROP TRIGGER IF EXISTS invoice_settlement_payment ON "PagoFacturaAdministrativa";
@@ -109,10 +168,9 @@ CREATE TRIGGER invoice_settlement_payment AFTER INSERT ON "PagoFacturaAdministra
 -- A rerun must never replace metadata established by a completed payment.
 UPDATE "FacturaAdministrativa" f SET "paidDate" = evidence."paidDate"
 FROM (
- SELECT i."id", CASE WHEN i."status" = 'PAGADA' AND SUM(p."amount") = i."paidAmount" AND i."paidAmount" = i."amount"
-   THEN MAX(p."date") ELSE NULL END AS "paidDate"
- FROM "FacturaAdministrativa" i LEFT JOIN "PagoFacturaAdministrativa" p ON p."invoiceId" = i."id"
- GROUP BY i."id", i."status", i."paidAmount", i."amount"
+ SELECT i."id", invoice_document_settlement_date(i."id", i."amount", i."paidAmount", i."creditAmount") AS "paidDate"
+ FROM "FacturaAdministrativa" i
+ WHERE i."status" = 'PAGADA' AND i."paidDate" IS NULL
 ) evidence WHERE f."id" = evidence."id" AND f."paidDate" IS NULL AND evidence."paidDate" IS NOT NULL;
 -- One immutable private PDF per payment; no file content is copied to JSON.
 CREATE TABLE IF NOT EXISTS "InvoicePaymentReceipt" (
