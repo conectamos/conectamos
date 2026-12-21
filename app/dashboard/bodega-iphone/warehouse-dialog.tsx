@@ -483,7 +483,7 @@ function EquipmentConfirmation({ type, item }: { type: EquipmentChange; item: Ip
             {item.porRecuperar > 0 ? ` por ${formatoPesos(item.porRecuperar)} COP` : ""}.</p>
         </>
       )}
-      {type === "archive" && <p>El equipo se retirará del inventario activo. Podrás restaurarlo desde Equipos eliminados.</p>}
+      {type === "archive" && <p>El equipo se retirará del inventario activo. Podrás consultar su historial y restaurarlo desde Equipos eliminados.</p>}
       {type === "restore" && <p>El equipo volverá al inventario activo de Bodega iPhone.</p>}
     </>
   );

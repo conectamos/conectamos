@@ -160,7 +160,7 @@ export default function IphoneWarehouse() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void iphoneRequest<WarehouseData>({ signal: controller.signal }, showArchived ? "?archivados=1" : "")
+    void iphoneRequest<WarehouseData>({ signal: controller.signal }, "?archivados=1")
       .then((data) => {
         if (!controller.signal.aborted) setResult({ data });
       })
@@ -168,7 +168,7 @@ export default function IphoneWarehouse() {
         if (!controller.signal.aborted) setResult({ error: error.message });
       });
     return () => controller.abort();
-  }, [reload, showArchived]);
+  }, [reload]);
 
   function refresh() {
     setResult(null);
@@ -184,14 +184,12 @@ export default function IphoneWarehouse() {
 
   function toggleArchived() {
     setShowArchived((current) => !current);
-    setResult(null);
     setExportError("");
     changeFilters(emptyFilters);
   }
 
   const data = result?.data;
-  const activeItems = data?.items.filter((item) => !item.archivado) ?? [];
-  const inventory = showArchived ? (data?.items.filter((item) => item.archivado) ?? []) : activeItems;
+  const inventory = data?.items.filter((item) => item.archivado === showArchived) ?? [];
   const filtered = data ? visibleItems(inventory, filters, data.hoy) : [];
   const pages = Math.max(1, Math.ceil(filtered.length / perPage));
   const currentPage = Math.min(page, pages);
@@ -258,7 +256,7 @@ export default function IphoneWarehouse() {
         <button type="button" className={styles.button} onClick={refresh}><DashboardIcon name="refresh" /> Reintentar</button>
       </div>}
       {data && <>
-        <WarehouseSummary items={activeItems} today={data.hoy} />
+        <WarehouseSummary items={data.items.filter((item) => !item.archivado || item.enviado)} today={data.hoy} />
         <section className={styles.inventory} aria-labelledby="iphone-inventory-title">
           <div className={styles.listHeader}>
             <SectionHeading id="iphone-inventory-title" icon="catalog" title={showArchived ? "Equipos eliminados" : "Inventario"}

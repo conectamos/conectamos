@@ -1,5 +1,5 @@
 import prisma from "@/lib/prisma";
-import { agregarEventoIphone } from "@/lib/bodega-iphone-data";
+import { agregarEventoIphone, puedeArchivarIphone } from "@/lib/bodega-iphone-data";
 import { IphoneError, type IphoneActor } from "@/lib/bodega-iphone-domain";
 
 async function actualizarArchivoIphone(id: number, actor: IphoneActor, archivado: boolean) {
@@ -10,16 +10,8 @@ async function actualizarArchivoIphone(id: number, actor: IphoneActor, archivado
     if (!equipo) throw new IphoneError("El equipo no existe en Bodega iPhone.", 404);
     if (equipo.archivado === archivado) return { ok: true, archivado };
 
-    if (archivado) {
-      const [movimientos] = await tx.$queryRaw<{ protegeArchivo: boolean }[]>`
-        SELECT (
-          EXISTS (SELECT 1 FROM "BodegaIphoneObligacion" WHERE "equipoId" = ${id}) OR
-          EXISTS (SELECT 1 FROM "BodegaIphoneTraslado" WHERE "equipoId" = ${id})
-        ) AS "protegeArchivo"
-      `;
-      if (movimientos.protegeArchivo) {
-        throw new IphoneError("Para retirar un equipo del inventario, debe estar disponible y libre de obligaciones o traslados registrados.", 409);
-      }
+    if (archivado && !(await puedeArchivarIphone(tx, id))) {
+      throw new IphoneError("Solo puedes retirar equipos sin obligaciones ni traslados, o equipos devueltos sin deuda con el proveedor ni envíos activos.", 409);
     }
 
     await tx.$executeRaw`

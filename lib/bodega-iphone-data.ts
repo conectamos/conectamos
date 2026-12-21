@@ -160,8 +160,8 @@ export async function ingresarIphones(
   });
 }
 
-export async function listarIphones(incluirArchivados = false) {
-  return prisma.$queryRaw<IphoneItem[]>`
+function consultarIphones(db: QueryDb, incluirArchivados: boolean, equipoId: number | null = null) {
+  return db.$queryRaw<IphoneItem[]>`
     SELECT e."id", e."imei", e."referencia", e."capacidad", e."condicion", e."bateria", e."color",
       e."costo"::float8 AS costo, to_char(e."fechaIngreso", 'YYYY-MM-DD') AS "fechaIngreso", e."observaciones",
       CASE
@@ -190,7 +190,10 @@ export async function listarIphones(incluirArchivados = false) {
         AND p."estado" IN ('APROBADO', 'PAGO_PENDIENTE_APROBACION', 'DEVOLUCION_PENDIENTE')
         AND i."estadoFinanciero" = 'DEUDA' AND i."deboA" = ${IPHONE_ANGIE} THEN p."costo" ELSE 0 END)::float8 AS "porRecuperar",
       e."archivado", h.enviado,
-      NOT e."archivado" AND o."equipoId" IS NULL AND NOT h.enviado AS "puedeEliminar",
+      NOT e."archivado" AND CASE
+        WHEN t."estado" = 'DEVUELTO' THEN COALESCE(o."valor" - a."pagado", 0) <= 0 AND NOT h.activo
+        ELSE o."equipoId" IS NULL AND NOT h.enviado
+      END AS "puedeEliminar",
       NOT e."archivado" AND COALESCE(
         t."estado" = 'RECIBIDO' AND (
           (p."estado" = 'APROBADO' AND i."estadoActual" = 'BODEGA')
@@ -210,11 +213,24 @@ export async function listarIphones(incluirArchivados = false) {
     LEFT JOIN "InventarioSede" i ON i."id" = t."inventarioSedeId"
     LEFT JOIN "Sede" s ON s."id" = p."sedeDestinoId"
     CROSS JOIN LATERAL (
-      SELECT EXISTS (SELECT 1 FROM "BodegaIphoneTraslado" h WHERE h."equipoId" = e."id") AS enviado
+      SELECT
+        EXISTS (SELECT 1 FROM "BodegaIphoneTraslado" h WHERE h."equipoId" = e."id") AS enviado,
+        EXISTS (SELECT 1 FROM "BodegaIphoneTraslado" h WHERE h."equipoId" = e."id"
+          AND h."estado" IN ('PENDIENTE', 'RECIBIDO')) AS activo
     ) h
-    WHERE ${incluirArchivados} OR NOT e."archivado"
+    WHERE (${incluirArchivados} OR NOT e."archivado")
+      AND (${equipoId}::integer IS NULL OR e."id" = ${equipoId}::integer)
     ORDER BY e."id" DESC
   `;
+}
+
+export function listarIphones(incluirArchivados = false) {
+  return consultarIphones(prisma, incluirArchivados);
+}
+
+export async function puedeArchivarIphone(db: QueryDb, equipoId: number) {
+  const [equipo] = await consultarIphones(db, false, equipoId);
+  return equipo?.puedeEliminar === true;
 }
 
 export async function historialIphone(id: number): Promise<IphoneEvento[]> {

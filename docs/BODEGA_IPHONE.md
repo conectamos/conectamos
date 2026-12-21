@@ -30,7 +30,7 @@ Los lotes aplican sus cambios en una sola transacción. La clave de solicitud ha
 
 **Regresar a bodega** confirma que ya llegó el equipo desde la sede. El regreso de un equipo en stock con cobro vigente cierra el préstamo y deja de sumar su costo a **Por recuperar de las sedes**. La compra y sus pagos conservan su estado. Los cobros aprobados, los pagos pendientes de aprobación y las ventas requieren sus flujos existentes.
 
-**Eliminar** retira del listado activo un equipo disponible cuyo IMEI carece de obligaciones y traslados registrados. El IMEI queda reservado y el historial se puede consultar en **Equipos eliminados**, desde donde también se puede restaurar.
+**Eliminar** retira del listado activo los equipos disponibles sin obligaciones ni traslados registrados y los equipos devueltos con el proveedor al día y sin envíos activos. El IMEI queda reservado. En **Equipos eliminados** se conservan la ficha, el historial de traslados y la opción de restaurar. Los equipos devueltos que se archivan siguen contando en los indicadores históricos de pagos y envíos.
 
 ## Respaldo y cambio de versión
 
