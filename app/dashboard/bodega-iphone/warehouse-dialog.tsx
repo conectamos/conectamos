@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
-import { CONDICIONES_IPHONE, LIMITE_LOTE_IPHONE, type IphoneEvento, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
+import { CONDICIONES_IPHONE, LIMITE_LOTE_IPHONE, leerCentavosIphone, type IphoneEvento, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
 import { extraerImeisMasivos, revisarEntradasImeis } from "@/lib/inventory-imeis";
 import { formatoFechaHora, formatoPesos } from "@/lib/monthly-reports-view";
+import { formatPaymentAmountInput, normalizePaymentAmountInput } from "@/lib/proveedores-pagos";
+import IphoneReferenceField from "./iphone-reference-field";
 import SupplierSelector, { isPurchaseSupplierName } from "./supplier-selector";
 import { iphonePost, iphoneRequest } from "./warehouse-view";
 import styles from "./warehouse.module.css";
@@ -67,6 +69,58 @@ function Dialog({ title, busy, wide, onClose, children }: {
 
 const conditionLabels = { NUEVO: "Nuevo", USADO: "Usado", CPO: "CPO" };
 
+function CopAmountField({ label, name, initialValue, readOnly }: {
+  label: string;
+  name: "costo" | "valorDeuda";
+  initialValue?: number;
+  readOnly?: boolean;
+}) {
+  const [amount, setAmount] = useState(initialValue === undefined ? "" : String(initialValue));
+
+  function changeAmount(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    if (/[-−]/.test(input.value)) {
+      input.setCustomValidity("Ingresa un valor sin signo negativo.");
+      return;
+    }
+
+    const { inputType, data } = event.nativeEvent as InputEvent;
+    const pasted = inputType === "insertFromPaste" || inputType === "insertFromDrop";
+    let typed = input.value;
+    if (!pasted) {
+      // An on-screen dot is a group separator unless it was just typed as the decimal key.
+      if (inputType === "insertText" && data === "." && !typed.includes(",") && input.selectionStart !== null) {
+        const point = input.selectionStart - 1;
+        typed = `${typed.slice(0, point)},${typed.slice(point + 1)}`;
+      }
+      typed = typed.replaceAll(".", "");
+    }
+    const nextAmount = normalizePaymentAmountInput(typed, amount, pasted);
+    try {
+      if (nextAmount) {
+        const isCost = name === "costo";
+        leerCentavosIphone(nextAmount.replace(/\.$/, ""), isCost ? "costo" : "la deuda", isCost);
+      }
+      input.setCustomValidity("");
+    } catch (error) {
+      input.setCustomValidity(error instanceof Error ? error.message : "Revisa el valor ingresado.");
+    }
+    setAmount(nextAmount);
+  }
+
+  return (
+    <label>
+      {label}
+      <span className={intakeStyles.amountControl}>
+        <span aria-hidden="true">$</span>
+        <input type="text" inputMode="decimal" autoComplete="off" placeholder="0"
+          value={formatPaymentAmountInput(amount)} onChange={changeAmount} readOnly={readOnly} required />
+      </span>
+      <input type="hidden" name={name} value={amount.replace(/\.$/, "")} />
+    </label>
+  );
+}
+
 function EquipmentFields({ item, today, intake = false }: { item?: IphoneItem; today: string; intake?: boolean }) {
   const [condition, setCondition] = useState(item?.condicion || "NUEVO");
   const locked = Boolean(item?.enviado || item?.vencimiento);
@@ -75,9 +129,7 @@ function EquipmentFields({ item, today, intake = false }: { item?: IphoneItem; t
   return (
     <>
       <div className={intake ? intakeStyles.equipmentGrid : styles.formGrid}>
-        <label className={full}>Referencia
-          <input name="referencia" defaultValue={item?.referencia} placeholder={intake ? "Ej. iPhone 15" : undefined} maxLength={160} required />
-        </label>
+        <IphoneReferenceField className={full} initialValue={item?.referencia} />
         <label className={full}>Capacidad
           <input name="capacidad" placeholder="Ej. 128 GB" defaultValue={item?.capacidad} maxLength={40} required />
         </label>
@@ -107,7 +159,7 @@ function EquipmentFields({ item, today, intake = false }: { item?: IphoneItem; t
           {condition === "NUEVO" && <small>Deja el campo vacío para un equipo nuevo sellado.</small>}
         </label>
         <label>Color<input name="color" defaultValue={item?.color} maxLength={80} required /></label>
-        <label>Costo (COP)<input name="costo" type="number" min={0} step=".01" defaultValue={item?.costo} readOnly={locked} required /></label>
+        <CopAmountField label="Costo (COP)" name="costo" initialValue={item?.costo} readOnly={locked} />
         <label>Fecha de ingreso<input name="fechaIngreso" type="date" defaultValue={item?.fechaIngreso ?? today} readOnly={locked} required /></label>
       </div>
       {locked && <p className={styles.hint}>El costo y la fecha de ingreso se conservan después de un despacho o al registrar una obligación.</p>}
@@ -195,7 +247,7 @@ function IntakeFields({ bulk, onModeChange, imei, setImei, preview, onPreview, r
           {supplierSelector}
           {financial === "PENDIENTE" && (
             <>
-              <label>Valor de la deuda por equipo (COP)<input name="valorDeuda" type="number" min=".01" step=".01" required /></label>
+              <CopAmountField label="Valor de la deuda por equipo (COP)" name="valorDeuda" />
               <label>Fecha de deuda<input name="fechaDeuda" type="date" defaultValue={today} required /></label>
               <label>Fecha de vencimiento<input name="vencimiento" type="date" required /></label>
             </>

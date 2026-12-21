@@ -55,8 +55,9 @@
 .fields input, .fields select { width: 100%; min-width: 0; min-height: 45px; padding: 10px 14px; border: 1px solid #c1cfe0; border-radius: 8px; background: #fff; color: #18243a; font-size: 15px; font-weight: 400; }
 .fields input::placeholder { color: #8292a9; }
 .referenceField { display: grid; gap: 9px; align-content: start; min-width: 0; }
+.referenceHeading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
 .referencePicker { position: relative; }
-.referencePicker input { padding-right: 39px; }
+.referencePicker input[role="combobox"] { padding-right: 39px; }
 .referenceSearchIcon { position: absolute; top: 50%; right: 13px; transform: translateY(-50%); display: flex; color: #64748b; pointer-events: none; }
 .referenceSearchIcon svg { width: 18px; height: 18px; }
 .referencePopup { position: absolute; z-index: 5; inset: calc(100% + 5px) 0 auto; border: 1px solid #c1cfe0; border-radius: 8px; background: #fff; box-shadow: 0 10px 24px #1420351a; }

@@ -87,6 +87,25 @@ dialog.intakeDialog {
   align-items: start;
 }
 
+.amountControl {
+  position: relative;
+  display: block;
+}
+
+.amountControl > span {
+  position: absolute;
+  inset-inline-start: 12px;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  color: #475569;
+  pointer-events: none;
+}
+
+.amountControl input[type="text"] {
+  padding-inline-start: 28px;
+  font-variant-numeric: tabular-nums;
+}
+
 .full { grid-column: 1 / -1; }
 
 .conditions {

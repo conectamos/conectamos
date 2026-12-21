@@ -16,6 +16,15 @@ export function etiquetaAcreedorIphone(nombre: string) {
 
 export type IphoneActor = { id: number; nombre: string };
 export type IphoneProveedor = { id: number; nombre: string };
+export type IphoneReferencia = { id: number; nombre: string };
+
+export function normalizarReferenciaIphone(nombre: string) {
+  return nombre.normalize("NFKC").trim().replace(/\s+/g, " ");
+}
+
+export function claveReferenciaIphone(nombre: string) {
+  return normalizarReferenciaIphone(nombre).normalize("NFD").replace(/\p{M}/gu, "").toLocaleUpperCase("es-CO");
+}
 export type IphoneCondicion = (typeof CONDICIONES_IPHONE)[number];
 export type IphoneEstadoFisico = "DISPONIBLE" | "PENDIENTE_RECEPCION" | "EN_SEDE" | "VENDIDO" | "DEVUELTO";
 export type IphoneEstadoFinanciero = "PENDIENTE" | "ABONO_PARCIAL" | "CANCELADO";

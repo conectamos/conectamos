@@ -222,6 +222,13 @@
 .formGrid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); }
 .form p { margin: 0; line-height: 1.45; }
 .hint, .form small { color: var(--muted); font-size: 12px; line-height: 1.4; font-weight: 500; }
+
+.referenceActions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.referenceActions:not(:empty) { margin-top: 8px; }
+.referenceAdd { max-width: 100%; white-space: normal; }
+.referenceAdd svg { width: 18px; height: 18px; flex-shrink: 0; }
+.form .referenceActions [role="alert"] { color: #991b1b; }
+
 .dialogFooter { justify-content: flex-end; padding-top: 12px; border-top: 1px solid var(--line); }
 .fieldGroup { min-width: 0; display: grid; gap: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
 .fieldGroup legend { font-weight: 750; padding-inline: 5px; }

@@ -52,3 +52,9 @@ Si ya existen operaciones, suspender altas y despachos nuevos conservando los co
 Aplicar `scripts/apply-bodega-iphone-proveedores-schema.sql` después del esquema base de Bodega iPhone y antes de desplegar la aplicación con el selector. La migración incorpora IPHONE ANGIE al catálogo y vincula las obligaciones previas con ese proveedor. Si ya se registraron deudas de distintos proveedores, conservar el catálogo y el historial ante una reversión.
 
 Para la ficha de compra y el archivo de equipos, aplicar luego `scripts/apply-bodega-iphone-compra-schema.sql` y `scripts/apply-bodega-iphone-archivo-schema.sql` antes de desplegar la aplicación. La primera conserva el proveedor de las obligaciones existentes. Las compras pagadas cuyo proveedor era desconocido quedan disponibles para completar al editar.
+
+### Catálogo de referencias
+
+El selector de Bodega iPhone acepta referencias escritas y permite guardar las que se quieran reutilizar. El catálogo empieza vacío y conserva los nombres que el equipo agregue desde el formulario.
+
+El paso previo al despliegue de Railway aplica `scripts/apply-bodega-iphone-referencias-schema.sql` con `npm run db:apply-bodega-iphone-referencias`. El ingreso con referencia escrita funciona mientras el catálogo no esté disponible.

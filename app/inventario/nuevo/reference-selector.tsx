@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import styles from "./nuevo.module.css";
 
@@ -11,18 +11,25 @@ type ReferenceSelectorProps = {
   value: string;
   onChange: (value: string) => void;
   disabled: boolean;
+  allowCustom?: boolean;
+  name?: string;
+  maxLength?: number;
+  action?: ReactNode;
 };
-
-const listId = "ingreso-referencia-opciones";
 
 function normalizeSearch(text: string) {
   return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
-export default function ReferenceSelector({ options, value, onChange, disabled }: ReferenceSelectorProps) {
+export default function ReferenceSelector({
+  options, value, onChange, disabled, allowCustom = false, name, maxLength, action,
+}: ReferenceSelectorProps) {
+  const inputId = useId();
+  const listId = `${inputId}-options`;
   const [draft, setDraft] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
+  const text = allowCustom ? value : draft ?? value;
   const query = normalizeSearch(draft ?? "").trim();
   const terms = query.split(/\s+/).filter(Boolean);
   const matches = terms.length ? options.filter(({ nombre }) => {
@@ -65,10 +72,10 @@ export default function ReferenceSelector({ options, value, onChange, disabled }
       case "Enter":
         if (expanded) {
           event.preventDefault();
-          const option = active ?? (matches.length === 1
-            ? matches[0]
-            : matches.find(({ nombre }) => normalizeSearch(nombre).trim() === query));
+          const exactMatch = matches.find(({ nombre }) => normalizeSearch(nombre).trim() === query);
+          const option = active ?? (allowCustom ? exactMatch : matches.length === 1 ? matches[0] : exactMatch);
           if (option) select(option);
+          else if (allowCustom) close();
         }
         break;
       case "Escape":
@@ -82,10 +89,15 @@ export default function ReferenceSelector({ options, value, onChange, disabled }
 
   return (
     <div className={styles.referenceField}>
-      <label htmlFor="ingreso-referencia">Referencia</label>
+      <div className={styles.referenceHeading}>
+        <label htmlFor={inputId}>Referencia</label>
+        {action}
+      </div>
       <div className={styles.referencePicker}>
         <input
-          id="ingreso-referencia"
+          id={inputId}
+          name={name}
+          maxLength={maxLength}
           role="combobox"
           aria-autocomplete="list"
           aria-controls={listId}
@@ -95,7 +107,7 @@ export default function ReferenceSelector({ options, value, onChange, disabled }
           autoCapitalize="off"
           spellCheck={false}
           placeholder="Escribe o selecciona una referencia"
-          value={draft ?? value}
+          value={text}
           onFocus={(event) => {
             if (value) event.currentTarget.select();
             setOpen(true);
@@ -104,7 +116,7 @@ export default function ReferenceSelector({ options, value, onChange, disabled }
           onBlur={close}
           onChange={(event) => {
             setDraft(event.target.value);
-            onChange("");
+            onChange(allowCustom ? event.target.value : "");
             setActiveIndex(-1);
             setOpen(true);
           }}
