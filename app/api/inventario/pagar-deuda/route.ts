@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeAccederModulosOperativos } from "@/lib/access-control";
+import { agregarEventoIphone, obtenerTrasladoIphonePorInventario } from "@/lib/bodega-iphone-data";
+import { IPHONE_ANGIE } from "@/lib/bodega-iphone-domain";
 import {
   NOMBRE_SEDE_BODEGA,
   etiquetaSedeAcreedora,
@@ -126,6 +128,9 @@ export async function POST(req: Request) {
         );
       }
 
+      const trasladoIphone = item.deboA === IPHONE_ANGIE
+        ? await obtenerTrasladoIphonePorInventario(tx, item.id)
+        : null;
       const sedeBodegaPrincipal = await tx.sede.findFirst({
         where: {
           nombre: {
@@ -138,13 +143,10 @@ export async function POST(req: Request) {
         },
       });
       const sedeBodegaId = sedeBodegaPrincipal?.id ?? -1;
-      const inventarioPrincipalRelacionado = item.inventarioPrincipalId
-        ? await tx.inventarioPrincipal.findUnique({
-            where: { id: item.inventarioPrincipalId },
-            select: { id: true },
-          })
+      const inventarioPrincipalRelacionado = trasladoIphone
+        ? null
         : await tx.inventarioPrincipal.findUnique({
-            where: { imei: item.imei },
+            where: item.inventarioPrincipalId ? { id: item.inventarioPrincipalId } : { imei: item.imei },
             select: { id: true },
           });
       const inventarioPrincipalRelacionadoId =
@@ -162,27 +164,36 @@ export async function POST(req: Request) {
           sedeOrigenId: true,
           sedeDestinoId: true,
           estado: true,
+          costo: true,
         },
       });
 
       const deudaProveedorDebeAprobarBodegaPrincipal =
         esDeudaProveedor(item.deboA) &&
-        item.sedeId !== sedeBodegaId &&
-        (String(item.origen || "").trim().toUpperCase() === "PRINCIPAL" ||
-          !!inventarioPrincipalRelacionadoId);
+        (Boolean(trasladoIphone) ||
+          (item.sedeId !== sedeBodegaId &&
+            (String(item.origen || "").trim().toUpperCase() === "PRINCIPAL" ||
+              !!inventarioPrincipalRelacionadoId)));
       const prestamosDestinoActual = prestamosActivos.filter(
         (prestamo) => prestamo.sedeDestinoId === item.sedeId
       );
-      const prestamoBodegaPrincipal = deudaProveedorDebeAprobarBodegaPrincipal
-        ? prestamosDestinoActual.find(
-            (prestamo) => prestamo.sedeOrigenId === sedeBodegaId
-          ) ||
-          prestamosDestinoActual[0] ||
-          null
-        : null;
+      const prestamoBodegaPrincipal = trasladoIphone
+        ? prestamosDestinoActual.find((prestamo) => prestamo.id === trasladoIphone.prestamoId)
+        : deudaProveedorDebeAprobarBodegaPrincipal
+          ? prestamosDestinoActual.find((prestamo) => prestamo.sedeOrigenId === sedeBodegaId) ||
+            prestamosDestinoActual[0]
+          : null;
+
+      if (trasladoIphone && (trasladoIphone.estado !== "RECIBIDO" || !prestamoBodegaPrincipal)) {
+        return NextResponse.json(
+          { error: "El cobro iPhone cambió de estado. Actualiza la página e inténtalo de nuevo." },
+          { status: 409 }
+        );
+      }
 
       if (deudaProveedorDebeAprobarBodegaPrincipal) {
-        if (sedeBodegaId <= 0) {
+        const sedeAcreedoraId = trasladoIphone ? prestamoBodegaPrincipal!.sedeOrigenId : sedeBodegaId;
+        if (sedeAcreedoraId <= 0) {
           return NextResponse.json(
             {
               error:
@@ -191,8 +202,6 @@ export async function POST(req: Request) {
             { status: 400 }
           );
         }
-
-        const sedeAcreedoraId = sedeBodegaId;
 
         if (sedeAcreedoraId === item.sedeId) {
           return NextResponse.json(
@@ -208,6 +217,7 @@ export async function POST(req: Request) {
           );
         }
 
+        const montoCobro = trasladoIphone ? prestamoBodegaPrincipal!.costo : item.costo;
         let prestamoPagoId = prestamoBodegaPrincipal?.id ?? null;
 
         if (prestamoPagoId) {
@@ -217,7 +227,7 @@ export async function POST(req: Request) {
               sedeOrigenId: sedeAcreedoraId,
               sedeDestinoId: item.sedeId,
               estado: "PAGO_PENDIENTE_APROBACION",
-              montoPago: item.costo,
+              montoPago: montoCobro,
               fechaSolicitudPago: new Date(),
               fechaAprobacionPago: null,
             },
@@ -244,7 +254,7 @@ export async function POST(req: Request) {
           prestamoPagoId = prestamoCreado.id;
         }
 
-        if (inventarioPrincipalRelacionadoId && !item.inventarioPrincipalId) {
+        if (!trasladoIphone && inventarioPrincipalRelacionadoId && !item.inventarioPrincipalId) {
           await tx.inventarioSede.update({
             where: { id: item.id },
             data: {
@@ -269,7 +279,7 @@ export async function POST(req: Request) {
               sedeId: sedeAcreedoraId,
               tipo: "PENDIENTE_APROBACION",
               concepto: "PAGO PRESTAMO ENTRE SEDES",
-              valor: item.costo,
+              valor: montoCobro,
             },
           });
         } else {
@@ -278,7 +288,7 @@ export async function POST(req: Request) {
               sedeId: sedeAcreedoraId,
               tipo: "PENDIENTE_APROBACION",
               concepto: "PAGO PRESTAMO ENTRE SEDES",
-              valor: item.costo,
+              valor: montoCobro,
               prestamoId: prestamoPagoId,
             },
           });
@@ -290,19 +300,27 @@ export async function POST(req: Request) {
             tipoMovimiento: "PRESTAMO_SOLICITA_PAGO",
             referencia: item.referencia,
             color: item.color || null,
-            costo: item.costo,
+            costo: montoCobro,
             sedeId: item.sedeId,
             deboA: item.deboA,
             estadoFinanciero: "DEUDA",
-            origen: item.origen || "PRINCIPAL",
-            observacion: `${sedeItemNombre} solicita pagar deuda a bodega principal. Prestamo #${prestamoPagoId}.`,
+            origen: trasladoIphone ? "BODEGA_IPHONE" : item.origen || "PRINCIPAL",
+            observacion: `${sedeItemNombre} solicita pagar deuda a ${trasladoIphone ? "Bodega iPhone" : "bodega principal"}. Prestamo #${prestamoPagoId}.`,
           },
         });
 
+        if (trasladoIphone) {
+          const actor = { id: user.id, nombre: user.perfilNombre || user.nombre };
+          await agregarEventoIphone(tx, trasladoIphone.equipoId, "SOLICITUD_PAGO_SEDE", actor, {
+            prestamoId: trasladoIphone.prestamoId, sedeId: item.sedeId, valor: montoCobro,
+          });
+        }
+
         return NextResponse.json({
           ok: true,
-          mensaje:
-            "Solicitud de pago enviada. Bodega principal debe aprobarla desde Prestamos.",
+          mensaje: trasladoIphone
+            ? "Solicitud de pago a Bodega iPhone enviada para aprobación en Préstamos."
+            : "Solicitud de pago enviada. Bodega principal debe aprobarla desde Prestamos.",
         });
       }
 

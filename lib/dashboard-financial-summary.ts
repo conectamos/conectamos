@@ -1,4 +1,5 @@
 import prisma from "@/lib/prisma";
+import { obtenerCobroIphoneParaBalance } from "@/lib/bodega-iphone-balance";
 import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
 import {
   NOMBRE_SEDE_BODEGA,
@@ -648,6 +649,7 @@ export async function getFinancialDashboardSummary(options?: {
         ...whereFechaCreacion,
       },
       select: {
+        id: true,
         imei: true,
         sedeId: true,
         costo: true,
@@ -680,6 +682,7 @@ export async function getFinancialDashboardSummary(options?: {
     prisma.prestamoSede.findMany({
       where: wherePrestamosPorCobrar,
       select: {
+        id: true,
         imei: true,
         costo: true,
         sedeOrigenId: true,
@@ -705,6 +708,7 @@ export async function getFinancialDashboardSummary(options?: {
       : Promise.resolve([]),
   ]);
 
+  const cobroIphone = await obtenerCobroIphoneParaBalance(prisma, sedeCoberturaId, fechaCorte);
   const sedesOrigenPrestamos =
     prestamosActivosPorCobrar.length > 0
       ? await prisma.sede.findMany({
@@ -814,9 +818,10 @@ export async function getFinancialDashboardSummary(options?: {
   const deudaEquipos = inventarioSede
     .filter(
       (i) =>
+        !cobroIphone.inventariosInternos.has(i.id) &&
         estadoFinancieroAlCorte(i, pagosDespuesDelCorte) === "DEUDA"
     )
-    .reduce((acc, i) => acc + n(i.costo), 0);
+    .reduce((acc, i) => acc + n(i.costo), cobroIphone.porPagar);
   const valorPendiente = inventarioSede
     .filter((i) => estadoInventarioAlCorte(i, fechaCorte) === "PENDIENTE")
     .reduce((acc, i) => acc + n(i.costo), 0);
@@ -839,13 +844,14 @@ export async function getFinancialDashboardSummary(options?: {
   );
 
   const prestamosPorCobrarHistorico = prestamosActivosPorCobrar.reduce(
-    (acc, item) => acc + n(item.costo),
-    0
+    (acc, item) => cobroIphone.prestamosInternos.has(item.id) ? acc : acc + n(item.costo),
+    cobroIphone.porCobrar
   );
 
   const prestamosPorCobrar = fechaCorte
     ? prestamosPorCobrarHistorico
     : prestamosActivosPorCobrar.reduce((acc, item) => {
+        if (cobroIphone.prestamosInternos.has(item.id)) return acc;
         const inventarioDestino = inventarioPrestadoPorDestino.get(
           `${item.imei}:${item.sedeDestinoId}`
         );
@@ -884,7 +890,7 @@ export async function getFinancialDashboardSummary(options?: {
         }
 
         return acc;
-      }, 0);
+      }, cobroIphone.porCobrar);
 
   return {
     cajaGeneralVentas,

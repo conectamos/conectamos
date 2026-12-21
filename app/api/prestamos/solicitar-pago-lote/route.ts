@@ -2,6 +2,12 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { esRolBodega, puedeAccederModulosOperativos } from "@/lib/access-control";
+import { agregarEventoIphone } from "@/lib/bodega-iphone-data";
+import {
+  bloquearInventariosParaCobroIphone,
+  CobroSedeIphoneModificadoError,
+  obtenerTrasladosIphoneParaCobro,
+} from "@/lib/bodega-iphone-cobro";
 import {
   etiquetaSedeAcreedora,
   esDeudaEntreSedes,
@@ -141,6 +147,10 @@ export async function POST(req: Request) {
       inventarioDestino.map((item) => [`${item.imei}:${item.sedeId}`, item])
     );
 
+    const trasladosIphone = await obtenerTrasladosIphoneParaCobro(prisma, prestamosOrdenados.map((prestamo) => ({
+      prestamoId: prestamo.id,
+      inventario: inventarioDestinoMap.get(`${prestamo.imei}:${prestamo.sedeDestinoId}`),
+    })));
     for (const prestamo of prestamosOrdenados) {
       const equipoDestino = inventarioDestinoMap.get(
         `${prestamo.imei}:${prestamo.sedeDestinoId}`
@@ -164,7 +174,7 @@ export async function POST(req: Request) {
         );
       }
 
-      if (!esDeudaEntreSedes(equipoDestino.deboA)) {
+      if (!trasladosIphone.has(prestamo.id) && !esDeudaEntreSedes(equipoDestino.deboA)) {
         return NextResponse.json(
           {
             error: `El prestamo #${prestamo.id} no debe pagarse entre sedes. El pago al proveedor se hace desde inventario.`,
@@ -202,8 +212,11 @@ export async function POST(req: Request) {
     const imeis = prestamosOrdenados.map((prestamo) => prestamo.imei);
 
     await prisma.$transaction(async (tx) => {
+      const inventariosIphone = [...trasladosIphone.values()].map((traslado) => traslado.inventarioSedeId);
+      await bloquearInventariosParaCobroIphone(tx, inventariosIphone);
       for (const prestamo of prestamosOrdenados) {
-        const sedeOrigenNombre = etiquetaSedeAcreedora(
+        const trasladoIphone = trasladosIphone.get(prestamo.id);
+        const sedeOrigenNombre = trasladoIphone ? "Bodega iPhone" : etiquetaSedeAcreedora(
           prestamo.sedeOrigenId,
           nombresSede.get(prestamo.sedeOrigenId)
         );
@@ -215,15 +228,21 @@ export async function POST(req: Request) {
           `${prestamo.imei}:${prestamo.sedeDestinoId}`
         )!;
 
-        await tx.prestamoSede.update({
-          where: { id: prestamo.id },
-          data: {
-            estado: "PAGO_PENDIENTE_APROBACION",
-            montoPago: prestamo.costo,
-            fechaSolicitudPago: solicitudEn,
-            fechaAprobacionPago: null,
-          },
-        });
+        const data = {
+          estado: "PAGO_PENDIENTE_APROBACION",
+          montoPago: prestamo.costo,
+          fechaSolicitudPago: solicitudEn,
+          fechaAprobacionPago: null,
+        };
+        if (trasladoIphone) {
+          const cambio = await tx.prestamoSede.updateMany({
+            where: { id: prestamo.id, estado: "APROBADO" },
+            data,
+          });
+          if (cambio.count !== 1) throw new CobroSedeIphoneModificadoError();
+        } else {
+          await tx.prestamoSede.update({ where: { id: prestamo.id }, data });
+        }
 
         const movimientoPendiente = await tx.movimientoCajaSede.findFirst({
           where: {
@@ -266,10 +285,16 @@ export async function POST(req: Request) {
             sedeId: prestamo.sedeDestinoId,
             deboA: equipoDestino.deboA,
             estadoFinanciero: "DEUDA",
-            origen: "PRESTAMO",
+            origen: trasladoIphone ? "BODEGA_IPHONE" : "PRESTAMO",
             observacion: `${sedeDestinoNombre} solicita pago por lote a ${sedeOrigenNombre}. Prestamo #${prestamo.id}.`,
           },
         });
+        if (trasladoIphone) {
+          const actor = { id: user.id, nombre: user.perfilNombre || user.nombre };
+          await agregarEventoIphone(tx, trasladoIphone.equipoId, "SOLICITUD_PAGO_SEDE", actor, {
+            prestamoId: prestamo.id, sedeId: prestamo.sedeDestinoId, valor: prestamo.costo,
+          });
+        }
       }
     });
 
@@ -281,6 +306,9 @@ export async function POST(req: Request) {
       imeis: resumirImeis(imeis),
     });
   } catch (error) {
+    if (error instanceof CobroSedeIphoneModificadoError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     console.error("ERROR SOLICITAR PAGO LOTE:", error);
     return NextResponse.json(
       { error: "Error interno al solicitar pago por lote" },

@@ -1,4 +1,7 @@
 import { NextResponse } from "next/server";
+import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
+import { obtenerTrasladoIphonePorInventario, obtenerTrasladosIphone } from "@/lib/bodega-iphone-data";
+import { NOMBRE_BODEGA_IPHONE } from "@/lib/bodega-iphone-logistica";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { esRolBodega, puedeAccederModulosOperativos } from "@/lib/access-control";
@@ -94,10 +97,14 @@ export async function GET(req: Request) {
           OR: [{ sedeOrigenId: user.sedeId }, { sedeDestinoId: user.sedeId }],
         };
 
-    const prestamosCrudos = await prisma.prestamoSede.findMany({
+    const prestamosConsultados = await prisma.prestamoSede.findMany({
       where,
       orderBy: { id: "desc" },
     });
+    const trasladosIphone = new Map((await obtenerTrasladosIphone(prisma, prestamosConsultados.map(prestamo => prestamo.id)))
+      .map(traslado => [traslado.prestamoId, traslado]));
+    const prestamosCrudos = prestamosConsultados.filter(prestamo => !trasladosIphone.has(prestamo.id) ||
+      (!esBodega && (puedeGestionarBodegaIphone(user) || prestamo.sedeDestinoId === user.sedeId)));
 
     const imeisRelacionados = Array.from(
       new Set(prestamosCrudos.map((prestamo) => prestamo.imei).filter(Boolean))
@@ -128,6 +135,7 @@ export async function GET(req: Request) {
                     },
                   },
                   select: {
+                    id: true,
                     imei: true,
                     sedeId: true,
                     deboA: true,
@@ -150,9 +158,13 @@ export async function GET(req: Request) {
     );
 
     const prestamosConContexto = prestamosCrudos.map((prestamo) => {
-      const equipoDestino = inventarioPorSede.get(
+      const trasladoIphone = trasladosIphone.get(prestamo.id);
+      const filaDestino = inventarioPorSede.get(
         `${prestamo.imei}:${prestamo.sedeDestinoId}`
       );
+      const equipoDestino = trasladoIphone &&
+        (trasladoIphone.estado !== "RECIBIDO" || trasladoIphone.inventarioSedeId !== filaDestino?.id)
+        ? undefined : filaDestino;
       const equipoOrigen = inventarioPorSede.get(
         `${prestamo.imei}:${prestamo.sedeOrigenId}`
       );
@@ -176,12 +188,11 @@ export async function GET(req: Request) {
         esDeudaProveedor(equipoOrigen?.deboA);
       const origenRepresentaPrestamoEntreSedesReal =
         origenTieneEquipoEnPrestamo && !origenEsProxyDePrincipal;
-
       const prestamoDesdePrincipal =
-        prestamo.sedeOrigenId === sedeBodegaId ||
+        !trasladoIphone && (prestamo.sedeOrigenId === sedeBodegaId ||
         (esPrestamoActivo(prestamo.estado) &&
           destinoVieneDePrincipal &&
-          !origenRepresentaPrestamoEntreSedesReal);
+          !origenRepresentaPrestamoEntreSedesReal));
 
       return {
         ...prestamo,
@@ -245,13 +256,17 @@ export async function GET(req: Request) {
 
     const resultado = prestamos.map((prestamo) => {
       const { equipoDestino, ...prestamoBase } = prestamo;
+      const trasladoIphone = trasladosIphone.get(prestamo.id);
       const deudaActiva = esEstadoDeuda(equipoDestino?.estadoFinanciero);
       const requiereAprobacionEntreSedes =
-        deudaActiva && esDeudaEntreSedes(equipoDestino?.deboA);
+        deudaActiva && (trasladoIphone
+          ? trasladoIphone.estado === "RECIBIDO" && trasladoIphone.inventarioSedeId === equipoDestino?.id
+          : esDeudaEntreSedes(equipoDestino?.deboA));
 
       return {
         ...prestamoBase,
-        sedeOrigenNombre: prestamoBase.prestamoDesdePrincipal
+        prestamoIphone: Boolean(trasladoIphone),
+        sedeOrigenNombre: trasladoIphone ? NOMBRE_BODEGA_IPHONE : prestamoBase.prestamoDesdePrincipal
           ? sedeBodegaPrincipal?.nombre || NOMBRE_SEDE_BODEGA
           : etiquetaSedeAcreedora(
               prestamoBase.sedeOrigenId,
@@ -414,6 +429,10 @@ export async function POST(req: Request) {
         { error: "El IMEI no pertenece a la sede origen seleccionada" },
         { status: 404 }
       );
+    }
+
+    if (await obtenerTrasladoIphonePorInventario(prisma, inventarioOrigen.id)) {
+      return NextResponse.json({ error: "Devuelve el equipo a Bodega iPhone antes de reasignarlo a otra sede." }, { status: 409 });
     }
 
     if (String(inventarioOrigen.estadoActual || "").toUpperCase() !== "BODEGA") {

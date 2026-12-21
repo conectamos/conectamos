@@ -1,0 +1,41 @@
+# Bodega iPhone
+
+## Integración
+
+El módulo está en `/dashboard/bodega-iphone`. La página, la navegación y la API verifican el perfil activo. El acceso administrativo corresponde a ADMINISTRADOR y AUDITOR. Las cuentas con esos roles base tienen acceso cuando operan sin un perfil adicional seleccionado. El rol BODEGA conserva el acceso a su bodega principal.
+
+El alta individual y por lote pasa por una vista previa. La confirmación valida de nuevo los IMEI y reserva los identificadores dentro de una transacción. Las altas habituales de `InventarioPrincipal`, `InventarioSede` e `Inventario` respetan esa reserva mediante disparadores. Los registros históricos de un equipo en sedes distintas se conservan como parte del traslado. La condición es única y la batería se puede omitir al ingresar un equipo nuevo sellado.
+
+El despacho registra un préstamo pendiente con la sede logística de bodega principal como origen y un vínculo propio de Bodega iPhone. La sede destino recibe el equipo desde Préstamos y su inventario queda con `DEUDA` e `IPHONE ANGIE` en **DEBO A**. El registro de destino conserva capacidad, condición y batería. El costo enviado queda registrado en el préstamo. Un rechazo libera el equipo. Una devolución de un préstamo activo vuelve a Bodega iPhone y conserva el historial. Para reasignar el equipo, la devolución se confirma antes de un nuevo despacho.
+
+## Saldos y trazabilidad
+
+| Dato | Fuente |
+| --- | --- |
+| Costo, ficha y alta | `BodegaIphoneEquipo` |
+| Deuda y abonos al proveedor | `BodegaIphoneObligacion` y `BodegaIphonePago` |
+| Recepción, cobro en sede y venta | `PrestamoSede`, `InventarioSede` y `Venta`, vinculados mediante `BodegaIphoneTraslado` |
+| Historial de responsables y operaciones | `BodegaIphoneEvento` y movimientos de venta existentes |
+
+El saldo del proveedor es el valor original menos los pagos registrados por equipo. Los pagos de proveedor se registran en el módulo como en la bodega principal existente. El campo DEBO A en sede representa una cuenta por recuperar distinta. Su pago pasa por la solicitud y aprobación de Préstamos, con los movimientos de Caja establecidos para la sede.
+
+Los reportes por sede muestran el cobro en la sede logística de origen y la deuda en la sede de destino. El balance consolidado elimina las dos partidas internas. La obligación externa con IPHONE ANGIE se consulta en Bodega iPhone.
+
+El indicador **Total cancelado al proveedor** suma el costo de los ingresos marcados como cancelados y los pagos registrados, incluidos los abonos parciales. **Por recuperar de sedes** suma el costo de los préstamos recibidos con cobro activo. Los vencimientos se calculan para la fecha de Colombia e incluyen el día actual y los cinco días siguientes en la alerta naranja. El equipo aparece como vendido cuando su registro de sede está en `VENDIDO`. La venta, sus reversos y los movimientos de sede son independientes del saldo del proveedor.
+
+Los lotes aplican sus cambios en una sola transacción. La clave de solicitud hace idempotentes las altas y los pagos. Las fichas se pueden editar mientras están en bodega. El costo y la fecha de ingreso quedan fijados al registrar una obligación o efectuar el primer envío.
+
+## Respaldo y cambio de versión
+
+El respaldo local previo al cambio está en `../tmp/bodega-iphone-respaldo-20261221-122620/`, junto al repositorio. Contiene las copias de los archivos versionados de las rutas compartidas, el dashboard, el esquema y el manifiesto, además del commit y el estado inicial del árbol de trabajo. El archivo `fuentes-adicionales-baseline.zip` conserva las demás rutas compartidas desde ese mismo commit.
+
+Antes de solicitar autorización para un cambio productivo
+
+1. Aplicar `scripts/apply-bodega-iphone-schema.sql` sobre una base de pruebas independiente. Probar alta, reintento, colisión de IMEI, cobro de sede, pago a proveedor, venta y devolución con datos de prueba.
+2. Preparar un respaldo completo de PostgreSQL con el mecanismo de respaldo y retención del entorno. Si se usa `pg_dump`, generar un archivo en formato personalizado con `pg_dump --format=custom --file=bodega-iphone-previo.dump` usando la conexión autorizada por el operador. Guardarlo en almacenamiento cifrado con el acceso habitual a respaldos.
+3. Verificar el respaldo con `pg_restore --list bodega-iphone-previo.dump` y ensayar su restauración en una base apartada. Registrar la fecha de corte, versión y posibilidad de recuperación a un punto en el tiempo.
+4. Con autorización, aplicar el SQL de forma transaccional antes de desplegar la aplicación. Verificar los disparadores contra un conjunto de datos representativo y comprobar el acceso con ambos perfiles autorizados. Probar un despacho y validar su recepción con una sede de prueba.
+
+Si la instalación está vacía, puede volver a la versión anterior de la aplicación y ejecutar `scripts/revert-bodega-iphone-schema.sql`. El script aborta si encuentra equipos iPhone.
+
+Si ya existen operaciones, suspender altas y despachos nuevos conservando los componentes de cobro, recepción y trazabilidad. Respaldar y conciliar préstamos, ventas, pagos y Caja posteriores al corte. La reversión en este escenario requiere una corrección que conserve dichos registros y los saldos por cobrar. Restaurar el respaldo anterior sobre producción eliminaría operaciones posteriores y requiere una decisión expresa del operador.

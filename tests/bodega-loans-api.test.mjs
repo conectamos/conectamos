@@ -18,6 +18,11 @@ function load(path, imports = {}) {
 
 const access = load("lib/access-control.ts");
 const helpers = load("lib/prestamos.ts");
+const cobroIphone = load("lib/bodega-iphone-cobro.ts", {
+  "@/lib/bodega-iphone-data": {},
+  "@/lib/bodega-iphone-domain": { IPHONE_ANGIE: "IPHONE ANGIE" },
+  "@/lib/prestamos": helpers,
+});
 const sedes = load("lib/sedes.ts");
 const activeEntities = load("lib/active-operational-entities.ts");
 const warehouse = { id: 99, nombre: "BODEGA PRINCIPAL" };
@@ -82,6 +87,11 @@ function probe(path, options = {}) {
     "@/lib/auth": { getSessionUser: async () => user },
     "@/lib/access-control": access,
     "@/lib/prestamos": helpers,
+    "@/lib/bodega-iphone-logistica": { procesarPrestamoIphone: async () => null, NOMBRE_BODEGA_IPHONE: "BODEGA IPHONE" },
+    "@/lib/bodega-iphone-data": { obtenerTrasladosIphone: async () => [], obtenerTrasladoIphonePorInventario: async () => null },
+    "@/lib/bodega-iphone-domain": { IphoneError: Error, IPHONE_ANGIE: "IPHONE ANGIE" },
+    "@/lib/bodega-iphone-access": { puedeGestionarBodegaIphone: () => false },
+    "@/lib/bodega-iphone-cobro": cobroIphone,
     "@/lib/sedes": sedes,
     "@/lib/active-operational-entities": activeEntities,
   });

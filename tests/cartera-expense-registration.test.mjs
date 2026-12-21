@@ -104,6 +104,7 @@ function serverProbe({ sessionUser = admin, database = databaseProbe() } = {}) {
   });
   const financialRoute = load("app/api/financiero/route.ts", {
     "@/lib/cash-sede-policy": load("lib/cash-sede-policy.ts"),
+    "@/lib/bodega-iphone-balance": { obtenerCobroIphoneParaBalance: async () => ({ inventariosInternos: new Set(), prestamosInternos: new Set(), porCobrar: 0, porPagar: 0 }) },
     ...dependencies, "next/server": { NextResponse }, "@/lib/financial-access": financialAccess,
     "@/lib/prestamos": loans, "@/lib/ventas-financieras": financialDetails,
   });

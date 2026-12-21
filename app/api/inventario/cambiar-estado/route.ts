@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { obtenerTrasladoIphonePorInventario } from "@/lib/bodega-iphone-data";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeAccederModulosOperativos } from "@/lib/access-control";
@@ -87,6 +88,10 @@ export async function POST(req: Request) {
         { error: "No autorizado" },
         { status: 403 }
       );
+    }
+
+    if (await obtenerTrasladoIphonePorInventario(prisma, item.id)) {
+      return NextResponse.json({ error: "Usa el flujo de préstamos para cambiar la ubicación de un equipo de Bodega iPhone." }, { status: 409 });
     }
 
     const estadoAnterior = String(item.estadoActual || "").toUpperCase();

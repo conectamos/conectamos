@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { procesarPrestamoIphone } from "@/lib/bodega-iphone-logistica";
+import { IphoneError } from "@/lib/bodega-iphone-domain";
 import prisma from "@/lib/prisma";
 import { esRolBodega, esRolAdministrativo, puedeAccederModulosOperativos } from "@/lib/access-control";
 import { getSessionUser } from "@/lib/auth";
@@ -49,6 +51,9 @@ export async function POST(req: Request) {
         { status: 404 }
       );
     }
+
+    const mensajeIphone = await procesarPrestamoIphone(id, "RECHAZAR_DEVOLUCION", user);
+    if (mensajeIphone) return NextResponse.json({ ok: true, mensaje: mensajeIphone });
 
     const esBodega = esRolBodega(user.rolNombre);
     if (esBodega) {
@@ -169,6 +174,7 @@ export async function POST(req: Request) {
         : "Devolucion rechazada. El equipo queda disponible en la sede destino.",
     });
   } catch (error) {
+    if (error instanceof IphoneError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error("ERROR RECHAZAR DEVOLUCION PRESTAMO:", error);
     return NextResponse.json(
       { error: "Error interno al rechazar devolucion" },

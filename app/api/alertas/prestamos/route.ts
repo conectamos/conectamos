@@ -1,4 +1,7 @@
 import { NextResponse } from "next/server";
+import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
+import { obtenerTrasladosIphone } from "@/lib/bodega-iphone-data";
+import { NOMBRE_BODEGA_IPHONE } from "@/lib/bodega-iphone-logistica";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeAccederModulosOperativos } from "@/lib/access-control";
@@ -28,7 +31,7 @@ export async function GET(req: Request) {
     const requestUrl = new URL(req.url);
     const sedeIdFiltro = parseSedeId(requestUrl.searchParams.get("sedeId"));
 
-    const prestamos = await prisma.prestamoSede.findMany({
+    const prestamosConsultados = await prisma.prestamoSede.findMany({
       where: esAdmin
         ? {
             estado: {
@@ -61,6 +64,10 @@ export async function GET(req: Request) {
           },
       orderBy: { id: "desc" },
     });
+    const trasladosIphone = new Set((await obtenerTrasladosIphone(prisma, prestamosConsultados.map(prestamo => prestamo.id)))
+      .map(traslado => traslado.prestamoId));
+    const prestamos = prestamosConsultados.filter(prestamo => !trasladosIphone.has(prestamo.id) ||
+      (puedeGestionarBodegaIphone(user) || prestamo.sedeDestinoId === user.sedeId));
 
     const sedeIds = Array.from(
       new Set(
@@ -91,7 +98,7 @@ export async function GET(req: Request) {
     return NextResponse.json(
       prestamos.map((prestamo) => ({
         ...prestamo,
-        sedeOrigenNombre: etiquetaSedeAcreedora(
+        sedeOrigenNombre: trasladosIphone.has(prestamo.id) ? NOMBRE_BODEGA_IPHONE : etiquetaSedeAcreedora(
           prestamo.sedeOrigenId,
           nombresSede.get(prestamo.sedeOrigenId)
         ),

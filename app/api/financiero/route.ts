@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireFinancialAccess } from "@/lib/financial-access";
+import { obtenerCobroIphoneParaBalance } from "@/lib/bodega-iphone-balance";
 import prisma from "@/lib/prisma";
 import {
   NOMBRE_SEDE_BODEGA,
@@ -169,6 +170,7 @@ export async function GET(req: Request) {
         prisma.prestamoSede.findMany({
           where: wherePrestamosPorCobrar,
           select: {
+            id: true,
             imei: true,
             costo: true,
             sedeOrigenId: true,
@@ -177,6 +179,7 @@ export async function GET(req: Request) {
         }),
       ]);
 
+    const cobroIphone = await obtenerCobroIphoneParaBalance(prisma, sedeCoberturaId);
     const sedesOrigenPrestamos =
       prestamosActivosPorCobrar.length > 0
         ? await prisma.sede.findMany({
@@ -280,8 +283,8 @@ export async function GET(req: Request) {
     const saldoCaja = ingresosCaja - egresosCaja;
 
     const deudaEquipos = inventarioSede
-      .filter((i) => String(i.estadoFinanciero || "").trim().toUpperCase() === "DEUDA")
-      .reduce((acc, i) => acc + n(i.costo), 0);
+      .filter((i) => !cobroIphone.inventariosInternos.has(i.id) && esEstadoDeuda(i.estadoFinanciero))
+      .reduce((acc, i) => acc + n(i.costo), cobroIphone.porPagar);
 
     const valorPendiente = inventarioSede
       .filter((i) => String(i.estadoActual || "").trim().toUpperCase() === "PENDIENTE")
@@ -311,6 +314,7 @@ export async function GET(req: Request) {
     );
 
     const prestamosPorCobrar = prestamosActivosPorCobrar.reduce((acc, item) => {
+      if (cobroIphone.prestamosInternos.has(item.id)) return acc;
       const inventarioDestino = inventarioPrestadoPorDestino.get(
         `${item.imei}:${item.sedeDestinoId}`
       );
@@ -346,7 +350,7 @@ export async function GET(req: Request) {
       }
 
       return acc;
-    }, 0);
+    }, cobroIphone.porCobrar);
 
     return NextResponse.json({
       ok: true,

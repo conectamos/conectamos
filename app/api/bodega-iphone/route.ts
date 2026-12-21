@@ -1,0 +1,77 @@
+import { EntidadOperativaInactivaError } from "@/lib/active-operational-entities";
+import { getSessionUser } from "@/lib/auth";
+import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
+import {
+  editarIphone, esquemaIphoneDisponible, historialIphone, imeisExistentesIphone,
+  ingresarIphones, leerObligacionIphone, leerPagosIphone, listarIphones, pagarObligacionesIphone,
+} from "@/lib/bodega-iphone-data";
+import {
+  IphoneError, leerClaveIphone, leerCuerpoIphone, leerFichaIphone, leerIdIphone,
+  leerImeisIphone, leerLoteIphone,
+} from "@/lib/bodega-iphone-domain";
+import { enviarIphones, listarSedesIphone } from "@/lib/bodega-iphone-logistica";
+import { getDateKeyInColombia } from "@/lib/credit-date-utils";
+import prisma from "@/lib/prisma";
+
+function json(datos: object, status = 200) {
+  return Response.json(datos, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+function errorIphone(error: unknown) {
+  if (error instanceof IphoneError || error instanceof EntidadOperativaInactivaError) {
+    return json({ error: error.message }, error.status);
+  }
+  const dbError = error as { code?: string; meta?: { code?: string } } | undefined;
+  if (dbError?.code === "P2002" || dbError?.meta?.code === "23505") {
+    return json({ error: "El inventario cambió. Revisa los IMEI y vuelve a intentar." }, 409);
+  }
+  console.error("ERROR BODEGA IPHONE:", error);
+  return json({ error: "No se pudo completar la operación. Conserva los datos y vuelve a intentar." }, 500);
+}
+
+async function accesoIphone() {
+  const user = await getSessionUser();
+  if (!user) throw new IphoneError("No autenticado.", 401);
+  if (!puedeGestionarBodegaIphone(user)) throw new IphoneError("No tienes acceso a Bodega iPhone.", 403);
+  if (!(await esquemaIphoneDisponible(prisma))) throw new IphoneError("El módulo aún no está habilitado.", 503);
+  return { id: user.id, nombre: user.perfilNombre || user.nombre || user.usuario };
+}
+
+export async function GET(request: Request) {
+  try {
+    await accesoIphone();
+    const historial = new URL(request.url).searchParams.get("historial");
+    if (historial !== null) {
+      return json({ eventos: await historialIphone(leerIdIphone(Number(historial))) });
+    }
+    const [items, sedes] = await Promise.all([listarIphones(), listarSedesIphone()]);
+    return json({ items, sedes, hoy: getDateKeyInColombia() });
+  } catch (error) {
+    return errorIphone(error);
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const actor = await accesoIphone();
+    const body = leerCuerpoIphone(await request.json().catch(() => null));
+    switch (body.accion) {
+      case "previsualizar":
+        return json({ existentes: await imeisExistentesIphone(leerImeisIphone(body.imeis)) });
+      case "ingresar":
+        return json(await ingresarIphones(
+          leerImeisIphone(body.imeis), leerFichaIphone(body), leerObligacionIphone(body), actor, leerClaveIphone(body.clave),
+        ));
+      case "enviar":
+        return json(await enviarIphones(leerLoteIphone(body.ids, leerIdIphone), leerIdIphone(body.sedeId), actor));
+      case "editar":
+        return json(await editarIphone(leerIdIphone(body.id), leerFichaIphone(body), actor));
+      case "pagar":
+        return json(await pagarObligacionesIphone(leerPagosIphone(body), actor, leerClaveIphone(body.clave)));
+      default:
+        throw new IphoneError("Selecciona una operación válida.");
+    }
+  } catch (error) {
+    return errorIphone(error);
+  }
+}

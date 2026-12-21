@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { obtenerTrasladoIphonePorInventario } from "@/lib/bodega-iphone-data";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { esRolBodega, puedeAccederModulosOperativos } from "@/lib/access-control";
@@ -65,6 +66,10 @@ export async function POST(req: Request) {
         { error: "Equipo no encontrado en inventario" },
         { status: 404 }
       );
+    }
+
+    if (await obtenerTrasladoIphonePorInventario(prisma, inventario.id)) {
+      return NextResponse.json({ error: "Devuelve el equipo a Bodega iPhone antes de reasignarlo a otra sede." }, { status: 409 });
     }
 
     const esAdmin = ["ADMIN", "AUDITOR"].includes(String(user.rolNombre || "").toUpperCase());

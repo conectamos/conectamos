@@ -1,0 +1,350 @@
+"use client";
+
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
+import { LIMITE_LOTE_IPHONE, type IphoneEvento, type IphoneItem } from "@/lib/bodega-iphone-domain";
+import { extraerImeisMasivos, revisarEntradasImeis } from "@/lib/inventory-imeis";
+import { formatoFechaHora, formatoPesos } from "@/lib/monthly-reports-view";
+import { iphonePost, iphoneRequest } from "./warehouse-view";
+import styles from "./warehouse.module.css";
+
+export type SedeOption = { id: number; nombre: string };
+export type WarehouseAction =
+  | { type: "intake" }
+  | { type: "edit"; item: IphoneItem }
+  | { type: "history"; item: IphoneItem }
+  | { type: "dispatch" | "payment"; items: IphoneItem[] };
+
+function Dialog({ title, busy, onClose, children }: {
+  title: string;
+  busy: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+
+  useEffect(() => {
+    const dialog = ref.current;
+    const focus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const overflow = document.body.style.overflow;
+    dialog?.showModal();
+    document.body.style.overflow = "hidden";
+    return () => {
+      dialog?.close();
+      document.body.style.overflow = overflow;
+      if (focus?.isConnected) focus.focus();
+    };
+  }, []);
+
+  return (
+    <dialog ref={ref} aria-labelledby={titleId} aria-busy={busy} className={styles.dialog}
+      onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
+      <header className={styles.dialogHeader}>
+        <h2 id={titleId}>{title}</h2>
+        <button type="button" onClick={onClose} disabled={busy} className={styles.iconButton} aria-label="Cerrar">
+          <DashboardIcon name="close" />
+        </button>
+      </header>
+      {children}
+    </dialog>
+  );
+}
+
+function EquipmentFields({ item, today }: { item?: IphoneItem; today: string }) {
+  const [condition, setCondition] = useState(item?.condicion || "NUEVO");
+  const locked = Boolean(item?.enviado || item?.vencimiento);
+
+  return (
+    <>
+      <div className={styles.formGrid}>
+        <label>Referencia<input name="referencia" defaultValue={item?.referencia} maxLength={160} required /></label>
+        <label>Capacidad de almacenamiento<input name="capacidad" placeholder="128 GB" defaultValue={item?.capacidad} maxLength={40} required /></label>
+        <label>Condición
+          <select name="condicion" value={condition} onChange={(event) => setCondition(event.target.value as typeof condition)}>
+            <option value="NUEVO">Nuevo</option><option value="USADO">Usado</option><option value="CPO">CPO</option>
+          </select>
+        </label>
+        <label>Batería (%)
+          <input type="number" name="bateria" min={0} max={100} step={1} defaultValue={item?.bateria ?? ""}
+            required={condition !== "NUEVO"} placeholder={condition === "NUEVO" ? "En blanco si está sellado" : "0 a 100"} />
+          {condition === "NUEVO" && <small>Deja el campo vacío para un equipo nuevo sellado.</small>}
+        </label>
+        <label>Color<input name="color" defaultValue={item?.color} maxLength={80} required /></label>
+        <label>Costo del equipo (COP)<input name="costo" type="number" min={0} step=".01" defaultValue={item?.costo} readOnly={locked} required /></label>
+        <label>Fecha de ingreso<input name="fechaIngreso" type="date" defaultValue={item?.fechaIngreso ?? today} readOnly={locked} required /></label>
+      </div>
+      {locked && <p className={styles.hint}>El costo y la fecha de ingreso se conservan después de un despacho o al registrar una obligación.</p>}
+      <label>Observaciones <span className={styles.hint}>(opcional)</span><textarea name="observaciones" rows={2} maxLength={1000} defaultValue={item?.observaciones ?? ""} /></label>
+    </>
+  );
+}
+
+function IntakeFields({ imei, setImei, preview, onPreview, reviewBusy, canPreview, today }: {
+  imei: string; setImei: (value: string) => void; preview: ReturnType<typeof revisarEntradasImeis> | null;
+  onPreview: () => void; reviewBusy: boolean; canPreview: boolean; today: string;
+}) {
+  const [bulk, setBulk] = useState(false);
+  const [financial, setFinancial] = useState("PENDIENTE");
+  return (
+    <>
+      <div className={styles.mode} aria-label="Modo de ingreso">
+        <button type="button" aria-pressed={!bulk} onClick={() => { setBulk(false); setImei(""); }}>Individual</button>
+        <button type="button" aria-pressed={bulk} onClick={() => { setBulk(true); setImei(""); }}>Carga masiva</button>
+      </div>
+      {bulk ? (
+        <label>Lista de IMEI
+          <textarea value={imei} onChange={(event) => setImei(event.target.value)} rows={4} maxLength={12000} required
+            placeholder="Pega los IMEI separados por saltos de línea, espacios o comas" />
+          <small>Hasta {LIMITE_LOTE_IPHONE} IMEI por carga.</small>
+        </label>
+      ) : (
+        <label>IMEI
+          <input value={imei} onChange={(event) => setImei(event.target.value)} inputMode="numeric" maxLength={15}
+            pattern="[0-9]{15}" autoComplete="off" required />
+        </label>
+      )}
+      <button type="button" className={styles.button} onClick={onPreview} disabled={!canPreview}>
+        <DashboardIcon name="document-search" /> {reviewBusy ? "Revisando…" : "Previsualizar IMEI"}
+      </button>
+      {preview && (
+        <div className={styles.preview} aria-live="polite">
+          <strong>{preview.validos} disponibles de {preview.detectados} IMEI</strong>
+          <ul>{preview.entradas.map((entry) => (
+            <li key={entry.indice}><code>{entry.imei}</code><span>{entry.estado === "VALIDO" ? "Disponible" : entry.mensaje}</span></li>
+          ))}</ul>
+        </div>
+      )}
+      <EquipmentFields today={today} />
+      <fieldset className={styles.fieldGroup}>
+        <legend>Estado con IPHONE ANGIE</legend>
+        <label>Estado financiero inicial
+          <select name="estadoFinanciero" value={financial} onChange={(event) => setFinancial(event.target.value)}>
+            <option value="PENDIENTE">Pendiente por pagar</option><option value="CANCELADO">Cancelado</option>
+          </select>
+        </label>
+        {financial === "PENDIENTE" && (
+          <div className={styles.formGrid}>
+            <label>Proveedor<input value="IPHONE ANGIE" readOnly /></label>
+            <label>Valor de la deuda por equipo (COP)<input name="valorDeuda" type="number" min=".01" step=".01" required /></label>
+            <label>Fecha de la deuda<input name="fechaDeuda" type="date" defaultValue={today} required /></label>
+            <label>Vencimiento<input name="vencimiento" type="date" required /></label>
+          </div>
+        )}
+        {bulk && <p className={styles.hint}>La información del equipo y su estado inicial se aplican a cada IMEI confirmado.</p>}
+      </fieldset>
+    </>
+  );
+}
+
+const eventLabels: Record<string, string> = {
+  INGRESO: "Ingreso a bodega", EDICION: "Edición de equipo", MODIFICACION: "Edición de equipo",
+  ENVIO: "Envío a sede", DESPACHO: "Envío a sede", RECEPCION: "Recepción en sede",
+  VENTA: "Venta", DEVOLUCION: "Devolución", PAGO_PROVEEDOR: "Pago al proveedor",
+  OBLIGACION: "Obligación con el proveedor",
+};
+
+function showDetail(value: unknown): ReactNode {
+  if (value == null || value === "") return "Sin registrar";
+  if (typeof value === "boolean") return value ? "Sí" : "No";
+  if (typeof value !== "object") return String(value);
+  if (Array.isArray(value)) return <ul>{value.map((entry, index) => <li key={index}>{showDetail(entry)}</li>)}</ul>;
+  return detailList(value as Record<string, unknown>);
+}
+
+function detailList(details: Record<string, unknown>) {
+  const entries = Object.entries(details);
+  return entries.length > 0 && (
+    <dl className={styles.eventData}>
+      {entries.map(([key, value]) => (
+        <div key={key}><dt>{key.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll("_", " ")}</dt><dd>{showDetail(value)}</dd></div>
+      ))}
+    </dl>
+  );
+}
+
+function History({ item }: { item: IphoneItem }) {
+  const [result, setResult] = useState<{ events: IphoneEvento[]; error: string } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    void iphoneRequest<{ eventos: IphoneEvento[] }>({ signal: controller.signal }, `?historial=${item.id}`)
+      .then(({ eventos }) => setResult({ events: eventos, error: "" }))
+      .catch((error: Error) => {
+        if (!controller.signal.aborted) setResult({ events: [], error: error.message });
+      });
+    return () => controller.abort();
+  }, [attempt, item.id]);
+
+  return (
+    <div className={styles.form}>
+      <p><strong>{item.referencia}</strong> · <code>{item.imei}</code></p>
+      {item.observaciones && <p><strong>Observaciones del equipo</strong><br />{item.observaciones}</p>}
+      {!result && <p role="status">Cargando el historial…</p>}
+      {result?.error && <>
+        <p className={styles.error} role="alert">{result.error}</p>
+        <button type="button" className={styles.button} onClick={() => { setResult(null); setAttempt(attempt + 1); }}>Reintentar</button>
+      </>}
+      {result && !result.error && result.events.length === 0 && <p>Este IMEI todavía no tiene movimientos registrados.</p>}
+      {result && result.events.length > 0 && (
+        <ol className={styles.history}>
+          {result.events.map((event, index) => (
+            <li key={`${event.tipo}:${event.fecha}:${index}`}>
+              <strong>{eventLabels[event.tipo] || event.tipo.replaceAll("_", " ")}</strong>
+              <span>{formatoFechaHora(event.fecha)} · {event.usuario || "Usuario no disponible"}</span>
+              {detailList(event.detalle)}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+const titles = {
+  intake: "Ingresar equipos", edit: "Editar equipo", dispatch: "Enviar a sede", payment: "Registrar pago a IPHONE ANGIE", history: "Historial del IMEI",
+};
+
+export default function WarehouseDialog({ action, today, sedes, onClose, onSuccess }: {
+  action: WarehouseAction; today: string; sedes: SedeOption[]; onClose: () => void; onSuccess: (message: string) => void;
+}) {
+  const [imei, setImei] = useState("");
+  const [preview, setPreview] = useState<ReturnType<typeof revisarEntradasImeis> | null>(null);
+  const [busy, setBusy] = useState<"review" | "send" | null>(null);
+  const [error, setError] = useState("");
+  const inFlight = useRef(false);
+  const request = useRef<{ key: string; payload: string } | null>(null);
+  const imeis = extraerImeisMasivos(imei);
+  const previewOk = Boolean(preview && preview.detectados > 0 && preview.validos === preview.detectados);
+
+  function changeImei(value: string) {
+    setImei(value);
+    setPreview(null);
+    setError("");
+  }
+
+  async function run(operation: "review" | "send", callback: () => Promise<void>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setError("");
+    setBusy(operation);
+    try {
+      await callback();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "No se pudo completar la solicitud.");
+    } finally {
+      inFlight.current = false;
+      setBusy(null);
+    }
+  }
+
+  function withKey(payload: object) {
+    const serialized = JSON.stringify(payload);
+    if (request.current?.payload !== serialized) request.current = { key: crypto.randomUUID(), payload: serialized };
+    return { ...payload, clave: request.current.key };
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const value = (key: string) => String(form.get(key) ?? "").trim();
+    const fields = () => ({
+      referencia: value("referencia"), capacidad: value("capacidad"), condicion: value("condicion"),
+      bateria: value("bateria") ? Number(value("bateria")) : null, color: value("color"),
+      costo: value("costo"), fechaIngreso: value("fechaIngreso"), observaciones: value("observaciones"),
+    });
+    await run("send", async () => {
+      switch (action.type) {
+        case "intake": {
+          if (!previewOk || !preview) throw new Error("Previsualiza los IMEI y corrige los errores antes de confirmar.");
+          const estadoFinanciero = value("estadoFinanciero");
+          const result = await iphonePost<{ cantidad: number }>(withKey({
+            accion: "ingresar", ...fields(), imeis: preview.imeisValidos, estadoFinanciero,
+            ...(estadoFinanciero === "PENDIENTE" ? {
+              deuda: { valor: value("valorDeuda"), fecha: value("fechaDeuda"), vencimiento: value("vencimiento") },
+            } : {}),
+          }));
+          onSuccess(result.cantidad === 1 ? "Equipo ingresado." : `${result.cantidad} equipos ingresados.`);
+          break;
+        }
+        case "edit":
+          await iphonePost({ accion: "editar", id: action.item.id, ...fields() });
+          onSuccess("Cambios guardados.");
+          break;
+        case "dispatch":
+          await iphonePost({ accion: "enviar", ids: action.items.map((item) => item.id), sedeId: Number(value("sede")) });
+          onSuccess(action.items.length === 1 ? "Equipo enviado a sede." : `${action.items.length} equipos enviados a sede.`);
+          break;
+        case "payment":
+          await iphonePost(withKey({
+            accion: "pagar", pagos: action.items.map((item) => ({ id: item.id, valor: value(`pago-${item.id}`) })),
+            fecha: value("fecha"), referencia: value("referencia"), observaciones: value("observaciones"),
+          }));
+          onSuccess(action.items.length === 1 ? "Pago registrado." : `${action.items.length} pagos registrados.`);
+          break;
+      }
+    });
+  }
+
+  return (
+    <Dialog title={titles[action.type]} busy={Boolean(busy)} onClose={onClose}>
+      {action.type === "history" ? <History item={action.item} /> : (
+        <form onSubmit={submit} className={styles.form}>
+          <fieldset disabled={Boolean(busy)} className={styles.formFields}>
+            {action.type === "intake" && (
+              <IntakeFields imei={imei} setImei={changeImei} preview={preview}
+                canPreview={imeis.length > 0 && !busy} reviewBusy={busy === "review"} today={today}
+                onPreview={() => { void run("review", async () => {
+                  if (imeis.length > LIMITE_LOTE_IPHONE) throw new Error(`Divide la carga en lotes de hasta ${LIMITE_LOTE_IPHONE} IMEI.`);
+                  const preliminary = revisarEntradasImeis(imeis);
+                  if (preliminary.validos === 0) {
+                    setPreview(preliminary);
+                    return;
+                  }
+                  const { existentes } = await iphonePost<{ existentes: string[] }>({ accion: "previsualizar", imeis: preliminary.imeisValidos });
+                  setPreview(revisarEntradasImeis(imeis, new Set(existentes)));
+                }); }} />
+            )}
+            {action.type === "edit" && (
+              <><p>IMEI <code>{action.item.imei}</code></p><EquipmentFields item={action.item} today={today} /></>
+            )}
+            {action.type === "dispatch" && (
+              <>
+                <ul className={styles.compactList}>{action.items.map((item) => <li key={item.id}>{item.referencia} <code>{item.imei}</code></li>)}</ul>
+                <label>Sede de destino<select name="sede" defaultValue="" required>
+                  <option value="" disabled>Seleccionar sede</option>
+                  {sedes.map((sede) => <option key={sede.id} value={sede.id}>{sede.nombre}</option>)}
+                </select></label>
+                <p className={styles.hint}>Los equipos quedarán pendientes de recepción con <strong>DEBO A IPHONE ANGIE</strong> en la sede.</p>
+              </>
+            )}
+            {action.type === "payment" && (
+              <>
+                <ul className={styles.paymentList}>{action.items.map((item) => (
+                  <li key={item.id}>
+                    <div><strong>{item.referencia}</strong><code>{item.imei}</code><span>Saldo {formatoPesos(item.saldo)}</span></div>
+                    <label>Valor del pago (COP)<input name={`pago-${item.id}`} type="number" min=".01" max={item.saldo}
+                      step=".01" defaultValue={item.saldo} required /></label>
+                  </li>
+                ))}</ul>
+                <div className={styles.formGrid}>
+                  <label>Fecha de pago<input name="fecha" type="date" defaultValue={today} required /></label>
+                  <label>Referencia del pago<input name="referencia" maxLength={160} required /></label>
+                </div>
+                <label>Observaciones<textarea name="observaciones" rows={2} maxLength={1000} required /></label>
+              </>
+            )}
+          </fieldset>
+          {error && <p className={styles.error} role="alert">{error}</p>}
+          <footer className={styles.dialogFooter}>
+            <button type="button" className={styles.button} disabled={Boolean(busy)} onClick={onClose}>Cancelar</button>
+            <button type="submit" className={`${styles.button} ${styles.primary}`}
+              disabled={Boolean(busy) || (action.type === "intake" && !previewOk)}>
+              {busy === "send" ? "Guardando…" : action.type === "dispatch" ? "Confirmar envío" : "Confirmar"}
+            </button>
+          </footer>
+        </form>
+      )}
+    </Dialog>
+  );
+}

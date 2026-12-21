@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
+import type { Prisma } from "@/app/generated/prisma/client";
 import { esRolAdmin, esRolBodega, esRolAdministrativo, puedeGestionarBodegaPrincipal } from "@/lib/access-control";
 import { getSessionUser } from "@/lib/auth";
+import { esquemaIphoneDisponible } from "@/lib/bodega-iphone-data";
 import {
   asegurarTablaCatalogoReferenciasInventario,
   claveReferenciaInventario,
@@ -234,6 +236,32 @@ export async function PATCH(req: Request) {
     }
 
     if (data.nombre && data.nombre !== existente.nombre) {
+      const nuevaReferencia = data.nombre;
+      const referenciaAnterior = existente.nombre;
+      const conBodegaIphone = await esquemaIphoneDisponible(prisma);
+      const cambiosRelacionados: Prisma.PrismaPromise<unknown>[] = conBodegaIphone
+        ? [
+            prisma.$executeRaw`
+              UPDATE "InventarioSede" i SET referencia = ${nuevaReferencia}, "updatedAt" = now()
+              WHERE i.referencia = ${referenciaAnterior}
+                AND NOT EXISTS (SELECT 1 FROM "BodegaIphoneEquipo" e WHERE e.imei = i.imei)
+            `,
+            prisma.$executeRaw`
+              UPDATE "PrestamoSede" p SET referencia = ${nuevaReferencia}, "updatedAt" = now()
+              WHERE p.referencia = ${referenciaAnterior}
+                AND NOT EXISTS (SELECT 1 FROM "BodegaIphoneEquipo" e WHERE e.imei = p.imei)
+            `,
+            prisma.$executeRaw`
+              UPDATE "MovimientoInventario" m SET referencia = ${nuevaReferencia}, "updatedAt" = now()
+              WHERE m.referencia = ${referenciaAnterior}
+                AND NOT EXISTS (SELECT 1 FROM "BodegaIphoneEquipo" e WHERE e.imei = m.imei)
+            `,
+          ]
+        : [
+            prisma.inventarioSede.updateMany({ where: { referencia: referenciaAnterior }, data: { referencia: nuevaReferencia } }),
+            prisma.prestamoSede.updateMany({ where: { referencia: referenciaAnterior }, data: { referencia: nuevaReferencia } }),
+            prisma.movimientoInventario.updateMany({ where: { referencia: referenciaAnterior }, data: { referencia: nuevaReferencia } }),
+          ];
       await prisma.$transaction([
         prisma.catalogoReferenciaInventario.update({
           where: { id },
@@ -243,18 +271,7 @@ export async function PATCH(req: Request) {
           where: { referencia: existente.nombre },
           data: { referencia: data.nombre },
         }),
-        prisma.inventarioSede.updateMany({
-          where: { referencia: existente.nombre },
-          data: { referencia: data.nombre },
-        }),
-        prisma.prestamoSede.updateMany({
-          where: { referencia: existente.nombre },
-          data: { referencia: data.nombre },
-        }),
-        prisma.movimientoInventario.updateMany({
-          where: { referencia: existente.nombre },
-          data: { referencia: data.nombre },
-        }),
+        ...cambiosRelacionados,
       ]);
     } else {
       await prisma.catalogoReferenciaInventario.update({

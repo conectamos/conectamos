@@ -14,27 +14,35 @@ function matches(row, where = {}) {
     return row[key] === value;
   });
 }
-function setup({ destinationOnly = false, originOnly = false, warehouse = true, count = 1, beforeTransaction, failAudit = false } = {}) {
+function setup({ destinationOnly = false, originOnly = false, warehouse = true, count = 1, beforeTransaction, failAudit = false, iphone = false, needsRequest = false, assigned = true } = {}) {
   const originId = warehouse ? 99 : 1;
   const loanRows = Array.from({ length: count }, (_, index) => ({ id: index + 1, imei: `00000000000000${index + 1}`, referencia: "Equipo QA", color: "Negro", costo: 490000 + index * 100000,
     montoPago: 490000 + index * 100000, sedeOrigenId: originId, sedeDestinoId: 2, estado: "PAGO_PENDIENTE_APROBACION" }));
+  if (needsRequest) loanRows.forEach((row) => Object.assign(row, { estado: "APROBADO", montoPago: null }));
   const state = {
     sede: [{ id: 99, nombre: "BODEGA PRINCIPAL", soloInventarioPorCobrar: warehouse ? originOnly : false },
       { id: 1, nombre: "ACREEDOR QA", soloInventarioPorCobrar: !warehouse && originOnly },
       { id: 2, nombre: destinationOnly ? "CLIENTE INVENTARIO QA" : "STAND QUE OPERA CAJA", soloInventarioPorCobrar: destinationOnly }],
     prestamoSede: copy(loanRows),
     inventarioSede: loanRows.flatMap(loan => [
-      { id: loan.id * 10, imei: loan.imei, sedeId: 2, estadoActual: "BODEGA", estadoFinanciero: "DEUDA", deboA: warehouse ? "Proveedor Finser" : `SEDE ${originId}`, origen: warehouse ? "PRINCIPAL" : "PRESTAMO_SEDE", inventarioPrincipalId: warehouse ? loan.id : null },
+      { id: loan.id * 10, imei: loan.imei, sedeId: 2, estadoActual: iphone ? "VENDIDO" : "BODEGA", estadoFinanciero: "DEUDA", deboA: iphone ? "IPHONE ANGIE" : warehouse ? "Proveedor Finser" : `SEDE ${originId}`, origen: iphone ? "VENTA" : warehouse ? "PRINCIPAL" : "PRESTAMO_SEDE", inventarioPrincipalId: warehouse && !iphone ? loan.id : null },
       ...(!warehouse ? [{ id: loan.id * 10 + 1, imei: loan.imei, sedeId: originId, estadoActual: "PRESTAMO", estadoFinanciero: "PAGO", deboA: null, origen: "PRESTAMO_SEDE", inventarioPrincipalId: null }] : []),
     ]),
     inventarioPrincipal: loanRows.map(loan => ({ id: loan.id, imei: loan.imei, estado: "PRESTAMO", estadoCobro: "PENDIENTE" })),
     movimientoCajaSede: loanRows.map(loan => ({ id: loan.id, sedeId: originId, tipo: "PENDIENTE_APROBACION", concepto: "PAGO PRESTAMO ENTRE SEDES", valor: loan.costo, prestamoId: loan.id })),
     cajaMovimiento: [{ id: 1, sedeId: 2, tipo: "EGRESO", concepto: "HISTORICO", valor: 123456 }],
     movimientoInventario: [],
+    eventosIphone: [],
   };
   const calls = []; let nextId = 100;
   function client(tables, transaction = false) {
-    const db = {};
+    const db = {
+      async $queryRaw(_sql, ids) {
+        assert.ok(transaction);
+        const result = tables.inventarioSede.filter((row) => (Array.isArray(ids) ? ids : [ids]).includes(row.id));
+        return copy(result);
+      },
+    };
     for (const name of Object.keys(tables)) {
       db[name] = {
         async findMany(args = {}) { calls.push({ model: name, operation: "findMany", transaction, args: copy(args) }); return copy(tables[name].filter(row => matches(row, args.where))); },
@@ -54,12 +62,33 @@ function setup({ destinationOnly = false, originOnly = false, warehouse = true, 
     beforeTransaction?.(state); const draft = copy(state);
     const result = await callback(client(draft, true)); Object.assign(state, draft); return result;
   };
-  const loader = modules(prisma, { session: admin, mocks: { "next/server": responseMock } });
-  return { state, calls, loanRows, async approve(batch = false, extra = {}) {
-    const route = loader.load(`app/api/prestamos/${batch ? "aprobar-pago-lote" : "aprobar-pago"}/route.ts`);
-    const body = batch ? { prestamoIds: loanRows.map(row => row.id), ...extra } : { prestamoId: loanRows[0].id, ...extra };
-    return route.POST(new Request("https://qa.test/api/prestamos", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
-  } };
+  const traslados = iphone && assigned ? loanRows.map((row) => ({
+    id: row.id, equipoId: row.id + 100, prestamoId: row.id, inventarioSedeId: row.id * 10, estado: "RECIBIDO",
+  })) : [];
+  const session = { ...admin, nombre: "Administrador QA" };
+  const loader = modules(prisma, { session, mocks: {
+    "next/server": responseMock,
+    "@/lib/bodega-iphone-data": {
+      obtenerTrasladosIphone: async (_db, ids) => traslados.filter((row) => ids.includes(row.prestamoId)),
+      obtenerTrasladoIphonePorInventario: async (_db, id) => traslados.find((row) => row.inventarioSedeId === id) ?? null,
+      agregarEventoIphone: async (db, equipoId, tipo, actor, detalle) =>
+        db.eventosIphone.create({ data: { equipoId, tipo, actor: actor.nombre, detalle } }),
+    },
+  } });
+  async function post(endpoint, body) {
+    const route = loader.load(`app/api/${endpoint}/route.ts`);
+    return route.POST(new Request(`https://qa.test/api/${endpoint}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+  }
+  return {
+    state, calls, loanRows,
+    approve: (batch = false, extra = {}) => post(batch ? "prestamos/aprobar-pago-lote" : "prestamos/aprobar-pago", batch
+      ? { prestamoIds: loanRows.map((row) => row.id), ...extra }
+      : { prestamoId: loanRows[0].id, ...extra }),
+    request: (batch = false) => post(batch ? "prestamos/solicitar-pago-lote" : "prestamos/solicitar-pago", batch
+      ? { prestamoIds: loanRows.map((row) => row.id) }
+      : { id: loanRows[0].id }),
+    requestFromInventory: () => post("inventario/pagar-deuda", { id: loanRows[0].id * 10 }),
+  };
 }
 
 for (const batch of [false, true]) {
@@ -102,3 +131,58 @@ for (const batch of [false, true]) {
     assert.deepEqual(x.state, before);
   });
 }
+
+for (const batch of [false, true]) {
+  test(`cobro iPhone ${batch ? "en lote" : "individual"}: pagar tras la venta actualiza únicamente el préstamo de sede y su caja`, async () => {
+    const x = setup({ destinationOnly: true, count: batch ? 2 : 1, iphone: true, needsRequest: true });
+    const principal = copy(x.state.inventarioPrincipal);
+    assert.equal((await x.request(batch)).status, 200);
+    assert.ok(x.state.prestamoSede.every((row) => row.estado === "PAGO_PENDIENTE_APROBACION"));
+    assert.ok(x.state.inventarioSede.every((row) => row.deboA === "IPHONE ANGIE"));
+    assert.equal((await x.approve(batch)).status, 200);
+    assert.ok(x.state.prestamoSede.every((row) => row.estado === "PAGADO"));
+    assert.ok(x.state.inventarioSede.every((row) => row.estadoActual === "VENDIDO" && row.estadoFinanciero === "PAGO"));
+    assert.equal(x.state.inventarioSede.length, x.loanRows.length, "El inventario de iPhone se conserva aun con destino solo inventario");
+    assert.deepEqual(x.state.inventarioPrincipal, principal, "El cobro iPhone no cambia la bodega principal");
+    assert.deepEqual(x.state.cajaMovimiento.slice(1).map((row) => [row.tipo, row.sedeId]), [["INGRESO", 99]]);
+    assert.deepEqual(x.state.eventosIphone.map(({ tipo, actor }) => [tipo, actor]), [
+      ...x.loanRows.map(() => ["SOLICITUD_PAGO_SEDE", "Administrador QA"]),
+      ...x.loanRows.map(() => ["PAGO_SEDE", "Administrador QA"]),
+    ]);
+  });
+}
+
+test("el cobro desde Inventario usa el préstamo iPhone original y no crea un egreso al proveedor", async () => {
+  const x = setup({ iphone: true, needsRequest: true });
+  x.state.inventarioSede[0].costo = 100;
+  const principal = copy(x.state.inventarioPrincipal);
+  assert.equal((await x.requestFromInventory()).status, 200);
+  assert.equal(x.state.prestamoSede.length, 1);
+  assert.equal(x.state.prestamoSede[0].montoPago, x.loanRows[0].costo);
+  assert.equal(x.state.cajaMovimiento.length, 1);
+  assert.deepEqual(x.state.inventarioPrincipal, principal);
+});
+
+test("la etiqueta IPHONE ANGIE por sí sola no habilita un cobro iPhone", async () => {
+  const x = setup({ iphone: true, needsRequest: true, assigned: false });
+  const before = copy(x.state);
+  assert.equal((await x.request()).status, 400);
+  assert.deepEqual(x.state, before);
+});
+
+test("el cobro iPhone cancela solicitudes y aprobaciones si otra operación cambió el préstamo", async () => {
+  for (const needsRequest of [true, false]) {
+    for (const batch of [true, false]) {
+      const x = setup({
+        iphone: true, needsRequest, count: batch ? 2 : 1,
+        beforeTransaction: (state) => { state.prestamoSede.at(-1).estado = "DEVOLUCION_PENDIENTE"; },
+      });
+      const response = needsRequest ? await x.request(batch) : await x.approve(batch);
+      assert.equal(response.status, 409);
+      assert.equal(x.state.eventosIphone.length, 0);
+      assert.equal(x.state.movimientoInventario.length, 0);
+      assert.equal(x.state.cajaMovimiento.length, 1);
+      assert.ok(x.state.inventarioSede.every((row) => row.estadoFinanciero === "DEUDA"));
+    }
+  }
+});

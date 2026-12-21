@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { obtenerTrasladoIphonePorInventario } from "@/lib/bodega-iphone-data";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { esRolAdministrativo } from "@/lib/access-control";
@@ -244,6 +245,13 @@ export async function POST(req: Request) {
     }
 
     const anteriorItem = anteriorMismaSede || null;
+    const vinculosIphone = await Promise.all([
+      obtenerTrasladoIphonePorInventario(prisma, nuevoItem.id),
+      anteriorItem ? obtenerTrasladoIphonePorInventario(prisma, anteriorItem.id) : null,
+    ]);
+    if (vinculosIphone.some(Boolean)) {
+      return NextResponse.json({ error: "El cambio de equipo no aplica a inventario de Bodega iPhone." }, { status: 409 });
+    }
 
     const estadoAnteriorItem = normalizarEstado(anteriorItem?.estadoActual);
 

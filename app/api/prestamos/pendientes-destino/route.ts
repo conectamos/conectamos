@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { obtenerTrasladosIphone } from "@/lib/bodega-iphone-data";
+import { NOMBRE_BODEGA_IPHONE } from "@/lib/bodega-iphone-logistica";
 import { getSessionUser } from "@/lib/auth";
 import { esRolBodega, puedeAccederModulosOperativos } from "@/lib/access-control";
 import prisma from "@/lib/prisma";
@@ -61,6 +63,8 @@ export async function GET() {
         take: 12,
       }),
     ]);
+    const trasladosIphone = new Set((await obtenerTrasladosIphone(prisma, prestamos.map(prestamo => prestamo.id)))
+      .map(traslado => traslado.prestamoId));
 
     const sedeOrigenIds = Array.from(
       new Set(prestamos.map((prestamo) => prestamo.sedeOrigenId))
@@ -89,7 +93,7 @@ export async function GET() {
           imei: prestamo.imei,
           referencia: prestamo.referencia,
           costo: Number(prestamo.costo || 0),
-          sedeOrigenNombre: etiquetaSedeAcreedora(
+          sedeOrigenNombre: trasladosIphone.has(prestamo.id) ? NOMBRE_BODEGA_IPHONE : etiquetaSedeAcreedora(
             prestamo.sedeOrigenId,
             nombresSede.get(prestamo.sedeOrigenId)
           ),

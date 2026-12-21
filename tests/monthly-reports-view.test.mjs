@@ -26,6 +26,7 @@ const utils = { ...originalUtils, getCurrentBogotaMonthInput: () => "2026-10" };
 const accessControl = loadTypeScript("lib/access-control.ts");
 const financialSource = loadTypeScript("lib/dashboard-financial-summary.ts", {
   "@/lib/cash-sede-policy": loadTypeScript("lib/cash-sede-policy.ts"),
+  "@/lib/bodega-iphone-balance": {},
   "@/lib/prisma": { __esModule: true, default: {} },
   "@/lib/prestamos": {},
   "@/lib/ventas-financieras": financieras,

@@ -2,6 +2,7 @@ import Link from "next/link";
 import BodegaDashboard from "./_components/bodega-dashboard";
 import { getBodegaDashboard, type BodegaDashboardData } from "@/lib/bodega-dashboard";
 import { getSessionUser } from "@/lib/auth";
+import { bodegaIphoneNavigation, puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
 import { canAccessCrm } from "@/lib/crm-core";
 import { canAccessCrmInternal } from "@/lib/crm-internal-access";
 import { marketingAccessFor } from "@/lib/marketing-access";
@@ -730,6 +731,7 @@ export default async function DashboardPage({
   }
 
   const esAdmin = esRolAdministrativo(session.rolNombre);
+  const puedeVerBodegaIphone = puedeGestionarBodegaIphone(session);
   const puedeVerExtensionesPayJoy = puedeConsultarExtensionesPayJoy(session);
   const esFacturador = esPerfilFacturador(session.perfilTipo);
   const esPerfilVentas = esPerfilRegistroVenta(session.perfilTipo);
@@ -938,6 +940,7 @@ export default async function DashboardPage({
         )}
         {esAdministradorCentral(session) && <InvoiceDueNotifications userKey={`${session.id}:${session.perfilId ?? "usuario"}`} />}
         <OperationsDashboard
+          iphoneNavigation={puedeVerBodegaIphone ? bodegaIphoneNavigation : undefined}
           commercial={resumenComercialMensual}
           commercialAvailable={resumenComercialDisponible}
           coverageLabel={coberturaDashboard}
@@ -1073,6 +1076,9 @@ export default async function DashboardPage({
           : []),
         ...(esAdmin
           ? ([{ href: "/inventario-principal", label: "Bodega principal", tone: "secondary" }] as ModuleAction[])
+          : []),
+        ...(puedeVerBodegaIphone
+          ? ([{ href: bodegaIphoneNavigation.href, label: bodegaIphoneNavigation.label, tone: "secondary" }] as ModuleAction[])
           : []),
         { href: "/inventario/historial", label: "IMEI historico", tone: "secondary" },
       ],

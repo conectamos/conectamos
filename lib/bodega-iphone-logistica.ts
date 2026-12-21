@@ -1,0 +1,219 @@
+import type { Prisma } from "@/app/generated/prisma/client";
+import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
+import { agregarEventoIphone, obtenerTrasladoIphone, obtenerTrasladoIphonePorInventario } from "@/lib/bodega-iphone-data";
+import { IPHONE_ANGIE, IphoneError, type IphoneActor } from "@/lib/bodega-iphone-domain";
+import { EntidadOperativaInactivaError, validarSedesActivasOperacion } from "@/lib/active-operational-entities";
+import { NOMBRE_SEDE_BODEGA } from "@/lib/prestamos";
+import prisma from "@/lib/prisma";
+import { esSedeVentas } from "@/lib/sedes";
+
+export const NOMBRE_BODEGA_IPHONE = "BODEGA IPHONE";
+const ORIGEN_IPHONE = "BODEGA_IPHONE";
+
+type EquipoTraslado = {
+  id: number;
+  imei: string;
+  referencia: string;
+  capacidad: string;
+  condicion: string;
+  bateria: number | null;
+  color: string;
+  costo: string;
+};
+
+type AccionPrestamoIphone = "RECIBIR" | "RECHAZADO" | "CANCELADO" | "SOLICITAR_DEVOLUCION" | "DEVOLVER" | "RECHAZAR_DEVOLUCION";
+type UsuarioLogistica = {
+  id: number;
+  nombre: string;
+  rolNombre: string;
+  sedeId: number;
+  perfilId?: number | null;
+  perfilNombre?: string | null;
+  perfilTipo?: string | null;
+};
+
+const acciones = {
+  RECIBIR: { previo: "PENDIENTE", nuevo: "APROBADO", evento: "PRESTAMO_RECIBIDO", mensaje: "Equipo recibido en sede." },
+  RECHAZADO: { previo: "PENDIENTE", nuevo: "RECHAZADO", evento: "PRESTAMO_RECHAZADO", mensaje: "Solicitud rechazada." },
+  CANCELADO: { previo: "PENDIENTE", nuevo: "CANCELADO", evento: "PRESTAMO_CANCELADO", mensaje: "Solicitud cancelada." },
+  SOLICITAR_DEVOLUCION: { previo: "APROBADO", nuevo: "DEVOLUCION_PENDIENTE", evento: "PRESTAMO_DEVOLUCION_SOLICITADA", mensaje: "Devolución solicitada a Bodega iPhone." },
+  DEVOLVER: { previo: "DEVOLUCION_PENDIENTE", nuevo: "DEVUELTO", evento: "PRESTAMO_DEVUELTO", mensaje: "Equipo devuelto a Bodega iPhone." },
+  RECHAZAR_DEVOLUCION: { previo: "DEVOLUCION_PENDIENTE", nuevo: "APROBADO", evento: "PRESTAMO_DEVOLUCION_RECHAZADA", mensaje: "Devolución rechazada. El equipo queda disponible en la sede." },
+} as const satisfies Record<AccionPrestamoIphone, { previo: string; nuevo: string; evento: string; mensaje: string }>;
+
+async function validarRutaIphone(tx: Prisma.TransactionClient, ids: number[]) {
+  try {
+    await validarSedesActivasOperacion(tx, ids);
+  } catch (error) {
+    if (error instanceof EntidadOperativaInactivaError) throw new IphoneError(error.message, error.status);
+    throw error;
+  }
+}
+
+export async function listarSedesIphone() {
+  const sedes = await prisma.sede.findMany({
+    where: { activa: true }, select: { id: true, nombre: true }, orderBy: { nombre: "asc" },
+  });
+  return sedes.filter(sede => !esSedeVentas(sede.nombre) && sede.nombre.trim().toUpperCase() !== NOMBRE_SEDE_BODEGA);
+}
+
+export async function enviarIphones(ids: number[], sedeId: number, actor: IphoneActor) {
+  if (!ids.length || ids.some(id => !Number.isInteger(id) || id <= 0) || new Set(ids).size !== ids.length || !Number.isInteger(sedeId) || sedeId <= 0) {
+    throw new IphoneError("Selecciona equipos y una sede válida.", 400);
+  }
+
+  return prisma.$transaction(async tx => {
+    const [origen, destino] = await Promise.all([
+      tx.sede.findFirst({ where: { nombre: { equals: NOMBRE_SEDE_BODEGA, mode: "insensitive" } }, select: { id: true } }),
+      tx.sede.findUnique({ where: { id: sedeId }, select: { id: true, nombre: true } }),
+    ]);
+    if (!origen) throw new IphoneError("La sede de origen logística no está configurada.", 409);
+    if (!destino || destino.id === origen.id || esSedeVentas(destino.nombre)) {
+      throw new IphoneError("Selecciona una sede operativa de destino.", 400);
+    }
+    await validarRutaIphone(tx, [origen.id, destino.id]);
+
+    const equipos = await tx.$queryRaw<EquipoTraslado[]>`
+      SELECT id, imei, referencia, capacidad, condicion, bateria, color, costo::text AS costo
+      FROM "BodegaIphoneEquipo"
+      WHERE id IN (SELECT value::integer FROM jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))
+      ORDER BY id FOR NO KEY UPDATE
+    `;
+    if (equipos.length !== ids.length) throw new IphoneError("Alguno de los equipos seleccionados no existe.", 404);
+    const ocupados = await tx.$queryRaw<{ equipoId: number }[]>`
+      SELECT "equipoId" FROM "BodegaIphoneTraslado"
+      WHERE "equipoId" IN (SELECT value::integer FROM jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))
+        AND estado IN ('PENDIENTE', 'RECIBIDO')
+    `;
+    if (ocupados.length) throw new IphoneError("Algún equipo ya está en tránsito o en sede.", 409);
+
+    const prestamoIds: number[] = [];
+    for (const equipo of equipos) {
+      const prestamo = await tx.prestamoSede.create({
+        data: {
+          imei: equipo.imei, referencia: equipo.referencia, color: equipo.color, costo: Number(equipo.costo),
+          sedeOrigenId: origen.id, sedeDestinoId: destino.id, estado: "PENDIENTE",
+        },
+        select: { id: true },
+      });
+      await tx.$executeRaw`
+        INSERT INTO "BodegaIphoneTraslado" ("equipoId", "prestamoId", estado)
+        VALUES (${equipo.id}, ${prestamo.id}, 'PENDIENTE')
+      `;
+      await agregarEventoIphone(tx, equipo.id, "ENVIO", actor, {
+        prestamoId: prestamo.id, sedeId: destino.id, sede: destino.nombre, costo: Number(equipo.costo),
+      });
+      await tx.movimientoInventario.create({
+        data: {
+          imei: equipo.imei, referencia: equipo.referencia, color: equipo.color, costo: Number(equipo.costo),
+          tipoMovimiento: "SALIDA_BODEGA_IPHONE", origen: ORIGEN_IPHONE, sedeId: destino.id,
+          observacion: `Bodega iPhone envía a ${destino.nombre}. Pendiente de recepción.`,
+        },
+      });
+      prestamoIds.push(prestamo.id);
+    }
+    return { cantidad: prestamoIds.length, prestamoIds };
+  }, { timeout: 60_000 });
+}
+
+async function recibirEquipoIphone(
+  tx: Prisma.TransactionClient,
+  equipo: EquipoTraslado,
+  trasladoId: number,
+  sedeId: number,
+) {
+  const existente = await tx.inventarioSede.findFirst({
+    where: { imei: equipo.imei, sedeId }, select: { id: true, estadoActual: true },
+  });
+  if (existente) {
+    const historial = await obtenerTrasladoIphonePorInventario(tx, existente.id);
+    if (existente.estadoActual !== "TRASLADO" || historial?.equipoId !== equipo.id || historial.estado !== "DEVUELTO") {
+      throw new IphoneError("Ese IMEI ya está registrado en la sede de destino.", 409);
+    }
+  }
+  const fecha = new Date();
+  const datos = {
+    imei: equipo.imei, referencia: equipo.referencia, tipoProducto: "TELEFONIA", color: equipo.color,
+    costo: Number(equipo.costo), sedeId, distribuidor: IPHONE_ANGIE, estadoFinanciero: "DEUDA", deboA: IPHONE_ANGIE,
+    estadoActual: "BODEGA", origen: ORIGEN_IPHONE, fechaMovimiento: fecha, observacion: "Recibido desde Bodega iPhone.",
+  };
+  const inventario = existente
+    ? await tx.inventarioSede.update({ where: { id: existente.id }, data: { ...datos, estadoAnterior: "TRASLADO" }, select: { id: true } })
+    : await tx.inventarioSede.create({ data: datos, select: { id: true } });
+
+  await tx.$executeRaw`
+    UPDATE "InventarioSede"
+    SET "capacidadIphone" = ${equipo.capacidad}, "condicionIphone" = ${equipo.condicion}, "bateriaIphone" = ${equipo.bateria}
+    WHERE id = ${inventario.id}
+  `;
+  await tx.$executeRaw`
+    UPDATE "BodegaIphoneTraslado" SET estado = 'RECIBIDO', "inventarioSedeId" = ${inventario.id} WHERE id = ${trasladoId}
+  `;
+}
+
+export async function procesarPrestamoIphone(prestamoId: number, accion: AccionPrestamoIphone, usuario: UsuarioLogistica) {
+  const traslado = await obtenerTrasladoIphone(prisma, prestamoId);
+  if (!traslado) return null;
+
+  const transicion = acciones[accion];
+  return prisma.$transaction(async tx => {
+    const [equipo] = await tx.$queryRaw<EquipoTraslado[]>`
+      SELECT id, imei, referencia, capacidad, condicion, bateria, color, costo::text AS costo
+      FROM "BodegaIphoneEquipo" WHERE id = ${traslado.equipoId} FOR NO KEY UPDATE
+    `;
+    if (!equipo) throw new IphoneError("El equipo no existe en Bodega iPhone.", 404);
+    const actual = await obtenerTrasladoIphone(tx, prestamoId);
+    const prestamo = await tx.prestamoSede.findUnique({ where: { id: prestamoId }, select: { estado: true, sedeOrigenId: true, sedeDestinoId: true } });
+    if (!actual || !prestamo) throw new IphoneError("El envío ya no existe.", 404);
+
+    const operaDestino = accion === "RECIBIR" || accion === "RECHAZADO" || accion === "SOLICITAR_DEVOLUCION";
+    if (!puedeGestionarBodegaIphone(usuario) && (!operaDestino || usuario.sedeId !== prestamo.sedeDestinoId)) {
+      throw new IphoneError("No tienes permiso para realizar esta acción en Bodega iPhone.", 403);
+    }
+    if (prestamo.estado !== transicion.previo || actual.estado !== (transicion.previo === "PENDIENTE" ? "PENDIENTE" : "RECIBIDO")) {
+      throw new IphoneError("El estado del envío cambió. Actualiza la pantalla y vuelve a intentar.", 409);
+    }
+    if (accion === "RECIBIR") {
+      await validarRutaIphone(tx, [prestamo.sedeOrigenId, prestamo.sedeDestinoId]);
+      await recibirEquipoIphone(tx, equipo, actual.id, prestamo.sedeDestinoId);
+    } else if (accion === "RECHAZADO" || accion === "CANCELADO") {
+      await tx.$executeRaw`UPDATE "BodegaIphoneTraslado" SET estado = 'CANCELADO' WHERE id = ${actual.id}`;
+    } else {
+      if (!actual.inventarioSedeId) throw new IphoneError("El inventario de sede del traslado no está registrado.", 409);
+      const estadoActual = accion === "SOLICITAR_DEVOLUCION" ? "BODEGA" : "DEVOLUCION_PENDIENTE";
+      const estadoNuevo = accion === "DEVOLVER" ? "TRASLADO" : accion === "SOLICITAR_DEVOLUCION" ? "DEVOLUCION_PENDIENTE" : "BODEGA";
+      const inventario = await tx.inventarioSede.updateMany({
+        where: { id: actual.inventarioSedeId, sedeId: prestamo.sedeDestinoId, imei: equipo.imei, estadoActual, estadoFinanciero: "DEUDA", deboA: IPHONE_ANGIE },
+        data: {
+          estadoAnterior: estadoActual, estadoActual: estadoNuevo, fechaMovimiento: new Date(), observacion: transicion.mensaje,
+          ...(accion === "DEVOLVER" ? { estadoFinanciero: "PAGO", deboA: null } : {}),
+        },
+      });
+      if (!inventario.count) throw new IphoneError("El equipo ya no está disponible para devolución.", 409);
+      if (accion === "DEVOLVER") {
+        await tx.$executeRaw`UPDATE "BodegaIphoneTraslado" SET estado = 'DEVUELTO' WHERE id = ${actual.id}`;
+      }
+    }
+
+    const actualizado = await tx.prestamoSede.updateMany({
+      where: { id: prestamoId, estado: transicion.previo }, data: { estado: transicion.nuevo },
+    });
+    if (!actualizado.count) throw new IphoneError("El estado del envío cambió durante la operación.", 409);
+
+    const actor = { id: usuario.id, nombre: usuario.perfilNombre || usuario.nombre };
+    const destino = await tx.sede.findUnique({ where: { id: prestamo.sedeDestinoId }, select: { nombre: true } });
+    await agregarEventoIphone(tx, equipo.id, transicion.evento, actor, {
+      prestamoId, sedeId: prestamo.sedeDestinoId, sede: destino?.nombre ?? null, accion, costo: Number(equipo.costo),
+    });
+    await tx.movimientoInventario.create({
+      data: {
+        imei: equipo.imei, referencia: equipo.referencia, color: equipo.color, costo: Number(equipo.costo),
+        tipoMovimiento: transicion.evento, origen: ORIGEN_IPHONE, sedeId: prestamo.sedeDestinoId,
+        deboA: accion === "RECIBIR" || accion === "SOLICITAR_DEVOLUCION" || accion === "RECHAZAR_DEVOLUCION" ? IPHONE_ANGIE : null,
+        estadoFinanciero: accion === "DEVOLVER" ? "PAGO" : accion === "RECIBIR" ? "DEUDA" : null,
+        observacion: transicion.mensaje,
+      },
+    });
+    return transicion.mensaje;
+  });
+}

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireFinancialAccess } from "@/lib/financial-access";
+import { obtenerCobroIphoneParaBalance } from "@/lib/bodega-iphone-balance";
 import prisma from "@/lib/prisma";
 import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
 
@@ -77,13 +78,16 @@ export async function GET() {
         ...(esAdmin ? {} : { sedeId: user.sedeId }),
       },
       select: {
+        id: true,
         costo: true,
       },
     });
 
-    let totalDeuda = 0;
+    const cobroIphone = await obtenerCobroIphoneParaBalance(prisma, esAdmin ? null : user.sedeId);
+    let totalDeuda = cobroIphone.porPagar;
 
     deudas.forEach((item) => {
+      if (cobroIphone.inventariosInternos.has(item.id)) return;
       totalDeuda += Number(item.costo || 0);
     });
 

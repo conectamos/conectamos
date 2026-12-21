@@ -1,0 +1,87 @@
+import type { IphoneItem } from "@/lib/bodega-iphone-domain";
+import { shiftDateKey } from "@/lib/credit-date-utils";
+
+export const physicalLabels = {
+  DISPONIBLE: "Disponible en bodega",
+  PENDIENTE_RECEPCION: "Pendiente de recepción",
+  EN_SEDE: "En sede",
+  VENDIDO: "Vendido",
+  DEVUELTO: "Devuelto",
+};
+
+export const financialLabels = {
+  PENDIENTE: "Pendiente por pagar",
+  ABONO_PARCIAL: "Abono parcial",
+  CANCELADO: "Cancelado",
+};
+
+export const dueLabels = {
+  cancelada: "Cancelada",
+  vigente: "Vigente",
+  proxima: "Próxima a vencer",
+  vencida: "Vencida",
+};
+
+export function dueStatus(item: IphoneItem, today: string): keyof typeof dueLabels {
+  if (item.saldo <= 0) return "cancelada";
+  if (!item.vencimiento) return "vigente";
+  if (item.vencimiento < today) return "vencida";
+  return item.vencimiento <= shiftDateKey(today, 5) ? "proxima" : "vigente";
+}
+
+export function available(item: IphoneItem) {
+  return item.estadoFisico === "DISPONIBLE" || item.estadoFisico === "DEVUELTO";
+}
+
+const displayDate = new Intl.DateTimeFormat("es-CO", { dateStyle: "medium", timeZone: "UTC" });
+
+export function dateLabel(date: string) {
+  return displayDate.format(new Date(`${date}T00:00:00Z`));
+}
+
+export async function iphoneRequest<T>(options?: RequestInit, query = ""): Promise<T> {
+  const response = await fetch(`/api/bodega-iphone${query}`, { cache: "no-store", ...options });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) {
+    throw new Error(data?.error || "No se pudo completar la solicitud. Reintenta.");
+  }
+  return data as T;
+}
+
+export function iphonePost<T>(payload: object) {
+  return iphoneRequest<T>({
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function exportInventory(items: IphoneItem[], today: string) {
+  const { utils, writeFile } = await import("xlsx");
+  const rows = items.map((item) => ({
+    IMEI: String(item.imei),
+    Referencia: item.referencia,
+    Capacidad: item.capacidad,
+    Condición: item.condicion,
+    "Batería (%)": item.bateria ?? "",
+    Color: item.color,
+    "Costo (COP)": item.costo,
+    "Fecha de ingreso": item.fechaIngreso,
+    Sede: item.sedeNombre || "Bodega iPhone",
+    "Estado físico": physicalLabels[item.estadoFisico],
+    "Estado con IPHONE ANGIE": financialLabels[item.estadoFinanciero],
+    "Valor de la deuda (COP)": item.deuda,
+    "Pagado al proveedor (COP)": item.pagado,
+    "Saldo con IPHONE ANGIE (COP)": item.saldo,
+    Vencimiento: item.vencimiento ?? "",
+    "Estado del vencimiento": dueLabels[dueStatus(item, today)],
+    "Por recuperar de sede (COP)": item.porRecuperar,
+    Observaciones: item.observaciones ?? "",
+  }));
+  const sheet = utils.json_to_sheet(rows);
+  sheet["!cols"] = [19, 28, 14, 12, 14, 18, 16, 18, 21, 25, 28, 22, 27, 28, 16, 25, 26, 38].map((wch) => ({ wch }));
+  sheet["!autofilter"] = { ref: sheet["!ref"] || "A1:R1" };
+  const book = utils.book_new();
+  utils.book_append_sheet(book, sheet, "Bodega iPhone");
+  writeFile(book, `bodega-iphone-${today}.xlsx`);
+}

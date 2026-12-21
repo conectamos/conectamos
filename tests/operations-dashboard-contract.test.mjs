@@ -38,6 +38,13 @@ const utilsOriginal = loadTypeScript("lib/ventas-utils.ts", {
 const periodoActual = utilsOriginal.getBogotaMonthRangeFromInput("2026-10");
 const utils = { ...utilsOriginal, getCurrentBogotaMonthRange: () => periodoActual };
 const access = loadTypeScript("lib/access-control.ts");
+const iphoneAccess = loadTypeScript("lib/bodega-iphone-access.ts", {
+  "@/lib/access-control": access,
+  "@/lib/bodega-iphone-domain": loadTypeScript("lib/bodega-iphone-domain.ts", {
+    "@/lib/credit-date-utils": loadTypeScript("lib/credit-date-utils.ts"),
+    "@/lib/inventory-imeis": loadTypeScript("lib/inventory-imeis.ts"),
+  }),
+});
 const crmAccess = loadTypeScript("lib/crm-core.ts", {
   "@/lib/auth": { getSessionUser: async () => null },
   "@/lib/access-control": access,
@@ -93,6 +100,7 @@ function probePage(session, failures = []) {
     "./_components/bodega-dashboard": defaultComponent,
     "@/lib/bodega-dashboard": { getBodegaDashboard: record("bodega", { metrics: { equiposEnBodega: 4 }, deudores: [], equiposConDeuda: [] }) },
     "@/lib/auth": { getSessionUser: record("session", session) },
+    "@/lib/bodega-iphone-access": iphoneAccess,
     "@/lib/crm-core": crmAccess,
     "@/lib/crm-internal-access": crmInternalAccess,
     "@/lib/marketing-access": { marketingAccessFor: async (user) => access.esAdministradorCentral(user) || user?.marketingGrant === true ? { name: user.nombre } : null },
@@ -247,6 +255,25 @@ test("CIERRE queda fuera del menú y del catálogo de supervisores, incluso con 
     }
     assert.ok(navigation.catalog.some(item => item.href === "/caja/cierre-dia"), "Conserva el cierre de caja independiente");
   }
+});
+
+test("Bodega iPhone aparece en el menú y el centro de herramientas de administradores y auditores", async () => {
+  for (const identity of [
+    { rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", allowed: true },
+    { rolNombre: "AUDITOR", perfilTipo: "AUDITOR", allowed: true },
+    { rolNombre: "AUDITOR", perfilTipo: null, perfilId: null, allowed: true },
+    { rolNombre: "ADMIN", perfilTipo: "SUPERVISOR_TIENDA", allowed: false },
+    { rolNombre: "AUDITOR", perfilTipo: "SUPERVISOR_TIENDA", allowed: false },
+    { rolNombre: "CAJA", perfilTipo: "OPERATIVO", allowed: false },
+  ]) {
+    const result = await runPage({ ...baseSession, ...identity });
+    const navigation = operationsNavigation(result.props);
+    for (const links of [navigation.sidebar, navigation.catalog]) {
+      assert.equal(links.filter((item) => item.href === iphoneAccess.bodegaIphoneNavigation.href).length, identity.allowed ? 1 : 0);
+    }
+  }
+  assert.equal(iphoneAccess.puedeGestionarBodegaIphone({ rolNombre: "BODEGA", perfilTipo: "BODEGA", perfilId: 23 }), false);
+  assert.equal(iphoneAccess.puedeGestionarBodegaIphone({ rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", perfilId: null }), false);
 });
 
 test("Obligaciones agrupa el pago a proveedores, el registro mensual y los soportes para administración central", async () => {
@@ -524,6 +551,7 @@ test("caja acumulada real suma caja de ventas e ingresos menos egresos, excluye 
   };
   const helper = loadTypeScript("lib/dashboard-financial-summary.ts", {
     "@/lib/cash-sede-policy": loadTypeScript("lib/cash-sede-policy.ts"),
+    "@/lib/bodega-iphone-balance": {},
     "@/lib/prisma": { __esModule: true, default: prisma },
     "@/lib/prestamos": {}, "@/lib/ventas-financieras": financieras,
   });

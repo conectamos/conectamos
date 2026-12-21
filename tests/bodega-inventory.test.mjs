@@ -84,6 +84,7 @@ function probe({ user = bodega, item = baseItem, ventas = [], records = [], pres
     "@/lib/prestamos": { NOMBRE_SEDE_BODEGA: "BODEGA PRINCIPAL", PROVEEDOR_FINSER: "Proveedor Finser" },
     "@/lib/sedes": { esSedeVentas: name => name === "VENTAS" },
     "@/lib/inventory-imeis": imeis,
+    "@/lib/bodega-iphone-data": { esquemaIphoneDisponible: async () => false },
     "@/lib/inventory-references": {
       normalizarReferenciaInventario: value => String(value || "").trim(), claveReferenciaInventario: value => String(value || "").trim().toUpperCase(),
       buscarReferenciaInventarioActiva: async nombre => nombre === "EQUIPO QA" ? { nombre } : null,

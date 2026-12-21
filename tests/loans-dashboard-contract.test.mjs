@@ -591,6 +591,15 @@ function route(path, user, prisma) {
     "next/server": responseMock, "@/lib/prisma": { __esModule: true, default: prisma },
     "@/lib/auth": { getSessionUser: async () => user }, "@/lib/access-control": access,
     "@/lib/prestamos": loanHelpers, "@/lib/sedes": sedeHelpers,
+    "@/lib/bodega-iphone-logistica": { procesarPrestamoIphone: async () => null, NOMBRE_BODEGA_IPHONE: "BODEGA IPHONE" },
+    "@/lib/bodega-iphone-data": { obtenerTrasladosIphone: async () => [], obtenerTrasladoIphonePorInventario: async () => null },
+    "@/lib/bodega-iphone-domain": { IphoneError: Error, IPHONE_ANGIE: "IPHONE ANGIE" },
+    "@/lib/bodega-iphone-access": { puedeGestionarBodegaIphone: () => false },
+    "@/lib/bodega-iphone-cobro": load("lib/bodega-iphone-cobro.ts", {
+      "@/lib/bodega-iphone-data": { obtenerTrasladosIphone: async () => [] },
+      "@/lib/bodega-iphone-domain": { IPHONE_ANGIE: "IPHONE ANGIE" },
+      "@/lib/prestamos": loanHelpers,
+    }),
     "@/lib/active-operational-entities": load("lib/active-operational-entities.ts"),
   });
 }

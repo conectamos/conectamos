@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { procesarPrestamoIphone } from "@/lib/bodega-iphone-logistica";
+import { IphoneError } from "@/lib/bodega-iphone-domain";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { esRolBodega, puedeAccederModulosOperativos } from "@/lib/access-control";
@@ -44,6 +46,9 @@ export async function POST(req: Request) {
         { status: 404 }
       );
     }
+
+    const mensajeIphone = await procesarPrestamoIphone(Number(id), "RECIBIR", user);
+    if (mensajeIphone) return NextResponse.json({ ok: true, mensaje: mensajeIphone });
 
     const esAdministrativo = ["ADMIN", "AUDITOR"].includes(String(user.rolNombre || "").toUpperCase());
     const esDestino = Number(user.sedeId) === Number(prestamo.sedeDestinoId);
@@ -343,6 +348,7 @@ export async function POST(req: Request) {
       mensaje: "Prestamo aprobado correctamente",
     });
   } catch (error) {
+    if (error instanceof IphoneError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error("ERROR APROBANDO PRESTAMO:", error);
     return NextResponse.json(
       { error: "Error aprobando prestamo" },

@@ -2,6 +2,12 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { esRolBodega, puedeAccederModulosOperativos } from "@/lib/access-control";
+import { agregarEventoIphone } from "@/lib/bodega-iphone-data";
+import {
+  bloquearInventariosParaCobroIphone,
+  CobroSedeIphoneModificadoError,
+  obtenerTrasladosIphoneParaCobro,
+} from "@/lib/bodega-iphone-cobro";
 import {
   NOMBRE_SEDE_BODEGA,
   ESTADO_INVENTARIO_PRESTAMO_PAGO,
@@ -197,6 +203,10 @@ export async function POST(req: Request) {
     );
     const sedeBodegaId = sedeBodegaPrincipal?.id ?? -1;
 
+    const trasladosIphone = await obtenerTrasladosIphoneParaCobro(prisma, prestamosOrdenados.map((prestamo) => ({
+      prestamoId: prestamo.id,
+      inventario: inventarioDestinoMap.get(`${prestamo.imei}:${prestamo.sedeDestinoId}`),
+    })));
     const contextos = prestamosOrdenados.map((prestamo) => {
       const equipoDestino = inventarioDestinoMap.get(
         `${prestamo.imei}:${prestamo.sedeDestinoId}`
@@ -204,6 +214,7 @@ export async function POST(req: Request) {
       const equipoOrigen = inventarioOrigenMap.get(
         `${prestamo.imei}:${prestamo.sedeOrigenId}`
       );
+      const trasladoIphone = trasladosIphone.get(prestamo.id);
       const destinoMarcadoComoPrincipal =
         String(equipoDestino?.origen || "").trim().toUpperCase() ===
           "PRINCIPAL" || !!equipoDestino?.inventarioPrincipalId;
@@ -211,7 +222,7 @@ export async function POST(req: Request) {
         esEstadoDeuda(equipoDestino?.estadoFinanciero) &&
         esDeudaProveedor(equipoDestino?.deboA);
       const prestamoDesdeBodegaPrincipal =
-        destinoMarcadoComoPrincipal && destinoTieneDeudaProveedor;
+        !trasladoIphone && destinoMarcadoComoPrincipal && destinoTieneDeudaProveedor;
       const sedeAcreedoraId =
         prestamoDesdeBodegaPrincipal && sedeBodegaId > 0
           ? sedeBodegaId
@@ -221,6 +232,7 @@ export async function POST(req: Request) {
         prestamo,
         equipoDestino,
         equipoOrigen,
+        trasladoIphone,
         prestamoDesdeBodegaPrincipal,
         sedeAcreedoraId,
       };
@@ -261,6 +273,7 @@ export async function POST(req: Request) {
     const contextoInvalido = contextos.find((contexto) => {
       const equipoDestino = contexto.equipoDestino!;
 
+      if (contexto.trasladoIphone) return false;
       if (contexto.prestamoDesdeBodegaPrincipal) {
         return (
           !esEstadoDeuda(equipoDestino.estadoFinanciero) ||
@@ -307,8 +320,9 @@ export async function POST(req: Request) {
       primerContexto.prestamo.sedeDestinoId,
       nombresSede.get(primerContexto.prestamo.sedeDestinoId)
     );
-    const sedeAcreedoraNombre =
-      primerContexto.prestamoDesdeBodegaPrincipal &&
+    const sedeAcreedoraNombre = contextos.every((contexto) => contexto.trasladoIphone)
+      ? "Bodega iPhone"
+      : primerContexto.prestamoDesdeBodegaPrincipal &&
       primerContexto.sedeAcreedoraId === sedeBodegaId
         ? NOMBRE_SEDE_BODEGA
         : etiquetaSedeAcreedora(
@@ -330,6 +344,9 @@ export async function POST(req: Request) {
         select: { soloInventarioPorCobrar: true },
       });
       const destinoSoloInventario = sedeDestinoActual.soloInventarioPorCobrar === true;
+      await bloquearInventariosParaCobroIphone(tx, contextos.flatMap((contexto) =>
+        contexto.trasladoIphone ? [contexto.equipoDestino!.id] : []
+      ));
       const prestamosActualizados = await tx.prestamoSede.updateMany({
         where: {
           id: {
@@ -400,6 +417,8 @@ export async function POST(req: Request) {
       for (const contexto of contextos) {
         const prestamo = contexto.prestamo;
         const equipoDestino = contexto.equipoDestino!;
+        const trasladoIphone = contexto.trasladoIphone;
+        const retirarInventarioStand = destinoSoloInventario && !trasladoIphone;
 
         const movimientoPendiente = movimientoCajaPorPrestamo.get(prestamo.id);
 
@@ -435,7 +454,7 @@ export async function POST(req: Request) {
           },
         });
 
-        if (destinoSoloInventario) {
+        if (retirarInventarioStand) {
           await tx.inventarioSede.delete({
             where: { id: equipoDestino.id },
           });
@@ -448,7 +467,7 @@ export async function POST(req: Request) {
               fechaMovimiento: aprobacionEn,
               observacion: contexto.prestamoDesdeBodegaPrincipal
                 ? "Pago aprobado a bodega principal en lote"
-                : `Pago aprobado a ${sedeAcreedoraNombre} en lote`,
+                : `Pago aprobado a ${trasladoIphone ? "Bodega iPhone" : sedeAcreedoraNombre} en lote`,
             },
           });
         }
@@ -474,7 +493,7 @@ export async function POST(req: Request) {
               },
             });
           }
-        } else if (contexto.equipoOrigen) {
+        } else if (contexto.equipoOrigen && !trasladoIphone) {
           const origenConDeudaProveedor =
             esEstadoDeuda(contexto.equipoOrigen.estadoFinanciero) &&
             esDeudaProveedor(contexto.equipoOrigen.deboA);
@@ -505,14 +524,22 @@ export async function POST(req: Request) {
             sedeId: prestamo.sedeDestinoId,
             deboA: null,
             estadoFinanciero: "PAGO",
-            origen: contexto.prestamoDesdeBodegaPrincipal
-              ? "PAGO_BODEGA_PRINCIPAL"
-              : "PRESTAMO_SEDE",
-            observacion: destinoSoloInventario
+            origen: trasladoIphone
+              ? "BODEGA_IPHONE"
+              : contexto.prestamoDesdeBodegaPrincipal
+                ? "PAGO_BODEGA_PRINCIPAL"
+                : "PRESTAMO_SEDE",
+            observacion: retirarInventarioStand
               ? `Pago aprobado en lote por ${sedeAcreedoraNombre}. Total lote: ${total}. Inventario del stand retirado por pago.`
               : `Pago aprobado en lote por ${sedeAcreedoraNombre}. Total lote: ${total}.`,
           },
         });
+        if (trasladoIphone) {
+          const actor = { id: user.id, nombre: user.perfilNombre || user.nombre };
+          await agregarEventoIphone(tx, trasladoIphone.equipoId, "PAGO_SEDE", actor, {
+            prestamoId: prestamo.id, sedeId: prestamo.sedeDestinoId, valor: Number(prestamo.montoPago),
+          });
+        }
       }
     }, {
       maxWait: 15_000,
@@ -526,6 +553,9 @@ export async function POST(req: Request) {
       cantidad: contextos.length,
     });
   } catch (error) {
+    if (error instanceof CobroSedeIphoneModificadoError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     console.error("ERROR APROBAR PAGO LOTE:", error);
 
     if (error instanceof PagoLoteYaProcesadoError) {

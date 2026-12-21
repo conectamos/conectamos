@@ -171,6 +171,9 @@ function apiProbe(user = administrator, fail = false) {
     "next/server": { NextResponse: { json: (body, options) => Response.json(body, options) } },
     "@/lib/prisma": { __esModule: true, default: prisma }, "@/lib/auth": { getSessionUser: async () => user },
     "@/lib/access-control": loadPure("lib/access-control.ts"), "@/lib/prestamos": loadPure("lib/prestamos.ts"),
+    "@/lib/bodega-iphone-access": { puedeGestionarBodegaIphone: () => false },
+    "@/lib/bodega-iphone-data": { obtenerTrasladosIphone: async () => [] },
+    "@/lib/bodega-iphone-logistica": { NOMBRE_BODEGA_IPHONE: "BODEGA IPHONE" },
   };
   new Function("require", "module", "exports", "console", compile(source(API)))(name => { assert.ok(name in imports, `Import de API inesperado: ${name}`); return imports[name]; }, loaded, loaded.exports, { error() {} });
   return { calls, get: params => loaded.exports.GET(new Request(`http://qa.local/api/alertas/prestamos?${params}`)) };

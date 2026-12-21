@@ -177,6 +177,8 @@ function paymentProbe(options = {}, user = admin) {
     "@/lib/prisma": { __esModule: true, default: db.prisma },
     "@/lib/auth": { getSessionUser: async () => user },
     "@/lib/access-control": access, "@/lib/prestamos": prestamos,
+    "@/lib/bodega-iphone-data": options.iphoneData ?? {},
+    "@/lib/bodega-iphone-domain": { IPHONE_ANGIE: "IPHONE ANGIE" },
   });
   return { ...db, pay: (id = 10, extra = {}) => POST(new Request("https://qa.test/api/inventario/pagar-deuda", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, ...extra }) })) };
 }

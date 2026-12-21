@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { obtenerTrasladoIphonePorInventario } from "@/lib/bodega-iphone-data";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeEliminarRegistros } from "@/lib/access-control";
@@ -117,6 +118,11 @@ export async function POST(req: Request) {
     const bloqueados: string[] = [];
 
     for (const item of items) {
+      if (await obtenerTrasladoIphonePorInventario(prisma, item.id)) {
+        bloqueados.push(`${item.imei}: tiene historial en Bodega iPhone`);
+        continue;
+      }
+
       const estadoActual = String(item.estadoActual || "").trim().toUpperCase();
 
       if (item.ventas.length > 0 || estadoActual === "VENDIDO") {

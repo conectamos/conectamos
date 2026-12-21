@@ -2,6 +2,12 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { esRolBodega, puedeAccederModulosOperativos } from "@/lib/access-control";
+import { agregarEventoIphone } from "@/lib/bodega-iphone-data";
+import {
+  bloquearInventariosParaCobroIphone,
+  CobroSedeIphoneModificadoError,
+  obtenerTrasladoIphoneParaCobro,
+} from "@/lib/bodega-iphone-cobro";
 import {
   etiquetaSedeAcreedora,
   esDeudaEntreSedes,
@@ -105,7 +111,8 @@ export async function POST(req: Request) {
       );
     }
 
-    if (!esDeudaEntreSedes(equipoDestino.deboA)) {
+    const trasladoIphone = await obtenerTrasladoIphoneParaCobro(prisma, prestamo.id, equipoDestino);
+    if (!trasladoIphone && !esDeudaEntreSedes(equipoDestino.deboA)) {
       return NextResponse.json(
         {
           error:
@@ -126,7 +133,7 @@ export async function POST(req: Request) {
       },
     });
     const nombresSede = new Map(sedes.map((sede) => [sede.id, sede.nombre]));
-    const sedeOrigenNombre = etiquetaSedeAcreedora(
+    const sedeOrigenNombre = trasladoIphone ? "Bodega iPhone" : etiquetaSedeAcreedora(
       prestamo.sedeOrigenId,
       nombresSede.get(prestamo.sedeOrigenId)
     );
@@ -136,14 +143,21 @@ export async function POST(req: Request) {
     );
 
     await prisma.$transaction(async (tx) => {
-      await tx.prestamoSede.update({
-        where: { id: prestamo.id },
-        data: {
-          estado: "PAGO_PENDIENTE_APROBACION",
-          montoPago: prestamo.costo,
-          fechaSolicitudPago: new Date(),
-        },
-      });
+      const data = {
+        estado: "PAGO_PENDIENTE_APROBACION",
+        montoPago: prestamo.costo,
+        fechaSolicitudPago: new Date(),
+      };
+      if (trasladoIphone) {
+        await bloquearInventariosParaCobroIphone(tx, [equipoDestino.id]);
+        const cambio = await tx.prestamoSede.updateMany({
+          where: { id: prestamo.id, estado: "APROBADO" },
+          data,
+        });
+        if (cambio.count !== 1) throw new CobroSedeIphoneModificadoError();
+      } else {
+        await tx.prestamoSede.update({ where: { id: prestamo.id }, data });
+      }
 
       const movimientoPendiente = await tx.movimientoCajaSede.findFirst({
         where: {
@@ -186,10 +200,16 @@ export async function POST(req: Request) {
           sedeId: prestamo.sedeDestinoId,
           deboA: equipoDestino.deboA,
           estadoFinanciero: "DEUDA",
-          origen: "PRESTAMO",
+          origen: trasladoIphone ? "BODEGA_IPHONE" : "PRESTAMO",
           observacion: `${sedeDestinoNombre} solicita pagar a ${sedeOrigenNombre}. Prestamo #${prestamo.id}.`,
         },
       });
+      if (trasladoIphone) {
+        const actor = { id: user.id, nombre: user.perfilNombre || user.nombre };
+        await agregarEventoIphone(tx, trasladoIphone.equipoId, "SOLICITUD_PAGO_SEDE", actor, {
+          prestamoId: prestamo.id, sedeId: prestamo.sedeDestinoId, valor: prestamo.costo,
+        });
+      }
     });
 
     return NextResponse.json({
@@ -198,6 +218,9 @@ export async function POST(req: Request) {
       valorSolicitado: prestamo.costo,
     });
   } catch (error) {
+    if (error instanceof CobroSedeIphoneModificadoError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     console.error("ERROR SOLICITAR PAGO PRESTAMO:", error);
     return NextResponse.json(
       { error: "Error interno al solicitar pago" },

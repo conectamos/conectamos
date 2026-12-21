@@ -133,6 +133,7 @@ function pageProbe(initialState = {}, responses = {}, exportOptions = {}) {
   const Page = loadTypeScript(path, {
     react: hooks, "next/link": linkComponent,
     "@/lib/prestamos": prestamos, "@/lib/sedes": sedes, "@/lib/product-types": productTypes,
+    "@/lib/access-control": access,
     "@/lib/use-live-refresh": { useLiveRefresh: (_callback, options) => { calls.push({ name: "refresh", options }); } },
     "@/app/dashboard/_components/operations-dashboard": { DashboardSidebar: () => null },
     "@/app/dashboard/_components/dashboard-icon": nullComponent, "@/app/dashboard/_components/logout-button": nullComponent,
@@ -857,6 +858,9 @@ function apiProbe(user, options = {}) {
     "@/lib/access-control": access, "@/lib/prestamos": prestamos, "@/lib/sedes": sedes, "@/lib/product-types": productTypes,
     "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: record("ensure-schema", undefined) }, "@/lib/siigo": {},
     "@/lib/inventory-intake-registration": {},
+    "@/lib/bodega-iphone-logistica": { procesarPrestamoIphone: async () => null, NOMBRE_BODEGA_IPHONE: "BODEGA IPHONE" },
+    "@/lib/bodega-iphone-data": { obtenerTrasladoIphonePorInventario: async () => null },
+    "@/lib/bodega-iphone-domain": { IphoneError: Error, IPHONE_ANGIE: "IPHONE ANGIE" },
     "@/lib/inventory-intake-access": intakeAccess,
     "@/lib/inventory-intake-policy": { consultarPermisoIngresoSede: async () => false, leerIngresoDirectoSede: async () => false },
     "@/lib/active-operational-entities": loadTypeScript("lib/active-operational-entities.ts"),

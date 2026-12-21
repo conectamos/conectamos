@@ -840,6 +840,7 @@ export default function OperationsDashboard({
   esSupervisor,
   financial,
   financialAvailable = true,
+  iphoneNavigation,
   navigationItems,
   operational,
   operationalAvailable = true,
@@ -871,6 +872,7 @@ export default function OperationsDashboard({
   esSupervisor: boolean;
   financial: FinancialSummary | null;
   financialAvailable?: boolean;
+  iphoneNavigation?: NavigationItem;
   navigationItems: NavigationItem[];
   operational: DashboardOperationalSummary;
   operationalAvailable?: boolean;
@@ -932,6 +934,7 @@ export default function OperationsDashboard({
       icon: "inventory",
       links: [
         ...(esAdmin ? [{ href: "/inventario-principal", label: "Bodega principal" }] : []),
+        ...(iphoneNavigation ? [iphoneNavigation] : []),
         { href: "/inventario/historial", label: "Historial IMEI" },
         { href: "/prestamos/nuevo", label: "Nuevo préstamo" },
         { href: "/dashboard/deuda-sedes", label: "Deuda entre sedes" },
@@ -1170,6 +1173,7 @@ export default function OperationsDashboard({
   const quickActions = [...roleQuickActions, ...payJoyExtensionLinks];
   const visibleNavigation = [
     ...navigationItems,
+    ...(iphoneNavigation ? [iphoneNavigation] : []),
     ...crmNavigation.filter((link) => !navigationItems.some((item) => item.href === link.href)),
     ...(canManageInvoices ? [obligationsNavigation] : []),
   ].filter((item) => item.href !== "/vendedor/payjoy/extensiones" && (canAccessCierre || item.href !== "/cierre"));
