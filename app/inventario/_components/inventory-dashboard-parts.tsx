@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Fragment, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_components/dashboard-icon";
+import { etiquetaAcreedorIphone } from "@/lib/bodega-iphone-domain";
 import { formatoNumero, formatoPesos } from "@/lib/monthly-reports-view";
 import { etiquetaEstadoInventario } from "@/lib/prestamos";
 import { vistaFacturaInventario } from "@/lib/inventory-invoice-view";
@@ -99,7 +100,7 @@ export function InventoryRow({ item, selected, onSelect, expanded, onToggle, des
   const primaryActions = [actions.find(action => action.key === "historial"), operationalAction, actions.find(action => action.key === "editar")].filter((action): action is InventoryAction => Boolean(action));
   const debt = variant === "debt";
   const creditorName = item.acreedorNombre ?? item.deboA;
-  const creditorLabel = creditorName?.trim() ? creditorName : "Sin acreedor";
+  const creditorLabel = creditorName?.trim() ? etiquetaAcreedorIphone(creditorName) : "Sin acreedor";
   const factura = vistaFacturaInventario(item.facturaStand);
 
   function closeMenu() {
@@ -183,7 +184,7 @@ export function InventoryRow({ item, selected, onSelect, expanded, onToggle, des
       </td>
       <td className={`${styles.costCell} ${item.costo < 0 ? styles.negative : ""}`} data-label="Costo">{formatoPesos(item.costo)}</td>
       <td className={styles.sedeCell} data-label="Sede">{item.sede?.nombre ?? "Sede sin configurar"}</td>
-      {!debt && <td className={styles.creditorCell} data-label="Acreedor">{item.deboA ?? "-"}</td>}
+      {!debt && <td className={styles.creditorCell} data-label="Acreedor">{etiquetaAcreedorIphone(item.deboA ?? "-")}</td>}
       <td className={styles.stateCell} data-label={debt ? "Estado / Financiero" : "Estado"}><span className={`${styles.badge} ${stateAlert ? styles.alertBadge : ""}`}>{etiquetaEstadoInventario(item.estadoActual)}</span>{debt && <span className={`${styles.badge} ${normalizedFinancialState === "DEUDA" ? styles.alertBadge : ""}`}>{item.estadoFinanciero ?? "-"}</span>}</td>
       {!debt && <td className={styles.financialCell} data-label="Financiero"><span className={`${styles.badge} ${normalizedFinancialState === "DEUDA" ? styles.alertBadge : ""}`}>{item.estadoFinanciero ?? "-"}</span></td>}
       <td className={styles.invoiceCell} data-label="Factura">

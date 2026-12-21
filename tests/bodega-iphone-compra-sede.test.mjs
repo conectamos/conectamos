@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { crearBaseIphone, iphoneAdmin, iphoneOperadorSede } from "./helpers/bodega-iphone-db.mjs";
+import { crearBaseIphone, iphoneOperadorSede } from "./helpers/bodega-iphone-db.mjs";
 
 const ruta = "app/api/bodega-iphone/route.ts";
 const url = "http://qa.local/api/bodega-iphone";
@@ -51,6 +51,13 @@ test("el proveedor de compra permanece visible y los pagos a proveedor y entre s
   assert.equal(comprado.saldo, 900000);
   assert.equal(comprado.porRecuperar, 0);
 
+  const inventarioPrivado = db.load(ruta, iphoneOperadorSede);
+  for (const consulta of ["", "?proveedores=1", `?historial=${id}`]) {
+    const respuesta = await inventarioPrivado.GET(new Request(url + consulta));
+    assert.equal(respuesta.status, 403);
+    assert.doesNotMatch(await respuesta.text(), /Mayorista de prueba/);
+  }
+
   const envio = await post(api, { accion: "enviar", ids: [id], sedeId: 2 });
   assert.equal(envio.status, 200);
   const [prestamoId] = envio.body.prestamoIds;
@@ -69,16 +76,46 @@ test("el proveedor de compra permanece visible y los pagos a proveedor y entre s
 
   const sedeRecibe = db.load("app/api/prestamos/aprobar/route.ts", iphoneOperadorSede);
   assert.equal((await post(sedeRecibe, { id: prestamoId })).status, 200);
+  assert.equal((await post(sedeRecibe, { id: prestamoId })).status, 409);
   const [enSede] = await items(api);
   assert.equal(enSede.proveedor, proveedor.nombre);
   assert.equal(enSede.porRecuperar, 1200000);
   assert.equal(enSede.puedeRegresar, true);
   const [filaSede] = (await db.pg.query(`
-    SELECT i.imei, i."deboA", i."estadoFinanciero", t."prestamoId"
+    SELECT i.id, i.imei, i."deboA", i."estadoFinanciero", t."prestamoId"
     FROM "InventarioSede" i JOIN "BodegaIphoneTraslado" t ON t."inventarioSedeId" = i.id
     WHERE t."equipoId" = $1
   `, [id])).rows;
-  assert.deepEqual(filaSede, { imei, deboA: "IPHONE ANGIE", estadoFinanciero: "DEUDA", prestamoId });
+  assert.deepEqual(filaSede, { id: filaSede.id, imei, deboA: "IPHONE ANGIE", estadoFinanciero: "DEUDA", prestamoId });
+  const inventarioSede = await db.load("app/api/inventario/listado/route.ts", iphoneOperadorSede).GET();
+  assert.equal(inventarioSede.status, 200);
+  const equiposSede = await inventarioSede.json();
+  assert.equal(equiposSede.length, 1);
+  const [equipoSede] = equiposSede;
+  assert.equal(equipoSede.imei, imei);
+  assert.equal(equipoSede.distribuidor, "IPHONE ANGIE");
+  assert.equal(equipoSede.deboA, "IPHONE ANGIE");
+  assert.doesNotMatch(JSON.stringify(equiposSede), /Mayorista de prueba/);
+
+  const prestamosSede = await db.load("app/api/prestamos/route.ts", iphoneOperadorSede).GET(new Request("http://qa.local/api/prestamos"));
+  assert.equal(prestamosSede.status, 200);
+  const listaSede = await prestamosSede.json();
+  assert.equal(listaSede.length, 1);
+  assert.equal(listaSede[0].id, prestamoId);
+  assert.equal(listaSede[0].deboAActual, "IPHONE ANGIE");
+  assert.doesNotMatch(JSON.stringify(listaSede), /Mayorista de prueba/);
+
+  const recepciones = (await db.pg.query(`
+    SELECT e.detalle->>'prestamoId' AS "prestamoId", e.detalle->>'inventarioSedeId' AS "inventarioSedeId",
+      m.imei, m."sedeId", m."deboA"
+    FROM "BodegaIphoneEvento" e
+    JOIN "MovimientoInventario" m ON m.id = (e.detalle->>'movimientoInventarioId')::integer
+    WHERE e."equipoId" = $1 AND e.tipo = 'PRESTAMO_RECIBIDO' AND m."tipoMovimiento" = 'PRESTAMO_RECIBIDO'
+  `, [id])).rows;
+  assert.deepEqual(recepciones, [{
+    prestamoId: String(prestamoId), inventarioSedeId: String(filaSede.id), imei,
+    sedeId: iphoneOperadorSede.sedeId, deboA: "IPHONE ANGIE",
+  }]);
 
   const abono = {
     accion: "pagar", clave: "abono-mayorista-qa", pagos: [{ id, valor: 250000 }],

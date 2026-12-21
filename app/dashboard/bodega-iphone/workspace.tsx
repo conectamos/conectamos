@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_components/dashboard-icon";
-import { InventoryMetric } from "@/app/inventario/_components/inventory-dashboard-parts";
 import { LIMITE_LOTE_IPHONE, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
 import { formatoNumero, formatoPesos } from "@/lib/monthly-reports-view";
 import WarehouseDialog, { type SedeOption, type WarehouseAction } from "./warehouse-dialog";
-import { available, dateLabel, dueLabels, dueStatus, exportInventory, financialLabels, iphoneRequest, physicalLabels } from "./warehouse-view";
+import {
+  available, dateLabel, dueLabels, dueStatus, exportInventory, financialLabels, iphoneRequest,
+  physicalLabels, purchaseSupplierLabel,
+} from "./warehouse-view";
 import styles from "./warehouse.module.css";
 
 type WarehouseData = { items: IphoneItem[]; sedes: SedeOption[]; proveedores: IphoneProveedor[]; hoy: string };
@@ -17,34 +19,70 @@ const emptyFilters: Filters = { query: "", condition: "", color: "", site: "", f
 const perPage = 25;
 const sum = (items: IphoneItem[], key: "costo" | "saldo" | "pagado" | "porRecuperar") => items.reduce((value, item) => value + item[key], 0);
 
+function SectionHeading({ icon, title, description, id }: {
+  icon: DashboardIconName; title: string; description: string; id?: string;
+}) {
+  return <div className={styles.sectionHeading}>
+    <span className={styles.sectionIcon}><DashboardIcon name={icon} /></span>
+    <div><h2 id={id}>{title}</h2><p>{description}</p></div>
+  </div>;
+}
+
 function WarehouseSummary({ items, today }: { items: IphoneItem[]; today: string }) {
   const stock = items.filter(available);
-  const metrics: { label: string; icon: DashboardIconName; value: number; money?: boolean; alert?: boolean; detail?: string }[] = [
-    { label: "Equipos disponibles", icon: "inventory", value: stock.length },
-    { label: "Valor de inventario disponible", icon: "cash", value: sum(stock, "costo"), money: true },
-    { label: "Nuevos disponibles", icon: "inventory", value: stock.filter((item) => item.condicion === "NUEVO").length },
-    { label: "Usados disponibles", icon: "inventory", value: stock.filter((item) => item.condicion === "USADO").length },
-    { label: "CPO disponibles", icon: "inventory", value: stock.filter((item) => item.condicion === "CPO").length },
-    { label: "Pendiente con proveedores", icon: "wallet", value: sum(items, "saldo"), money: true },
-    { label: "Pagado a proveedores", icon: "check", value: sum(items, "pagado"), money: true },
-    { label: "Deudas vencidas", icon: "warning", value: items.filter((item) => dueStatus(item, today) === "vencida").length, alert: true },
-    { label: "Deudas por vencer en 5 días", icon: "clock", value: items.filter((item) => dueStatus(item, today) === "proxima").length },
-    { label: "Equipos enviados a sedes", icon: "send", value: items.filter((item) => item.enviado).length },
-    { label: "Por recuperar de las sedes", icon: "receivable", value: sum(items, "porRecuperar"), money: true, detail: "COP · iPhone Angie" },
+  const pending = items.filter((item) => item.saldo > 0);
+  const overdue = pending.filter((item) => dueStatus(item, today) === "vencida");
+  const dueSoon = pending.filter((item) => dueStatus(item, today) === "proxima");
+  const suppliers = [
+    { label: "Pendiente", value: sum(items, "saldo"), count: pending.length, tone: "pending" },
+    { label: "Pagado", value: sum(items, "pagado"), tone: "neutral" },
+    { label: "Vencidas", value: sum(overdue, "saldo"), count: overdue.length, tone: "overdue" },
+    { label: "Vencen en 5 días", value: sum(dueSoon, "saldo"), count: dueSoon.length, tone: "upcoming" },
   ];
   return (
     <section className={styles.metrics} aria-label="Indicadores de Bodega iPhone">
-      {metrics.map((metric) => <InventoryMetric key={metric.label} icon={metric.icon} label={metric.label}
-        value={metric.value} detail={metric.detail} financial={metric.money} alert={metric.alert && metric.value > 0} />)}
+      <article>
+        <SectionHeading icon="inventory" title="Inventario disponible" description="Equipos listos para enviar" />
+        <dl className={styles.stockValues}>
+          <div><dt>Equipos</dt><dd>{formatoNumero(stock.length)}</dd></div>
+          <div><dt>Valor del inventario</dt><dd>{formatoPesos(sum(stock, "costo"))}</dd></div>
+        </dl>
+        <dl className={styles.stockBreakdown}>
+          <div><dt>Nuevos</dt><dd>{formatoNumero(stock.filter((item) => item.condicion === "NUEVO").length)}</dd></div>
+          <div><dt>Usados</dt><dd>{formatoNumero(stock.filter((item) => item.condicion === "USADO").length)}</dd></div>
+          <div><dt>CPO</dt><dd>{formatoNumero(stock.filter((item) => item.condicion === "CPO").length)}</dd></div>
+        </dl>
+      </article>
+      <article>
+        <SectionHeading icon="wallet" title="Deuda con proveedores" description="Pagos de las compras de equipos" />
+        <dl className={styles.supplierTotals}>
+          {suppliers.map(({ label, value, count, tone }) => <div key={label} data-tone={tone}>
+            <dt>{label}</dt>
+            <dd>{formatoPesos(value)}</dd>
+            {count !== undefined && <dd className={styles.summaryCount}>{formatoNumero(count)} <span className={styles.srOnly}>equipos</span></dd>}
+          </div>)}
+        </dl>
+      </article>
+      <article>
+        <SectionHeading icon="store" title="Envíos a sedes" description="Despachos y saldos por cobrar" />
+        <dl className={styles.shipmentTotals}>
+          <div><dt><DashboardIcon name="send" /> Equipos enviados</dt><dd>{formatoNumero(items.filter((item) => item.enviado).length)}</dd></div>
+          <div><dt><DashboardIcon name="receivable" /> Por recuperar de las sedes</dt><dd>{formatoPesos(sum(items, "porRecuperar"))}</dd></div>
+        </dl>
+        <p className={styles.shipmentNote}>iPhone Angie · El cobro a la sede se activa cuando recibe el equipo.</p>
+      </article>
     </section>
   );
 }
 
-function FilterPanel({ filters, items, sedes, update, clear }: {
+function FilterPanel({ filters, items, sedes, update, clear, exportControl }: {
   filters: Filters; items: IphoneItem[]; sedes: SedeOption[];
   update: (key: keyof Filters, value: string) => void; clear: () => void;
+  exportControl: ReactNode;
 }) {
+  const [more, setMore] = useState(false);
   const active = Object.values(filters).some(Boolean);
+  const extraCount = [filters.color, filters.due, filters.from, filters.to].filter(Boolean).length;
   const colors = [...new Set(items.map((item) => item.color))].sort((a, b) => a.localeCompare(b, "es"));
   const sites = new Map(sedes.map((sede) => [sede.id, sede.nombre]));
   for (const item of items) {
@@ -52,32 +90,44 @@ function FilterPanel({ filters, items, sedes, update, clear }: {
   }
 
   return (
-    <div className={styles.filters} role="group" aria-label="Filtros de inventario">
-      <label className={styles.search}>Buscar equipo
-        <span><DashboardIcon name="search" /><input type="search" placeholder="IMEI o referencia" value={filters.query}
-          onChange={(event) => update("query", event.target.value)} /></span>
-      </label>
-      <label>Condición<select value={filters.condition} onChange={(event) => update("condition", event.target.value)}>
-        <option value="">Todas</option><option value="NUEVO">Nuevo</option><option value="USADO">Usado</option><option value="CPO">CPO</option>
-      </select></label>
-      <label>Color<select value={filters.color} onChange={(event) => update("color", event.target.value)}>
-        <option value="">Todos</option>{colors.map((color) => <option key={color}>{color}</option>)}
-      </select></label>
-      <label>Sede<select value={filters.site} onChange={(event) => update("site", event.target.value)}>
-        <option value="">Todas</option><option value="bodega">Bodega iPhone</option>
-        {[...sites].sort((a, b) => a[1].localeCompare(b[1], "es")).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-      </select></label>
-      <label>Estado financiero<select value={filters.financial} onChange={(event) => update("financial", event.target.value)}>
-        <option value="">Todos</option>{Object.entries(financialLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-      </select></label>
-      <label>Vencimiento<select value={filters.due} onChange={(event) => update("due", event.target.value)}>
-        <option value="">Todos</option>{Object.entries(dueLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-      </select></label>
-      <label>Vence desde<input type="date" value={filters.from} max={filters.to || undefined}
-        onChange={(event) => update("from", event.target.value)} /></label>
-      <label>Vence hasta<input type="date" value={filters.to} min={filters.from || undefined}
-        onChange={(event) => update("to", event.target.value)} /></label>
-      {active && <button type="button" className={styles.button} onClick={clear}>Limpiar filtros</button>}
+    <div className={styles.filterPanel} role="group" aria-label="Filtros de inventario">
+      <div className={styles.filters}>
+        <label className={styles.search}>
+          <span className={styles.srOnly}>Buscar por IMEI o referencia</span>
+          <span className={styles.searchInput}>
+            <DashboardIcon name="search" />
+            <input type="search" placeholder="Buscar por IMEI o referencia" value={filters.query}
+              onChange={(event) => update("query", event.target.value)} />
+          </span>
+        </label>
+        <label><span className={styles.srOnly}>Condición</span><select value={filters.condition} onChange={(event) => update("condition", event.target.value)}>
+          <option value="">Condición</option><option value="NUEVO">Nuevo</option><option value="USADO">Usado</option><option value="CPO">CPO</option>
+        </select></label>
+        <label><span className={styles.srOnly}>Sede</span><select value={filters.site} onChange={(event) => update("site", event.target.value)}>
+          <option value="">Sede</option><option value="bodega">Bodega iPhone</option>
+          {[...sites].sort((a, b) => a[1].localeCompare(b[1], "es")).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select></label>
+        <label><span className={styles.srOnly}>Pago al proveedor</span><select value={filters.financial} onChange={(event) => update("financial", event.target.value)}>
+          <option value="">Pago al proveedor</option>{Object.entries(financialLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select></label>
+        <button type="button" className={styles.button} aria-expanded={more} aria-controls="iphone-extra-filters" onClick={() => setMore(!more)}>
+          Más filtros{extraCount > 0 && ` (${extraCount})`} <DashboardIcon name="chevron" />
+        </button>
+        {exportControl}
+      </div>
+      <div className={styles.extraFilters} id="iphone-extra-filters" hidden={!more}>
+        <label>Color<select value={filters.color} onChange={(event) => update("color", event.target.value)}>
+          <option value="">Todos</option>{colors.map((color) => <option key={color}>{color}</option>)}
+        </select></label>
+        <label>Vencimiento<select value={filters.due} onChange={(event) => update("due", event.target.value)}>
+          <option value="">Todos</option>{Object.entries(dueLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select></label>
+        <label>Vence desde<input type="date" value={filters.from} max={filters.to || undefined}
+          onChange={(event) => update("from", event.target.value)} /></label>
+        <label>Vence hasta<input type="date" value={filters.to} min={filters.from || undefined}
+          onChange={(event) => update("to", event.target.value)} /></label>
+      </div>
+      {active && <div className={styles.filterReset}><button type="button" className={styles.textButton} onClick={clear}>Limpiar filtros</button></div>}
     </div>
   );
 }
@@ -111,7 +161,9 @@ export default function IphoneWarehouse() {
   useEffect(() => {
     const controller = new AbortController();
     void iphoneRequest<WarehouseData>({ signal: controller.signal }, showArchived ? "?archivados=1" : "")
-      .then((data) => setResult({ data }))
+      .then((data) => {
+        if (!controller.signal.aborted) setResult({ data });
+      })
       .catch((error: Error) => {
         if (!controller.signal.aborted) setResult({ error: error.message });
       });
@@ -131,7 +183,7 @@ export default function IphoneWarehouse() {
   }
 
   function toggleArchived() {
-    setShowArchived(!showArchived);
+    setShowArchived((current) => !current);
     setResult(null);
     setExportError("");
     changeFilters(emptyFilters);
@@ -186,7 +238,10 @@ export default function IphoneWarehouse() {
   return (
     <div className={styles.workspace}>
       <header className={styles.heading}>
-        <h1>Bodega iPhone</h1>
+        <div className={styles.headingIntro}>
+          <span className={styles.sectionIcon}><DashboardIcon name="inventory" /></span>
+          <div><h1>Bodega iPhone</h1><p>Inventario, compras y envíos de equipos iPhone.</p></div>
+        </div>
         <div className={styles.headerActions}>
           <button type="button" className={styles.button} aria-pressed={showArchived} onClick={toggleArchived}>
             Equipos eliminados
@@ -206,20 +261,22 @@ export default function IphoneWarehouse() {
         <WarehouseSummary items={activeItems} today={data.hoy} />
         <section className={styles.inventory} aria-labelledby="iphone-inventory-title">
           <div className={styles.listHeader}>
-            <div><h2 id="iphone-inventory-title">{showArchived ? "Equipos eliminados" : "Inventario"}</h2><p>{formatoNumero(filtered.length)} equipos</p></div>
-            <button type="button" className={styles.button} disabled={filtered.length === 0 || exporting} onClick={() => void download()}>
-              <DashboardIcon name="download" /> {exporting ? "Exportando…" : checked.length > 0 ? "Exportar selección" : "Exportar a Excel"}
-            </button>
+            <SectionHeading id="iphone-inventory-title" icon="catalog" title={showArchived ? "Equipos eliminados" : "Inventario"}
+              description={showArchived ? "Consulta el historial de cada equipo o restáuralo al inventario." : "Equipos iPhone por condición, ubicación y estado de compra."} />
           </div>
           {exportError && <p className={styles.error} role="alert">{exportError}</p>}
           <FilterPanel filters={filters} items={inventory} sedes={data.sedes}
-            update={(key, value) => changeFilters({ ...filters, [key]: value })} clear={() => changeFilters(emptyFilters)} />
-          {checked.length > 0 && <div className={styles.selection}>
+            update={(key, value) => changeFilters({ ...filters, [key]: value })} clear={() => changeFilters(emptyFilters)}
+            exportControl={<button type="button" className={`${styles.button} ${styles.exportButton}`}
+              disabled={filtered.length === 0 || exporting} onClick={() => void download()}>
+              <DashboardIcon name="download" /> {exporting ? "Exportando…" : checked.length > 0 ? "Exportar selección" : "Exportar a Excel"}
+            </button>} />
+          {!showArchived && checked.length > 0 && <div className={styles.selection}>
             <strong>{formatoNumero(checked.length)} seleccionados</strong>
             <button type="button" className={styles.button} disabled={exceedsLimit || !checked.every(available) || data.sedes.length === 0}
               onClick={() => setAction({ type: "dispatch", items: checked })}><DashboardIcon name="send" /> Enviar a sede</button>
             <button type="button" className={styles.button} disabled={exceedsLimit || !allHaveBalance || !oneSupplier}
-              onClick={() => setAction({ type: "payment", items: checked })}><DashboardIcon name="wallet" /> Registrar pago</button>
+              onClick={() => setAction({ type: "payment", items: checked })}><DashboardIcon name="wallet" /> Pagar al proveedor</button>
             <button type="button" className={styles.textButton} onClick={() => setSelection(new Set())}>Limpiar selección</button>
             {exceedsLimit && <span>Puedes enviar o pagar hasta {LIMITE_LOTE_IPHONE} equipos por operación.</span>}
             {!checked.every(available) && <span>Selecciona solo equipos en bodega para enviarlos.</span>}
@@ -233,66 +290,81 @@ export default function IphoneWarehouse() {
             <div className={styles.tableRegion} tabIndex={0} role="region" aria-label="Tabla de equipos">
               <table className={styles.table}>
                 <thead><tr>
-                  {!showArchived && <th scope="col"><label className={styles.checkboxControl}>
+                  {!showArchived && <th scope="col" className={styles.selectionColumn}><label className={styles.checkboxControl}>
                     <input type="checkbox" checked={allPageChecked} onChange={togglePage} aria-label="Seleccionar equipos de esta página" />
                   </label></th>}
-                  <th scope="col">Equipo / IMEI</th><th scope="col">Condición</th><th scope="col">Color</th>
-                  <th scope="col" className={styles.numeric}>Costo</th>
-                  <th scope="col">Estado físico</th><th scope="col">Proveedor de compra</th>
-                  <th scope="col">Por recuperar de sede (COP)</th><th scope="col">Acciones</th>
+                  <th scope="col">Referencia</th><th scope="col">IMEI</th>
+                  <th scope="col">Condición y batería</th><th scope="col">Color</th>
+                  <th scope="col">Ubicación / sede</th><th scope="col">Proveedor de compra</th>
+                  <th scope="col">Pago al proveedor</th><th scope="col">Vencimiento</th>
+                  <th scope="col" className={styles.receivable}>Por recuperar de sede</th><th scope="col">Acciones</th>
                 </tr></thead>
                 <tbody>{rows.map((item) => {
                   const due = dueStatus(item, data.hoy);
+                  const canPay = !item.archivado && item.saldo > 0;
+                  const hasMoreActions = available(item) || canPay || item.puedeRegresar || item.puedeEliminar || item.archivado;
                   return <tr key={item.id} data-selected={selection.has(item.id) || undefined}>
-                    {!showArchived && <td><label className={styles.checkboxControl}>
+                    {!showArchived && <td className={styles.selectionColumn}><label className={styles.checkboxControl}>
                       <input type="checkbox" checked={selection.has(item.id)} onChange={() => toggleItem(item.id)} aria-label={`Seleccionar ${item.imei}`} />
                     </label></td>}
                     <th scope="row">
-                      <strong>{item.referencia} · {item.capacidad}</strong>
-                      <code>{item.imei}</code>
-                      {item.fechaIngreso && <small><time dateTime={item.fechaIngreso}>{dateLabel(item.fechaIngreso)}</time></small>}
+                      <strong>{item.referencia}</strong>
+                      <small>{item.capacidad} · {formatoPesos(item.costo)}</small>
                     </th>
-                    <td>{item.condicion}<small>{item.bateria == null ? "Sin batería registrada" : `${item.bateria} % de batería`}</small></td>
+                    <td><code className={styles.imei}>{item.imei}</code>
+                      {item.fechaIngreso && <small>Ingreso <time dateTime={item.fechaIngreso}>{dateLabel(item.fechaIngreso)}</time></small>}
+                    </td>
+                    <td><span className={styles.badge} data-condition={item.condicion}>{item.condicion === "CPO" ? "CPO" : item.condicion === "NUEVO" ? "Nuevo" : "Usado"}</span>
+                      <small>{item.bateria == null ? "Sin registrar" : `${item.bateria} %`}</small>
+                    </td>
                     <td>{item.color}</td>
-                    <td className={styles.numeric}>{formatoPesos(item.costo)}</td>
-                    <td><strong>{item.archivado ? "Eliminado" : physicalLabels[item.estadoFisico]}</strong><small>{item.sedeNombre || "Bodega iPhone"}</small></td>
-                    <td>
-                      <strong className={styles.supplierName}>{item.proveedor ?? "Sin registrar"}</strong>
-                      <small>{financialLabels[item.estadoFinanciero]}{item.saldo > 0 && ` · Saldo ${formatoPesos(item.saldo)}`}</small>
-                      {item.fechaDeuda && <small>Fecha de deuda · <time dateTime={item.fechaDeuda}>{dateLabel(item.fechaDeuda)}</time></small>}
-                      {item.vencimiento && <div className={styles.dueRow}>
-                        <span className={styles.badge} data-due={due}>{dueLabels[due]}</span>
-                        <time dateTime={item.vencimiento}>Vence {dateLabel(item.vencimiento)}</time>
-                      </div>}
+                    <td><div className={styles.location}><DashboardIcon name="pin" /><div>
+                      <strong>{item.sedeNombre || "Bodega iPhone"}</strong>
+                      {(item.archivado || item.estadoFisico !== "DISPONIBLE") && <small>{item.archivado ? "Eliminado" : physicalLabels[item.estadoFisico]}</small>}
+                    </div></div></td>
+                    <td className={styles.supplierName}>{purchaseSupplierLabel(item.proveedor)}</td>
+                    <td><span className={styles.badge} data-payment={item.estadoFinanciero}>{financialLabels[item.estadoFinanciero]}</span>
+                      {item.saldo > 0 && <small>Saldo {formatoPesos(item.saldo)}</small>}
+                      {item.fechaDeuda && <small>Deuda del <time dateTime={item.fechaDeuda}>{dateLabel(item.fechaDeuda)}</time></small>}
+                    </td>
+                    <td>{item.vencimiento ? <time dateTime={item.vencimiento} className={styles.dueDate}>{dateLabel(item.vencimiento)}</time> : <small>Sin fecha</small>}
+                      {(due === "proxima" || due === "vencida") && <span className={styles.badge} data-due={due}>{dueLabels[due]}</span>}
                     </td>
                     <td className={styles.receivable}>
-                      {item.prestamoId != null && item.estadoFisico !== "PENDIENTE_RECEPCION" ? (
-                        <>
-                          <strong className={styles.numeric}>{formatoPesos(item.porRecuperar)}</strong>
-                          <small>iPhone Angie · Envío #{item.prestamoId}</small>
-                        </>
-                      ) : "—"}
+                      {item.prestamoId != null && item.estadoFisico !== "PENDIENTE_RECEPCION" ? <>
+                        <strong>{formatoPesos(item.porRecuperar)}</strong>
+                        <small>iPhone Angie · Envío #{item.prestamoId}</small>
+                      </> : "—"}
                     </td>
                     <td><div className={styles.rowActions}>
-                      <button type="button" className={styles.textButton} aria-label={`Historial de ${item.imei}`} onClick={() => setAction({ type: "history", item })}>Historial</button>
-                      {available(item) && <button type="button" className={styles.textButton} aria-label={`Editar ${item.imei}`} onClick={() => setAction({ type: "edit", item })}>Editar</button>}
-                      {!item.archivado && item.saldo > 0 && <button type="button" className={styles.textButton} aria-label={`Pagar al proveedor de ${item.imei}`} onClick={() => setAction({ type: "payment", items: [item] })}>Pagar</button>}
-                      {item.puedeRegresar && <button type="button" className={styles.textButton} aria-label={`Regresar a bodega ${item.imei}`}
-                        onClick={() => setAction({ type: "return", item })}>Regresar a bodega</button>}
-                      {item.puedeEliminar && <button type="button" className={styles.textButton} aria-label={`Eliminar ${item.imei}`}
-                        onClick={() => setAction({ type: "archive", item })}>Eliminar</button>}
-                      {item.archivado && <button type="button" className={styles.textButton} aria-label={`Restaurar ${item.imei}`}
-                        onClick={() => setAction({ type: "restore", item })}>Restaurar</button>}
+                      <button type="button" className={styles.detailButton} aria-label={`Ver detalle de ${item.imei}`}
+                        onClick={() => setAction({ type: "history", item })}>Ver detalle</button>
+                      {hasMoreActions && <details className={styles.rowMenu}>
+                        <summary aria-label={`Más acciones para ${item.imei}`}><DashboardIcon name="ellipsis" /></summary>
+                        <div>
+                          {available(item) && <button type="button" className={styles.textButton} aria-label={`Editar ${item.imei}`} onClick={() => setAction({ type: "edit", item })}>Editar</button>}
+                          {canPay && <button type="button" className={styles.textButton} aria-label={`Pagar al proveedor del equipo ${item.imei}`} onClick={() => setAction({ type: "payment", items: [item] })}>Pagar al proveedor</button>}
+                          {item.puedeRegresar && <button type="button" className={styles.textButton} aria-label={`Regresar a bodega ${item.imei}`}
+                            onClick={() => setAction({ type: "return", item })}>Regresar a bodega</button>}
+                          {item.puedeEliminar && <button type="button" className={styles.textButton} aria-label={`Eliminar ${item.imei}`}
+                            onClick={() => setAction({ type: "archive", item })}>Eliminar</button>}
+                          {item.archivado && <button type="button" className={styles.textButton} aria-label={`Restaurar ${item.imei}`}
+                            onClick={() => setAction({ type: "restore", item })}>Restaurar</button>}
+                        </div>
+                      </details>}
                     </div></td>
                   </tr>;
                 })}</tbody>
               </table>
             </div>
           )}
-          {pages > 1 && <div className={styles.pagination} aria-label="Paginación">
-            <span>Página {currentPage} de {pages}</span>
-            <button className={styles.button} disabled={currentPage === 1} type="button" onClick={() => setPage(currentPage - 1)}>Anterior</button>
-            <button className={styles.button} disabled={currentPage === pages} type="button" onClick={() => setPage(currentPage + 1)}>Siguiente</button>
+          {rows.length > 0 && <div className={styles.pagination} aria-label="Paginación">
+            <span>Mostrando {formatoNumero((currentPage - 1) * perPage + 1)}–{formatoNumero((currentPage - 1) * perPage + rows.length)} de {formatoNumero(filtered.length)} equipos</span>
+            {pages > 1 && <div className={styles.pageControls}>
+              <button className={styles.button} disabled={currentPage === 1} type="button" onClick={() => setPage(currentPage - 1)}>Anterior</button>
+              <span>Página {currentPage} de {pages}</span>
+              <button className={styles.button} disabled={currentPage === pages} type="button" onClick={() => setPage(currentPage + 1)}>Siguiente</button>
+            </div>}
           </div>}
         </section>
         {action && <WarehouseDialog action={action} today={data.hoy} sedes={data.sedes} proveedores={data.proveedores}

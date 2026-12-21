@@ -1,11 +1,15 @@
 import { useEffect, useId, useRef, useState } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
-import type { IphoneProveedor } from "@/lib/bodega-iphone-domain";
+import { esNombreIphoneAngie, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
 import { iphonePost, iphoneRequest } from "./warehouse-view";
 import styles from "./warehouse.module.css";
 
 type SupplierResponse = { proveedor: IphoneProveedor; proveedores: IphoneProveedor[] };
 type Editor = "add" | "edit" | "remove" | null;
+
+export function isPurchaseSupplierName(name: string) {
+  return !esNombreIphoneAngie(name);
+}
 
 export default function SupplierSelector({ suppliers, value, busy, required = true, onChange, onSuppliersChange, run }: {
   suppliers: IphoneProveedor[];
@@ -28,7 +32,8 @@ export default function SupplierSelector({ suppliers, value, busy, required = tr
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const selected = suppliers.find((supplier) => String(supplier.id) === value);
+  const purchaseSuppliers = suppliers.filter((supplier) => isPurchaseSupplierName(supplier.nombre));
+  const selected = purchaseSuppliers.find((supplier) => String(supplier.id) === value);
 
   useEffect(() => {
     if (editor === "add" || editor === "edit") nameInput.current?.focus();
@@ -64,6 +69,10 @@ export default function SupplierSelector({ suppliers, value, busy, required = tr
   async function save() {
     const nombre = name.trim().replace(/\s+/g, " ");
     if (!nombre || (editor !== "add" && editor !== "edit")) return;
+    if (!isPurchaseSupplierName(nombre)) {
+      setError("iPhone Angie identifica la deuda de la sede. Escribe el nombre del proveedor de compra.");
+      return;
+    }
     const payload = editor === "add" ? { accion: "agregar-proveedor", nombre } :
       { accion: "editar-proveedor", id: selected?.id, nombre };
     await changeCatalog(async () => {
@@ -92,7 +101,7 @@ export default function SupplierSelector({ suppliers, value, busy, required = tr
     await changeCatalog(async () => {
       const { proveedores } = await iphoneRequest<{ proveedores: IphoneProveedor[] }>(undefined, "?proveedores=1");
       onSuppliersChange(proveedores);
-      if (!proveedores.some((supplier) => String(supplier.id) === value)) {
+      if (!proveedores.some((supplier) => String(supplier.id) === value && isPurchaseSupplierName(supplier.nombre))) {
         onChange("");
         setEditor(null);
       }
@@ -107,14 +116,14 @@ export default function SupplierSelector({ suppliers, value, busy, required = tr
         <select id={fieldId} ref={supplierSelect} name="proveedorCompraId" value={selected ? value : ""} required={required}
           onChange={(event) => { onChange(event.target.value); selectEditor(null); }}>
           <option value="">Seleccionar proveedor</option>
-          {suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.nombre}</option>)}
+          {purchaseSuppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.nombre}</option>)}
         </select>
         <button type="button" className={styles.button} aria-expanded={open} aria-controls={panelId}
           aria-label="Gestionar proveedores" onClick={() => { setOpen(!open); selectEditor(null); }}>
           <DashboardIcon name="catalog" /> Gestionar
         </button>
       </div>
-      {suppliers.length === 0 && <p className={styles.hint}>Agrega un proveedor para seleccionarlo.</p>}
+      {purchaseSuppliers.length === 0 && <p className={styles.hint}>Agrega el proveedor al que se compró el equipo.</p>}
       {notice && <p className={styles.hint} role="status">{notice}</p>}
       {open && (
         <section className={styles.supplierPanel} id={panelId} aria-label="Gestionar proveedores" aria-busy={busy}>

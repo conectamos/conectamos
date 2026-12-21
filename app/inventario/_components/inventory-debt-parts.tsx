@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
+import { etiquetaAcreedorIphone } from "@/lib/bodega-iphone-domain";
 import { formatoNumero, formatoPesos } from "@/lib/monthly-reports-view";
 import styles from "./inventory-debt.module.css";
 
@@ -59,7 +60,7 @@ export function CreditorsPanel({ creditors, selectedKey, onSelect, search, onSea
     <div className={styles.creditorsList}>
       {error ? <p className={styles.empty} role="status">No se pudieron cargar los acreedores.</p> : loading ? <p className={styles.empty} role="status">Cargando acreedores…</p> : visibleCreditors.length ? visibleCreditors.map(creditor => <button type="button" key={creditor.key} className={`${styles.creditorButton} ${selectedKey === creditor.key ? styles.selectedCreditor : ""}`} aria-pressed={selectedKey === creditor.key} onClick={() => onSelect(creditor.key)}>
         <span className={styles.selectionMark}>{selectedKey === creditor.key && <DashboardIcon name="approvals" className={styles.selectionIcon} />}</span>
-        <span className={styles.creditorName}>{creditor.name}<small>{formatoNumero(creditor.count)} equipo{creditor.count === 1 ? "" : "s"}</small>{creditor.id !== null && duplicateNames.has(normalizeSearch(creditor.name)) && <small className={styles.creditorId}>ID {creditor.id}</small>}</span>
+        <span className={styles.creditorName}>{etiquetaAcreedorIphone(creditor.name)}<small>{formatoNumero(creditor.count)} equipo{creditor.count === 1 ? "" : "s"}</small>{creditor.id !== null && duplicateNames.has(normalizeSearch(creditor.name)) && <small className={styles.creditorId}>ID {creditor.id}</small>}</span>
         <strong className={`${styles.creditorAmount} ${creditor.total < 0 ? styles.negative : ""}`}>{formatoPesos(creditor.total)}</strong>
       </button>) : <p className={styles.empty} role="status">{query ? "No encontramos acreedores para esta búsqueda." : "No hay acreedores con deuda."}</p>}
     </div>
@@ -161,6 +162,6 @@ export function DebtEquipmentFilters({ search, onSearch, states, onToggleState, 
       </details>
       <button type="button" className={styles.clearFilters} onClick={onClear}><DashboardIcon name="close" className={styles.clearIcon} />Limpiar filtros</button>
     </div>
-    <p className={styles.currentCreditor}>{creditorLabel}</p>
+    <p className={styles.currentCreditor}>{etiquetaAcreedorIphone(creditorLabel)}</p>
   </header>;
 }

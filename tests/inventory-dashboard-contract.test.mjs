@@ -43,6 +43,10 @@ const childHooks = {
 };
 const linkComponent = { __esModule: true, default: ({ children, ...props }) => jsxRuntime.jsx("a", { ...props, children }) };
 const monthlyView = loadTypeScript("lib/monthly-reports-view.ts");
+const iphoneDomain = loadTypeScript("lib/bodega-iphone-domain.ts", {
+  "@/lib/credit-date-utils": loadTypeScript("lib/credit-date-utils.ts"),
+  "@/lib/inventory-imeis": loadTypeScript("lib/inventory-imeis.ts"),
+});
 const inventoryDebtView = loadTypeScript("lib/inventory-debt-view.ts");
 const inventoryInvoiceView = loadTypeScript("lib/inventory-invoice-view.ts");
 const inventorySelectionExport = loadTypeScript("lib/inventory-selection-export.ts", {
@@ -51,13 +55,13 @@ const inventorySelectionExport = loadTypeScript("lib/inventory-selection-export.
 const spreadsheet = require("xlsx");
 const inventoryDebtParts = loadTypeScript("app/inventario/_components/inventory-debt-parts.tsx", {
   react: childHooks, "@/app/dashboard/_components/dashboard-icon": nullComponent,
-  "@/lib/monthly-reports-view": monthlyView,
+  "@/lib/monthly-reports-view": monthlyView, "@/lib/bodega-iphone-domain": iphoneDomain,
 });
 const inventoryParts = loadTypeScript("app/inventario/_components/inventory-dashboard-parts.tsx", {
   react: childHooks, "next/link": linkComponent,
   "@/app/dashboard/_components/dashboard-icon": nullComponent,
   "@/lib/monthly-reports-view": monthlyView, "@/lib/prestamos": prestamos, "@/lib/inventory-debt-view": inventoryDebtView,
-  "@/lib/inventory-invoice-view": inventoryInvoiceView,
+  "@/lib/inventory-invoice-view": inventoryInvoiceView, "@/lib/bodega-iphone-domain": iphoneDomain,
 });
 const financieras = loadTypeScript("lib/ventas-financieras.ts");
 const salesParts = loadTypeScript("app/ventas/_components/sales-dashboard-parts.tsx", {

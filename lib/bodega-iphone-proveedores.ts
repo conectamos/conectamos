@@ -1,6 +1,6 @@
 import type { Prisma } from "@/app/generated/prisma/client";
 import prisma from "@/lib/prisma";
-import { IphoneError, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
+import { esNombreIphoneAngie, IphoneError, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
 
 type QueryDb = Pick<Prisma.TransactionClient, "$queryRaw">;
 
@@ -39,6 +39,9 @@ export async function proveedorActivoIphone(
     WHERE "id" = ${id} AND "activo" FOR SHARE
   `;
   if (!proveedor) throw new IphoneError("El proveedor ya no está disponible. Actualiza el catálogo y selecciona un proveedor activo.", 409);
+  if (esNombreIphoneAngie(proveedor.nombre)) {
+    throw new IphoneError("Selecciona el proveedor al que se compró el equipo. iPhone Angie identifica la deuda interna de la sede.");
+  }
   return proveedor;
 }
 

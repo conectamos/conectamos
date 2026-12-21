@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
-import { LIMITE_LOTE_IPHONE, type IphoneEvento, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
+import { CONDICIONES_IPHONE, LIMITE_LOTE_IPHONE, type IphoneEvento, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
 import { extraerImeisMasivos, revisarEntradasImeis } from "@/lib/inventory-imeis";
 import { formatoFechaHora, formatoPesos } from "@/lib/monthly-reports-view";
-import SupplierSelector from "./supplier-selector";
+import SupplierSelector, { isPurchaseSupplierName } from "./supplier-selector";
 import { iphonePost, iphoneRequest } from "./warehouse-view";
 import styles from "./warehouse.module.css";
+import intakeStyles from "./warehouse-intake.module.css";
 
 export type SedeOption = { id: number; nombre: string };
 type EquipmentChange = "return" | "archive" | "restore";
@@ -26,9 +27,10 @@ function isEquipmentChange(type: WarehouseAction["type"]): type is EquipmentChan
   return type === "return" || type === "archive" || type === "restore";
 }
 
-function Dialog({ title, busy, onClose, children }: {
+function Dialog({ title, busy, wide, onClose, children }: {
   title: string;
   busy: boolean;
+  wide?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -49,7 +51,8 @@ function Dialog({ title, busy, onClose, children }: {
   }, []);
 
   return (
-    <dialog ref={ref} aria-labelledby={titleId} aria-busy={busy} className={styles.dialog}
+    <dialog ref={ref} aria-labelledby={titleId} aria-busy={busy}
+      className={wide ? `${styles.dialog} ${intakeStyles.intakeDialog}` : styles.dialog}
       onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
       <header className={styles.dialogHeader}>
         <h2 id={titleId}>{title}</h2>
@@ -62,27 +65,49 @@ function Dialog({ title, busy, onClose, children }: {
   );
 }
 
-function EquipmentFields({ item, today }: { item?: IphoneItem; today: string }) {
+const conditionLabels = { NUEVO: "Nuevo", USADO: "Usado", CPO: "CPO" };
+
+function EquipmentFields({ item, today, intake = false }: { item?: IphoneItem; today: string; intake?: boolean }) {
   const [condition, setCondition] = useState(item?.condicion || "NUEVO");
   const locked = Boolean(item?.enviado || item?.vencimiento);
+  const full = intake ? intakeStyles.full : undefined;
 
   return (
     <>
-      <div className={styles.formGrid}>
-        <label>Referencia<input name="referencia" defaultValue={item?.referencia} maxLength={160} required /></label>
-        <label>Capacidad de almacenamiento<input name="capacidad" placeholder="128 GB" defaultValue={item?.capacidad} maxLength={40} required /></label>
-        <label>Condición
-          <select name="condicion" value={condition} onChange={(event) => setCondition(event.target.value as typeof condition)}>
-            <option value="NUEVO">Nuevo</option><option value="USADO">Usado</option><option value="CPO">CPO</option>
-          </select>
+      <div className={intake ? intakeStyles.equipmentGrid : styles.formGrid}>
+        <label className={full}>Referencia
+          <input name="referencia" defaultValue={item?.referencia} placeholder={intake ? "Ej. iPhone 15" : undefined} maxLength={160} required />
         </label>
+        <label className={full}>Capacidad
+          <input name="capacidad" placeholder="Ej. 128 GB" defaultValue={item?.capacidad} maxLength={40} required />
+        </label>
+        {intake ? (
+          <fieldset className={`${intakeStyles.conditions} ${full}`}>
+            <legend>Condición</legend>
+            <div className={intakeStyles.conditionOptions}>
+              {CONDICIONES_IPHONE.map((option) => (
+                <label key={option} data-selected={condition === option}>
+                  <input type="radio" name="condicion" value={option} checked={condition === option}
+                    onChange={() => setCondition(option)} required />
+                  {conditionLabels[option]}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        ) : (
+          <label>Condición
+            <select name="condicion" value={condition} onChange={(event) => setCondition(event.target.value as typeof condition)}>
+              {CONDICIONES_IPHONE.map((option) => <option key={option} value={option}>{conditionLabels[option]}</option>)}
+            </select>
+          </label>
+        )}
         <label>Batería (%)
           <input type="number" name="bateria" min={0} max={100} step={1} defaultValue={item?.bateria ?? ""}
             required={condition !== "NUEVO"} placeholder={condition === "NUEVO" ? "En blanco si está sellado" : "0 a 100"} />
           {condition === "NUEVO" && <small>Deja el campo vacío para un equipo nuevo sellado.</small>}
         </label>
         <label>Color<input name="color" defaultValue={item?.color} maxLength={80} required /></label>
-        <label>Costo del equipo (COP)<input name="costo" type="number" min={0} step=".01" defaultValue={item?.costo} readOnly={locked} required /></label>
+        <label>Costo (COP)<input name="costo" type="number" min={0} step=".01" defaultValue={item?.costo} readOnly={locked} required /></label>
         <label>Fecha de ingreso<input name="fechaIngreso" type="date" defaultValue={item?.fechaIngreso ?? today} readOnly={locked} required /></label>
       </div>
       {locked && <p className={styles.hint}>El costo y la fecha de ingreso se conservan después de un despacho o al registrar una obligación.</p>}
@@ -91,59 +116,93 @@ function EquipmentFields({ item, today }: { item?: IphoneItem; today: string }) 
   );
 }
 
-function IntakeFields({ imei, setImei, preview, onPreview, reviewBusy, canPreview, today, supplierSelector }: {
+function IntakeFields({ bulk, onModeChange, imei, setImei, preview, onPreview, reviewBusy, canPreview, today, supplierSelector }: {
+  bulk: boolean; onModeChange: (bulk: boolean) => void;
   imei: string; setImei: (value: string) => void; preview: ReturnType<typeof revisarEntradasImeis> | null;
   onPreview: () => void; reviewBusy: boolean; canPreview: boolean; today: string; supplierSelector: ReactNode;
 }) {
-  const [bulk, setBulk] = useState(false);
   const [financial, setFinancial] = useState("PENDIENTE");
+  const modeId = useId();
+  const individual = useRef<HTMLButtonElement>(null);
+  const multiple = useRef<HTMLButtonElement>(null);
+  const equipmentHeading = useId();
+  const purchaseHeading = useId();
+
+  function changeMode(event: KeyboardEvent<HTMLDivElement>) {
+    let next: boolean;
+    if (event.key === "Home") next = false;
+    else if (event.key === "End") next = true;
+    else if (event.key === "ArrowLeft" || event.key === "ArrowRight") next = !bulk;
+    else return;
+    event.preventDefault();
+    onModeChange(next);
+    (next ? multiple : individual).current?.focus();
+  }
+
+  const previewButton = (
+    <button type="button" className={styles.button} onClick={onPreview} disabled={!canPreview}>
+      <DashboardIcon name="document-search" /> {reviewBusy ? "Revisando…" : "Previsualizar IMEI"}
+    </button>
+  );
+
   return (
     <>
-      <div className={styles.mode} aria-label="Modo de ingreso">
-        <button type="button" aria-pressed={!bulk} onClick={() => { setBulk(false); setImei(""); }}>Individual</button>
-        <button type="button" aria-pressed={bulk} onClick={() => { setBulk(true); setImei(""); }}>Carga masiva</button>
+      <div className={intakeStyles.tabs} role="tablist" aria-label="Modo de ingreso" onKeyDown={changeMode}>
+        <button type="button" role="tab" ref={individual} id={`${modeId}-individual`} aria-controls={`${modeId}-panel`}
+          aria-selected={!bulk} tabIndex={!bulk ? 0 : -1} onClick={() => onModeChange(false)}>Individual</button>
+        <button type="button" role="tab" ref={multiple} id={`${modeId}-masiva`} aria-controls={`${modeId}-panel`}
+          aria-selected={bulk} tabIndex={bulk ? 0 : -1} onClick={() => onModeChange(true)}>Carga masiva</button>
       </div>
-      {bulk ? (
-        <label>Lista de IMEI
-          <textarea value={imei} onChange={(event) => setImei(event.target.value)} rows={4} maxLength={12000} required
-            placeholder="Pega los IMEI separados por saltos de línea, espacios o comas" />
-          <small>Hasta {LIMITE_LOTE_IPHONE} IMEI por carga.</small>
-        </label>
-      ) : (
-        <label>IMEI
-          <input value={imei} onChange={(event) => setImei(event.target.value)} inputMode="numeric" maxLength={15}
-            pattern="[0-9]{15}" autoComplete="off" required />
-        </label>
-      )}
-      <button type="button" className={styles.button} onClick={onPreview} disabled={!canPreview}>
-        <DashboardIcon name="document-search" /> {reviewBusy ? "Revisando…" : "Previsualizar IMEI"}
-      </button>
-      {preview && (
-        <div className={styles.preview} aria-live="polite">
-          <strong>{preview.validos} disponibles de {preview.detectados} IMEI</strong>
-          <ul>{preview.entradas.map((entry) => (
-            <li key={entry.indice}><code>{entry.imei}</code><span>{entry.estado === "VALIDO" ? "Disponible" : entry.mensaje}</span></li>
-          ))}</ul>
-        </div>
-      )}
-      <EquipmentFields today={today} />
-      <fieldset className={styles.fieldGroup}>
-        <legend>Compra del equipo</legend>
-        {supplierSelector}
-        <label>Estado de pago al proveedor
-          <select name="estadoFinanciero" value={financial} onChange={(event) => setFinancial(event.target.value)}>
-            <option value="PENDIENTE">Pendiente por pagar</option><option value="CANCELADO">Pagado</option>
-          </select>
-        </label>
-        {financial === "PENDIENTE" && (
-          <div className={styles.formGrid}>
-            <label>Valor de la deuda por equipo (COP)<input name="valorDeuda" type="number" min=".01" step=".01" required /></label>
-            <label>Fecha de la deuda<input name="fechaDeuda" type="date" defaultValue={today} required /></label>
-            <label>Vencimiento<input name="vencimiento" type="date" required /></label>
-          </div>
-        )}
-        {bulk && <p className={styles.hint}>La información del equipo y su estado inicial se aplican a cada IMEI confirmado.</p>}
-      </fieldset>
+      <div className={intakeStyles.intakeGrid} role="tabpanel" id={`${modeId}-panel`}
+        aria-labelledby={`${modeId}-${bulk ? "masiva" : "individual"}`}>
+        <section className={intakeStyles.panel} aria-labelledby={equipmentHeading}>
+          <h3 id={equipmentHeading}>Datos del equipo</h3>
+          {bulk ? (
+            <>
+              <label>Lista de IMEI
+                <textarea value={imei} onChange={(event) => setImei(event.target.value)} rows={4} maxLength={12000} required
+                  placeholder="Pega los IMEI separados por saltos de línea, espacios o comas" />
+                <small>Hasta {LIMITE_LOTE_IPHONE} IMEI por carga.</small>
+              </label>
+              <div>{previewButton}</div>
+            </>
+          ) : (
+            <div className={intakeStyles.imeiLine}>
+              <label>IMEI
+                <input value={imei} onChange={(event) => setImei(event.target.value)} inputMode="numeric" maxLength={15}
+                  pattern="[0-9]{15}" placeholder="Ingresa el IMEI de 15 dígitos" autoComplete="off" required />
+              </label>
+              {previewButton}
+            </div>
+          )}
+          {preview && (
+            <div className={styles.preview} aria-live="polite">
+              <strong>{preview.validos} {preview.validos === 1 ? "disponible" : "disponibles"} de {preview.detectados} IMEI</strong>
+              <ul>{preview.entradas.map((entry) => (
+                <li key={entry.indice}><code>{entry.imei}</code><span>{entry.estado === "VALIDO" ? "Disponible" : entry.mensaje}</span></li>
+              ))}</ul>
+            </div>
+          )}
+          <EquipmentFields today={today} intake />
+        </section>
+        <section className={intakeStyles.panel} aria-labelledby={purchaseHeading}>
+          <h3 id={purchaseHeading}>Compra al proveedor</h3>
+          <label>Estado de la compra
+            <select name="estadoFinanciero" value={financial} onChange={(event) => setFinancial(event.target.value)}>
+              <option value="PENDIENTE">Pendiente por pagar</option><option value="CANCELADO">Pagado</option>
+            </select>
+          </label>
+          {supplierSelector}
+          {financial === "PENDIENTE" && (
+            <>
+              <label>Valor de la deuda por equipo (COP)<input name="valorDeuda" type="number" min=".01" step=".01" required /></label>
+              <label>Fecha de deuda<input name="fechaDeuda" type="date" defaultValue={today} required /></label>
+              <label>Fecha de vencimiento<input name="vencimiento" type="date" required /></label>
+            </>
+          )}
+          {bulk && <p className={styles.hint}>Los datos del equipo y la compra se aplican a cada IMEI confirmado.</p>}
+        </section>
+      </div>
     </>
   );
 }
@@ -156,6 +215,12 @@ const eventLabels: Record<string, string> = {
   PRESTAMO_DEVUELTO: "Regreso a Bodega iPhone", SOLICITUD_PAGO_SEDE: "Solicitud de pago de sede",
   PAGO_SEDE: "Pago de sede a iPhone Angie", ARCHIVADO: "Equipo retirado del inventario activo",
   RESTAURADO: "Equipo restaurado al inventario activo",
+};
+
+const detailLabels: Record<string, string> = {
+  prestamoId: "Envío",
+  movimientoId: "Movimiento de inventario",
+  inventarioSedeId: "Registro de inventario en sede",
 };
 
 function showDetail(value: unknown): ReactNode {
@@ -171,7 +236,7 @@ function detailList(details: Record<string, unknown>) {
   return entries.length > 0 && (
     <dl className={styles.eventData}>
       {entries.map(([key, value]) => (
-        <div key={key}><dt>{key.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll("_", " ")}</dt><dd>{showDetail(value)}</dd></div>
+        <div key={key}><dt>{detailLabels[key] ?? key.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll("_", " ")}</dt><dd>{showDetail(value)}</dd></div>
       ))}
     </dl>
   );
@@ -225,6 +290,7 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
   onProveedoresChange: (proveedores: IphoneProveedor[]) => void; onClose: () => void; onSuccess: (message: string) => void;
 }) {
   const [imei, setImei] = useState("");
+  const [bulk, setBulk] = useState(false);
   const [preview, setPreview] = useState<ReturnType<typeof revisarEntradasImeis> | null>(null);
   const [proveedorId, setProveedorId] = useState("");
   const [busy, setBusy] = useState<"review" | "send" | "catalog" | null>(null);
@@ -233,11 +299,19 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
   const request = useRef<{ key: string; payload: string } | null>(null);
   const imeis = extraerImeisMasivos(imei);
   const previewOk = Boolean(preview && preview.detectados > 0 && preview.validos === preview.detectados);
+  const intake = action.type === "intake";
+  const purchaseSupplierSelected = proveedores.some((item) => String(item.id) === proveedorId && isPurchaseSupplierName(item.nombre));
 
   function changeImei(value: string) {
     setImei(value);
     setPreview(null);
     setError("");
+  }
+
+  function changeIntakeMode(next: boolean) {
+    if (next === bulk) return;
+    setBulk(next);
+    changeImei("");
   }
 
   async function run(operation: NonNullable<typeof busy>, callback: () => Promise<void>) {
@@ -281,7 +355,7 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
           if (!previewOk || !preview) throw new Error("Previsualiza los IMEI y corrige los errores antes de confirmar.");
           const estadoFinanciero = value("estadoFinanciero");
           const proveedorCompraId = Number(value("proveedorCompraId"));
-          if (!proveedores.some((item) => item.id === proveedorCompraId)) {
+          if (!proveedores.some((item) => item.id === proveedorCompraId && isPurchaseSupplierName(item.nombre))) {
             throw new Error("Selecciona el proveedor de compra.");
           }
           const result = await iphonePost<{ cantidad: number }>(withKey({
@@ -323,12 +397,12 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
   }
 
   return (
-    <Dialog title={titles[action.type]} busy={Boolean(busy)} onClose={onClose}>
+    <Dialog title={titles[action.type]} busy={Boolean(busy)} wide={intake} onClose={onClose}>
       {action.type === "history" ? <History item={action.item} /> : (
-        <form onSubmit={submit} className={styles.form}>
+        <form onSubmit={submit} className={intake ? `${styles.form} ${intakeStyles.entryForm}` : styles.form}>
           <fieldset disabled={Boolean(busy)} className={styles.formFields}>
             {action.type === "intake" && (
-              <IntakeFields imei={imei} setImei={changeImei} preview={preview}
+              <IntakeFields bulk={bulk} onModeChange={changeIntakeMode} imei={imei} setImei={changeImei} preview={preview}
                 canPreview={imeis.length > 0 && !busy} reviewBusy={busy === "review"} today={today}
                 supplierSelector={supplierSelector(true)}
                 onPreview={() => { void run("review", async () => {
@@ -359,7 +433,7 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
                   <option value="" disabled>Seleccionar sede</option>
                   {sedes.map((sede) => <option key={sede.id} value={sede.id}>{sede.nombre}</option>)}
                 </select></label>
-                <p className={styles.hint}>Cuando la sede confirme la recepción, el costo de cada equipo se registrará como <strong>DEBO A IPHONE ANGIE</strong>.</p>
+                <p className={styles.hint}>La sede registrará el costo de cada equipo como deuda con <strong>iPhone Angie</strong> al confirmar la recepción.</p>
               </>
             )}
             {action.type === "payment" && (
@@ -384,11 +458,12 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
             )}
           </fieldset>
           {error && <p className={styles.error} role="alert">{error}</p>}
-          <footer className={styles.dialogFooter}>
+          <footer className={intake ? `${styles.dialogFooter} ${intakeStyles.entryFooter}` : styles.dialogFooter}>
             <button type="button" className={styles.button} disabled={Boolean(busy)} onClick={onClose}>Cancelar</button>
             <button type="submit" className={`${styles.button} ${action.type === "archive" ? styles.supplierRemove : styles.primary}`}
-              disabled={Boolean(busy) || (action.type === "intake" && (!previewOk || !proveedores.some((item) => String(item.id) === proveedorId)))}>
-              {busy === "send" ? "Guardando…" : isEquipmentChange(action.type) ? equipmentChanges[action.type].button : action.type === "dispatch" ? "Confirmar envío" : "Confirmar"}
+              disabled={Boolean(busy) || (intake && (!previewOk || !purchaseSupplierSelected))}>
+              {busy === "send" ? "Guardando…" : isEquipmentChange(action.type) ? equipmentChanges[action.type].button : action.type === "dispatch" ? "Confirmar envío"
+                  : intake ? (bulk ? "Guardar equipos" : "Guardar equipo") : "Confirmar"}
             </button>
           </footer>
         </form>

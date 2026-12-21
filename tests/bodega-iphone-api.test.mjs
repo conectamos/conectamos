@@ -9,7 +9,7 @@ const equipo = {
   accion: "ingresar", imeis: ["001234567890125", "001234567890126"],
   referencia: "iPhone 14", capacidad: "128 GB", condicion: "USADO", bateria: 85, color: "Negro",
   costo: "1500000.25", fechaIngreso: "2026-11-02", observaciones: "Compra de prueba",
-  estadoFinanciero: "PENDIENTE", deuda: { proveedorId: 1, valor: "1450000.25", fecha: "2026-11-01", vencimiento: "2026-12-01" },
+  estadoFinanciero: "PENDIENTE", deuda: { valor: "1450000.25", fecha: "2026-11-01", vencimiento: "2026-12-01" },
   clave: "ingreso-qa-123",
 };
 
@@ -23,6 +23,12 @@ async function post(api, payload) {
 async function get(api, query = "") {
   const response = await api.GET(new Request(url + query));
   return { status: response.status, body: await response.json() };
+}
+
+async function agregarProveedor(api, nombre = "Mayorista QA") {
+  const response = await post(api, { accion: "agregar-proveedor", nombre });
+  assert.equal(response.status, 200);
+  return response.body.proveedor;
 }
 
 test("acceso por sesión y perfil activo, servidor responde 503 con esquema aún sin aplicar", async (t) => {
@@ -44,15 +50,17 @@ test("acceso por sesión y perfil activo, servidor responde 503 con esquema aún
 test("vista previa, registro indivisible y reserva de IMEI entre inventarios", async (t) => {
   const db = await crearBaseIphone(t);
   const api = db.load(route);
+  const proveedor = await agregarProveedor(api);
+  const compra = { ...equipo, proveedorCompraId: proveedor.id };
   await db.pg.query('INSERT INTO "Inventario" (imei) VALUES ($1)', [` ${equipo.imeis[1]} `]);
   assert.deepEqual(await post(api, { ...equipo, accion: "previsualizar" }), {
     status: 200, body: { existentes: [equipo.imeis[1]] },
   });
-  assert.equal((await post(api, equipo)).status, 409);
+  assert.equal((await post(api, compra)).status, 409);
   assert.equal((await get(api)).body.items.length, 0);
-  assert.equal((await post(api, { ...equipo, imeis: [equipo.imeis[0]], bateria: null })).status, 400);
-  assert.equal((await post(api, { ...equipo, imeis: [equipo.imeis[0], equipo.imeis[0]] })).status, 400);
-  const alta = { ...equipo, imeis: [equipo.imeis[0]], condicion: "NUEVO", bateria: null };
+  assert.equal((await post(api, { ...compra, imeis: [equipo.imeis[0]], bateria: null })).status, 400);
+  assert.equal((await post(api, { ...compra, imeis: [equipo.imeis[0], equipo.imeis[0]] })).status, 400);
+  const alta = { ...compra, imeis: [equipo.imeis[0]], condicion: "NUEVO", bateria: null };
   assert.deepEqual(await post(api, alta), { status: 200, body: { cantidad: 1 } });
   assert.deepEqual(await post(api, alta), { status: 200, body: { cantidad: 1 } });
   assert.equal((await post(api, { ...alta, color: "Blanco" })).status, 409);
@@ -73,10 +81,11 @@ test("vista previa, registro indivisible y reserva de IMEI entre inventarios", a
 test("abonos masivos, reintentos, pago total y edición auditada con saldos independientes", async (t) => {
   const db = await crearBaseIphone(t);
   const api = db.load(route);
-  assert.equal((await post(api, equipo)).status, 200);
+  const proveedor = await agregarProveedor(api);
+  assert.equal((await post(api, { ...equipo, proveedorCompraId: proveedor.id })).status, 200);
   assert.equal((await post(api, {
     ...equipo, imeis: ["001234567890127"], clave: "ingreso-pagado-qa",
-    estadoFinanciero: "CANCELADO", deuda: undefined, proveedorCompraId: 1,
+    estadoFinanciero: "CANCELADO", deuda: undefined, proveedorCompraId: proveedor.id,
   })).status, 200);
   const [cancelado, segundo, primero] = (await get(api)).body.items;
   assert.equal(cancelado.pagado, 1500000.25);
@@ -110,7 +119,7 @@ test("abonos masivos, reintentos, pago total y edición auditada con saldos inde
   assert.equal(eventos[0].detalle.color.antes, "Negro");
 });
 
-test("la migración del catálogo conserva la obligación existente y el proveedor predeterminado", async (t) => {
+test("la migración conserva la obligación histórica con iPhone Angie y reserva el nombre para la deuda de sede", async (t) => {
   const db = await crearBaseIphone(t, { aplicarProveedores: false });
   await db.pg.exec(`
     INSERT INTO "BodegaIphoneEquipo" (
@@ -146,9 +155,16 @@ test("la migración del catálogo conserva la obligación existente y el proveed
   assert.equal(legado.proveedorId, inicial.proveedores[0].id);
 
   const anterior = { ...equipo, imeis: ["001234567890129"], clave: "alta-cliente-anterior" };
-  assert.equal((await post(api, anterior)).status, 200);
-  assert.equal((await post(api, anterior)).status, 200);
-  assert.equal((await get(api)).body.items[0].proveedor, "IPHONE ANGIE");
+  const acreedorSedeId = inicial.proveedores[0].id;
+  const reservado = await post(api, { ...anterior, deuda: { ...equipo.deuda, proveedorId: acreedorSedeId } });
+  assert.equal(reservado.status, 400);
+  assert.match(reservado.body.error, /iPhone Angie/);
+  assert.equal((await post(api, { ...anterior, proveedorCompraId: acreedorSedeId, estadoFinanciero: "CANCELADO", deuda: undefined })).status, 400);
+  const proveedor = await agregarProveedor(api);
+  const compra = { ...anterior, deuda: { ...equipo.deuda, proveedorId: proveedor.id } };
+  assert.equal((await post(api, compra)).status, 200);
+  assert.equal((await post(api, compra)).status, 200);
+  assert.equal((await get(api)).body.items[0].proveedor, proveedor.nombre);
 });
 
 test("el catálogo deja seleccionar y retirar proveedores, con pagos e historial por identidad", async (t) => {
@@ -176,7 +192,10 @@ test("el catálogo deja seleccionar y retirar proveedores, con pagos e historial
   assert.equal(renombrado.body.proveedor.id, proveedor.id);
   const segundoIngreso = { ...primerIngreso, imeis: ["001234567890131"], clave: "alta-mayorista-b" };
   assert.equal((await post(api, segundoIngreso)).status, 200);
-  assert.equal((await post(api, { ...equipo, imeis: ["001234567890132"], clave: "alta-default-b" })).status, 200);
+  const otroProveedor = await agregarProveedor(api, "Mayorista Oriente");
+  assert.equal((await post(api, {
+    ...equipo, imeis: ["001234567890132"], clave: "alta-oriente", proveedorCompraId: otroProveedor.id,
+  })).status, 200);
 
   const quitar = await post(api, { accion: "quitar-proveedor", id: proveedor.id });
   assert.equal(quitar.status, 200);
@@ -185,13 +204,13 @@ test("el catálogo deja seleccionar y retirar proveedores, con pagos e historial
   const nuevoRetirado = await post(api, { ...primerIngreso, imeis: ["001234567890133"], clave: "alta-retirado-qa" });
   assert.equal(nuevoRetirado.status, 409);
 
-  const [defaultIphone, segundo, primero] = (await get(api)).body.items;
+  const [tercero, segundo, primero] = (await get(api)).body.items;
   assert.equal(primero.proveedor, proveedor.nombre);
   assert.equal(segundo.proveedor, renombrado.body.proveedor.nombre);
   assert.equal(primero.proveedorId, segundo.proveedorId);
   const pago = {
     accion: "pagar", clave: "pago-proveedores-qa", fecha: "2026-11-05", referencia: "TRX-QA", observaciones: "Abono",
-    pagos: [{ id: primero.id, valor: "100000.00" }, { id: defaultIphone.id, valor: "100000.00" }],
+    pagos: [{ id: primero.id, valor: "100000.00" }, { id: tercero.id, valor: "100000.00" }],
   };
   assert.equal((await post(api, pago)).status, 409);
   assert.equal(Number((await db.pg.query('SELECT count(*) AS cantidad FROM "BodegaIphonePago"')).rows[0].cantidad), 0);

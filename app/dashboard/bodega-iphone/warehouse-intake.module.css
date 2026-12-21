@@ -1,0 +1,153 @@
+dialog.intakeDialog {
+  --intake-gutter: 22px;
+  width: min(1140px, calc(100% - 32px));
+  max-height: min(94dvh, 940px);
+  scroll-padding-block: 70px 80px;
+}
+
+.intakeDialog > header {
+  padding-inline: var(--intake-gutter);
+}
+
+.intakeDialog > header h2 {
+  font-size: clamp(22px, 3vw, 27px);
+  letter-spacing: -.02em;
+}
+
+.intakeDialog .entryForm {
+  padding: 8px var(--intake-gutter) 0;
+}
+
+.intakeDialog .entryFooter {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-inline: calc(0px - var(--intake-gutter));
+  padding: 12px var(--intake-gutter);
+  background: white;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.tabs button {
+  min-height: 44px;
+  min-width: min(145px, 50%);
+  padding: 8px 16px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: #475569;
+  font-weight: 750;
+}
+
+.tabs button:hover:not(:disabled) { background: #f8fafc; }
+.tabs button[aria-selected="true"] { color: #bd0711; border-bottom-color: #e30613; }
+
+.intakeGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 14px;
+}
+
+.panel {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 16px;
+}
+
+.panel h3 {
+  margin: 0 0 2px;
+  color: #0f172a;
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.imeiLine {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.equipmentGrid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+
+.full { grid-column: 1 / -1; }
+
+.conditions {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.conditions legend { margin-bottom: 6px; font-weight: 700; }
+
+.conditionOptions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.intakeDialog .conditionOptions label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: white;
+  cursor: pointer;
+}
+
+.intakeDialog .conditionOptions label[data-selected="true"] {
+  border-color: #f5b4b9;
+  background: #fef2f2;
+  color: #99111a;
+}
+
+.intakeDialog .conditionOptions input[type="radio"] {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: #e30613;
+}
+
+@media (max-width: 760px) {
+  dialog.intakeDialog {
+    --intake-gutter: 12px;
+    width: calc(100% - 20px);
+    max-height: calc(100dvh - 20px);
+  }
+
+  .intakeGrid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .panel { padding: 14px; }
+}
+
+@media (max-width: 450px) {
+  .tabs button { flex: 1; }
+  .imeiLine { grid-template-columns: minmax(0, 1fr); }
+  .imeiLine button { justify-self: start; }
+  .equipmentGrid { grid-template-columns: minmax(0, 1fr); }
+  .intakeDialog .conditionOptions label { gap: 5px; padding-inline: 6px; }
+  .entryFooter button { flex: 1; }
+}

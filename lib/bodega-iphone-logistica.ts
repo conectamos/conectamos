@@ -156,6 +156,7 @@ async function recibirEquipoIphone(
   await tx.$executeRaw`
     UPDATE "BodegaIphoneTraslado" SET estado = 'RECIBIDO', "inventarioSedeId" = ${inventario.id} WHERE id = ${trasladoId}
   `;
+  return inventario.id;
 }
 
 export async function regresarIphone(equipoId: number, usuario: UsuarioLogistica) {
@@ -201,9 +202,10 @@ export async function procesarPrestamoIphone(
     if (prestamo.estado !== estadoPrestamoPrevio || actual.estado !== (estadoPrestamoPrevio === "PENDIENTE" ? "PENDIENTE" : "RECIBIDO")) {
       throw new IphoneError("El estado del envío cambió. Actualiza la pantalla y vuelve a intentar.", 409);
     }
+    let inventarioSedeId = actual.inventarioSedeId;
     if (accion === "RECIBIR") {
       await validarRutaIphone(tx, [prestamo.sedeOrigenId, prestamo.sedeDestinoId]);
-      await recibirEquipoIphone(tx, equipo, actual.id, prestamo.sedeDestinoId);
+      inventarioSedeId = await recibirEquipoIphone(tx, equipo, actual.id, prestamo.sedeDestinoId);
     } else if (accion === "RECHAZADO" || accion === "CANCELADO") {
       await tx.$executeRaw`UPDATE "BodegaIphoneTraslado" SET estado = 'CANCELADO' WHERE id = ${actual.id}`;
     } else {
@@ -230,10 +232,7 @@ export async function procesarPrestamoIphone(
 
     const actor = { id: usuario.id, nombre: usuario.perfilNombre || usuario.nombre };
     const destino = await tx.sede.findUnique({ where: { id: prestamo.sedeDestinoId }, select: { nombre: true } });
-    await agregarEventoIphone(tx, equipo.id, transicion.evento, actor, {
-      prestamoId, sedeId: prestamo.sedeDestinoId, sede: destino?.nombre ?? null, accion, costo: Number(equipo.costo),
-    });
-    await tx.movimientoInventario.create({
+    const movimiento = await tx.movimientoInventario.create({
       data: {
         imei: equipo.imei, referencia: equipo.referencia, color: equipo.color, costo: Number(equipo.costo),
         tipoMovimiento: transicion.evento, origen: ORIGEN_IPHONE, sedeId: prestamo.sedeDestinoId,
@@ -241,6 +240,11 @@ export async function procesarPrestamoIphone(
         estadoFinanciero: accion === "DEVOLVER" ? "PAGO" : accion === "RECIBIR" ? "DEUDA" : null,
         observacion: transicion.mensaje,
       },
+      select: { id: true },
+    });
+    await agregarEventoIphone(tx, equipo.id, transicion.evento, actor, {
+      prestamoId, movimientoInventarioId: movimiento.id, inventarioSedeId,
+      sedeId: prestamo.sedeDestinoId, sede: destino?.nombre ?? null, accion, costo: Number(equipo.costo),
     });
     return transicion.mensaje;
   });

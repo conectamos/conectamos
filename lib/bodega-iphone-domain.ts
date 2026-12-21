@@ -6,6 +6,14 @@ export const BODEGA_IPHONE_PATH = "/dashboard/bodega-iphone";
 export const LIMITE_LOTE_IPHONE = 200;
 export const CONDICIONES_IPHONE = ["NUEVO", "USADO", "CPO"] as const;
 
+export function esNombreIphoneAngie(nombre: string) {
+  return nombre.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleUpperCase("es-CO") === IPHONE_ANGIE;
+}
+
+export function etiquetaAcreedorIphone(nombre: string) {
+  return esNombreIphoneAngie(nombre) ? "iPhone Angie" : nombre;
+}
+
 export type IphoneActor = { id: number; nombre: string };
 export type IphoneProveedor = { id: number; nombre: string };
 export type IphoneCondicion = (typeof CONDICIONES_IPHONE)[number];
