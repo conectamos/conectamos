@@ -2,11 +2,11 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_components/dashboard-icon";
-import { LIMITE_LOTE_IPHONE, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
+import { CONDICIONES_IPHONE, LIMITE_LOTE_IPHONE, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
 import { formatoNumero, formatoPesos } from "@/lib/monthly-reports-view";
 import WarehouseDialog, { type SedeOption, type WarehouseAction } from "./warehouse-dialog";
 import {
-  available, dateLabel, dueLabels, dueStatus, exportInventory, financialLabels, iphoneRequest,
+  available, conditionLabels, dateLabel, dueLabels, dueStatus, exportInventory, financialLabels, iphoneRequest,
   physicalLabels, purchaseSupplierLabel,
 } from "./warehouse-view";
 import styles from "./warehouse.module.css";
@@ -48,9 +48,10 @@ function WarehouseSummary({ items, today }: { items: IphoneItem[]; today: string
           <div><dt>Valor del inventario</dt><dd>{formatoPesos(sum(stock, "costo"))}</dd></div>
         </dl>
         <dl className={styles.stockBreakdown}>
-          <div><dt>Nuevos</dt><dd>{formatoNumero(stock.filter((item) => item.condicion === "NUEVO").length)}</dd></div>
-          <div><dt>Usados</dt><dd>{formatoNumero(stock.filter((item) => item.condicion === "USADO").length)}</dd></div>
-          <div><dt>CPO</dt><dd>{formatoNumero(stock.filter((item) => item.condicion === "CPO").length)}</dd></div>
+          {CONDICIONES_IPHONE.map((condition) => <div key={condition}>
+            <dt>{conditionLabels[condition]}</dt>
+            <dd>{formatoNumero(stock.filter((item) => item.condicion === condition).length)}</dd>
+          </div>)}
         </dl>
       </article>
       <article>
@@ -100,8 +101,9 @@ function FilterPanel({ filters, items, sedes, update, clear, exportControl }: {
               onChange={(event) => update("query", event.target.value)} />
           </span>
         </label>
-        <label><span className={styles.srOnly}>Condición</span><select value={filters.condition} onChange={(event) => update("condition", event.target.value)}>
-          <option value="">Condición</option><option value="NUEVO">Nuevo</option><option value="USADO">Usado</option><option value="CPO">CPO</option>
+        <label className={styles.conditionFilter}><span className={styles.srOnly}>Condición</span><select value={filters.condition} onChange={(event) => update("condition", event.target.value)}>
+          <option value="">Condición</option>
+          {CONDICIONES_IPHONE.map((condition) => <option key={condition} value={condition}>{conditionLabels[condition]}</option>)}
         </select></label>
         <label><span className={styles.srOnly}>Sede</span><select value={filters.site} onChange={(event) => update("site", event.target.value)}>
           <option value="">Sede</option><option value="bodega">Bodega iPhone</option>
@@ -312,7 +314,7 @@ export default function IphoneWarehouse() {
                     <td><code className={styles.imei}>{item.imei}</code>
                       {item.fechaIngreso && <small>Ingreso <time dateTime={item.fechaIngreso}>{dateLabel(item.fechaIngreso)}</time></small>}
                     </td>
-                    <td><span className={styles.badge} data-condition={item.condicion}>{item.condicion === "CPO" ? "CPO" : item.condicion === "NUEVO" ? "Nuevo" : "Usado"}</span>
+                    <td><span className={styles.badge} data-condition={item.condicion}>{conditionLabels[item.condicion]}</span>
                       <small>{item.bateria == null ? "Sin registrar" : `${item.bateria} %`}</small>
                     </td>
                     <td>{item.color}</td>

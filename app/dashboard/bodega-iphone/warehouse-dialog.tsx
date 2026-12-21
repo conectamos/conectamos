@@ -8,7 +8,7 @@ import { formatoFechaHora, formatoPesos } from "@/lib/monthly-reports-view";
 import { formatPaymentAmountInput, normalizePaymentAmountInput } from "@/lib/proveedores-pagos";
 import IphoneReferenceField from "./iphone-reference-field";
 import SupplierSelector, { isPurchaseSupplierName } from "./supplier-selector";
-import { iphonePost, iphoneRequest } from "./warehouse-view";
+import { conditionLabels, iphonePost, iphoneRequest } from "./warehouse-view";
 import styles from "./warehouse.module.css";
 import intakeStyles from "./warehouse-intake.module.css";
 
@@ -66,8 +66,6 @@ function Dialog({ title, busy, wide, onClose, children }: {
     </dialog>
   );
 }
-
-const conditionLabels = { NUEVO: "Nuevo", USADO: "Usado", CPO: "CPO" };
 
 function CopAmountField({ label, name, initialValue, readOnly }: {
   label: string;
@@ -138,7 +136,7 @@ function EquipmentFields({ item, today, intake = false }: { item?: IphoneItem; t
             <legend>Condición</legend>
             <div className={intakeStyles.conditionOptions}>
               {CONDICIONES_IPHONE.map((option) => (
-                <label key={option} data-selected={condition === option}>
+                <label key={option} data-condition={option} data-selected={condition === option}>
                   <input type="radio" name="condicion" value={option} checked={condition === option}
                     onChange={() => setCondition(option)} required />
                   {conditionLabels[option]}

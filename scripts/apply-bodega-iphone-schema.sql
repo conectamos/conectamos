@@ -7,7 +7,8 @@ CREATE TABLE IF NOT EXISTS "BodegaIphoneEquipo" (
   "imei" TEXT NOT NULL UNIQUE CHECK ("imei" ~ '^[0-9]{15}$'),
   "referencia" VARCHAR(160) NOT NULL,
   "capacidad" VARCHAR(40) NOT NULL,
-  "condicion" TEXT NOT NULL CHECK ("condicion" IN ('NUEVO', 'USADO', 'CPO')),
+  "condicion" TEXT NOT NULL CONSTRAINT "BodegaIphoneEquipo_condiciones_validas"
+    CHECK ("condicion" IN ('NUEVO', 'USADO', 'CPO', 'ACTIVO', 'REACONDICIONADO EN CAJA')),
   "bateria" SMALLINT CHECK ("bateria" BETWEEN 0 AND 100),
   "color" VARCHAR(80) NOT NULL,
   "costo" NUMERIC(12, 2) NOT NULL CHECK ("costo" >= 0),

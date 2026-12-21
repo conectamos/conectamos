@@ -133,7 +133,10 @@ dialog.intakeDialog {
   border-radius: 10px;
   background: white;
   cursor: pointer;
+  overflow-wrap: anywhere;
 }
+
+.intakeDialog .conditionOptions label[data-condition="REACONDICIONADO EN CAJA"] { grid-column: span 2; }
 
 .intakeDialog .conditionOptions label[data-selected="true"] {
   border-color: #f5b4b9;

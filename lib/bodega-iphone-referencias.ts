@@ -17,10 +17,15 @@ export async function listarReferenciasIphone() {
   `;
 }
 
-export async function agregarReferenciaIphone(valor: unknown) {
+function leerNombreReferencia(valor: unknown) {
   const nombre = leerTextoIphone(typeof valor === "string" ? normalizarReferenciaIphone(valor) : valor, "referencia", 160);
   const clave = claveReferenciaIphone(nombre);
   if (!clave || /\p{Cc}/u.test(nombre)) throw new IphoneError("Ingresa un nombre válido para la referencia.");
+  return { nombre, clave };
+}
+
+export async function agregarReferenciaIphone(valor: unknown) {
+  const { nombre, clave } = leerNombreReferencia(valor);
   await verificarCatalogoReferenciasIphone();
 
   const [creada] = await prisma.$queryRaw<IphoneReferencia[]>`
@@ -36,4 +41,33 @@ export async function agregarReferenciaIphone(valor: unknown) {
   `;
   if (!existente) throw new IphoneError("Actualiza el catálogo de referencias y vuelve a intentar.", 409);
   return existente;
+}
+
+export async function editarReferenciaIphone(id: number, valor: unknown) {
+  const { nombre, clave } = leerNombreReferencia(valor);
+  await verificarCatalogoReferenciasIphone();
+
+  // La ficha y los movimientos guardan el nombre registrado independientemente del catálogo.
+  try {
+    const [referencia] = await prisma.$queryRaw<IphoneReferencia[]>`
+      UPDATE "BodegaIphoneReferencia"
+      SET "nombre" = ${nombre}, "nombreNormalizado" = ${clave}
+      WHERE "id" = ${id}
+      RETURNING "id", "nombre"
+    `;
+    if (!referencia) throw new IphoneError("Esta referencia ya no está en el catálogo.", 404);
+    return referencia;
+  } catch (error) {
+    const dbError = error as { code?: string; meta?: { code?: string } } | null;
+    if (dbError?.code === "P2002" || dbError?.code === "23505" || dbError?.meta?.code === "23505") {
+      throw new IphoneError("Ya existe otra referencia con ese nombre en el catálogo.", 409);
+    }
+    throw error;
+  }
+}
+
+export async function quitarReferenciaIphone(id: number) {
+  await verificarCatalogoReferenciasIphone();
+  await prisma.$executeRaw`DELETE FROM "BodegaIphoneReferencia" WHERE "id" = ${id}`;
+  return { id };
 }

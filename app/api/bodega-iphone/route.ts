@@ -15,7 +15,9 @@ import {
   agregarProveedorIphone, editarProveedorIphone, esquemaProveedoresIphoneDisponible,
   listarProveedoresIphone, quitarProveedorIphone,
 } from "@/lib/bodega-iphone-proveedores";
-import { agregarReferenciaIphone, listarReferenciasIphone } from "@/lib/bodega-iphone-referencias";
+import {
+  agregarReferenciaIphone, editarReferenciaIphone, listarReferenciasIphone, quitarReferenciaIphone,
+} from "@/lib/bodega-iphone-referencias";
 import { getDateKeyInColombia } from "@/lib/credit-date-utils";
 import prisma from "@/lib/prisma";
 
@@ -90,6 +92,10 @@ export async function POST(request: Request) {
         return json(await pagarObligacionesIphone(leerPagosIphone(body), actor, leerClaveIphone(body.clave)));
       case "agregar-referencia":
         return json({ referencia: await agregarReferenciaIphone(body.nombre) });
+      case "editar-referencia":
+        return json({ referencia: await editarReferenciaIphone(leerIdIphone(body.id), body.nombre) });
+      case "quitar-referencia":
+        return json(await quitarReferenciaIphone(leerIdIphone(body.id)));
       case "agregar-proveedor":
         return json(await agregarProveedorIphone(body.nombre));
       case "editar-proveedor":

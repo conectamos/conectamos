@@ -65,11 +65,15 @@
 .stockValues, .stockBreakdown { display: grid; }
 .stockValues { grid-template-columns: minmax(0, .75fr) minmax(0, 1.55fr); padding: 10px 0; border-radius: 9px; background: #f4f6f8; }
 .stockValues div { min-width: 0; padding-inline: 12px; }
-.stockValues div + div, .stockBreakdown div + div { border-left: 1px solid #dbe2ea; }
+.stockValues div + div { border-left: 1px solid #dbe2ea; }
 .stockValues dt, .stockBreakdown dt { color: #526176; font-size: 13px; }
 .stockValues dd { margin-top: 2px; font-size: clamp(18px, 1.5vw, 24px); letter-spacing: -.035em; line-height: 1.2; }
 .stockValues div:first-child dd { color: #b80d18; }
-.metrics .stockBreakdown { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 13px; text-align: center; }
+.metrics .stockBreakdown { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 8px; margin-top: 13px; text-align: center; }
+.stockBreakdown > div { min-width: 0; padding-inline: 5px; overflow-wrap: anywhere; }
+.stockBreakdown > :is(:nth-child(2), :nth-child(3), :nth-child(5)) { border-left: 1px solid #dbe2ea; }
+.stockBreakdown > :nth-child(n + 4) { padding-top: 8px; border-top: 1px solid #dbe2ea; }
+.stockBreakdown > :last-child { grid-column: span 2; }
 .stockBreakdown dd { margin-top: 2px; font-size: 20px; }
 .supplierTotals > div { display: grid; grid-template-columns: minmax(0, 1fr) auto 29px; gap: 8px; min-height: 32px; align-items: center; border-bottom: 1px solid #edf0f4; }
 .supplierTotals > div:last-child { border-bottom: 0; }
@@ -124,6 +128,7 @@
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .filters label { flex: 1 1 112px; }
 .filters .search { flex: 2 1 232px; }
+.filters .conditionFilter { flex-basis: 190px; }
 .filters .button { white-space: nowrap; font-size: 13px; }
 .exportButton { margin-left: auto; }
 .extraFilters:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 8px; padding-top: 12px; }
@@ -182,7 +187,8 @@
 .badge { display: inline-flex; border-radius: 6px; padding: 3px 6px; font-size: 12px; font-weight: 750; }
 .badge[data-condition="NUEVO"], .badge[data-payment="CANCELADO"] { background: #ecfdf5; color: #065f46; }
 .badge[data-condition="USADO"] { background: #eaf0f7; color: #334e69; }
-.badge[data-condition="CPO"] { background: #f1f4f8; color: #41546c; }
+.badge[data-condition="CPO"], .badge[data-condition="REACONDICIONADO EN CAJA"] { background: #f1f4f8; color: #41546c; }
+.badge[data-condition="ACTIVO"] { background: #edf4ff; color: #23426b; }
 .badge[data-payment="ABONO_PARCIAL"], .badge[data-due="proxima"] { background: #fff2df; color: #9a3412; }
 .badge[data-payment="PENDIENTE"], .badge[data-due="vencida"] { background: #fef2f2; color: #991b1b; }
 .rowActions { display: flex; align-items: flex-start; gap: 4px; }
@@ -223,6 +229,11 @@
 .form p { margin: 0; line-height: 1.45; }
 .hint, .form small { color: var(--muted); font-size: 12px; line-height: 1.4; font-weight: 500; }
 
+.referenceTools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.referenceManager { display: grid; gap: 8px; margin-top: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #f8fafc; }
+.referenceManager p { overflow-wrap: anywhere; }
+.referenceManager .referenceRemove { border-color: #fecaca; background: #fef2f2; color: #991b1b; }
+.referenceManager .referenceRemove:hover:not(:disabled) { background: #fee2e2; }
 .referenceActions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .referenceActions:not(:empty) { margin-top: 8px; }
 .referenceAdd { max-width: 100%; white-space: normal; }

@@ -1,5 +1,13 @@
-import { esNombreIphoneAngie, type IphoneItem } from "@/lib/bodega-iphone-domain";
+import { esNombreIphoneAngie, type IphoneCondicion, type IphoneItem } from "@/lib/bodega-iphone-domain";
 import { shiftDateKey } from "@/lib/credit-date-utils";
+
+export const conditionLabels = {
+  NUEVO: "Nuevo",
+  USADO: "Usado",
+  CPO: "CPO",
+  ACTIVO: "Activo",
+  "REACONDICIONADO EN CAJA": "Reacondicionado en caja",
+} satisfies Record<IphoneCondicion, string>;
 
 export const physicalLabels = {
   DISPONIBLE: "Disponible en bodega",

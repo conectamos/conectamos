@@ -55,6 +55,10 @@ Para la ficha de compra y el archivo de equipos, aplicar luego `scripts/apply-bo
 
 ### Catálogo de referencias
 
-El selector de Bodega iPhone acepta referencias escritas y permite guardar las que se quieran reutilizar. El catálogo empieza vacío y conserva los nombres que el equipo agregue desde el formulario.
+El selector de Bodega iPhone acepta referencias escritas y permite guardar las que se quieran reutilizar. Desde **Gestionar catálogo** se puede editar o quitar una referencia. Los equipos registrados y sus movimientos conservan el nombre con el que se guardaron.
 
 El paso previo al despliegue de Railway aplica `scripts/apply-bodega-iphone-referencias-schema.sql` con `npm run db:apply-bodega-iphone-referencias`. El ingreso con referencia escrita funciona mientras el catálogo no esté disponible.
+
+### Condiciones del equipo
+
+El formulario y los filtros incluyen Nuevo, Usado, CPO, Activo y Reacondicionado en caja. La batería se puede dejar vacía en los equipos nuevos sellados. El paso previo al despliegue amplía las condiciones con `npm run db:apply-bodega-iphone-condiciones`.

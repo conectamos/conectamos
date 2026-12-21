@@ -4,7 +4,7 @@ import { revisarEntradasImeis } from "@/lib/inventory-imeis";
 export const IPHONE_ANGIE = "IPHONE ANGIE";
 export const BODEGA_IPHONE_PATH = "/dashboard/bodega-iphone";
 export const LIMITE_LOTE_IPHONE = 200;
-export const CONDICIONES_IPHONE = ["NUEVO", "USADO", "CPO"] as const;
+export const CONDICIONES_IPHONE = ["NUEVO", "USADO", "CPO", "ACTIVO", "REACONDICIONADO EN CAJA"] as const;
 
 export function esNombreIphoneAngie(nombre: string) {
   return nombre.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleUpperCase("es-CO") === IPHONE_ANGIE;
