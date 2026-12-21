@@ -22,6 +22,14 @@ const schema = `
     id SERIAL PRIMARY KEY, imei TEXT NOT NULL, "tipoMovimiento" TEXT, referencia TEXT, color TEXT, costo FLOAT, "sedeId" INT,
     "deboA" TEXT, "estadoFinanciero" TEXT, origen TEXT, observacion TEXT, "createdAt" TIMESTAMPTZ DEFAULT NOW()
   );
+  CREATE TABLE "CajaMovimiento" (
+    id SERIAL PRIMARY KEY, tipo TEXT NOT NULL, concepto TEXT NOT NULL, valor FLOAT NOT NULL,
+    descripcion TEXT, "sedeId" INT REFERENCES "Sede"(id)
+  );
+  CREATE TABLE "MovimientoCajaSede" (
+    id SERIAL PRIMARY KEY, "sedeId" INT REFERENCES "Sede"(id), tipo TEXT NOT NULL,
+    concepto TEXT NOT NULL, valor FLOAT NOT NULL, "prestamoId" INT REFERENCES "PrestamoSede"(id)
+  );
   CREATE TABLE "Usuario" (id INT PRIMARY KEY, nombre TEXT, usuario TEXT);
   CREATE TABLE "Venta" (
     id SERIAL PRIMARY KEY, "idVenta" TEXT, serial TEXT, "usuarioId" INT, "sedeId" INT, "inventarioSedeId" INT,
@@ -36,10 +44,12 @@ const schema = `
 `;
 const migration = readFileSync(new URL("../../scripts/apply-bodega-iphone-schema.sql", import.meta.url), "utf8");
 const migrationProveedores = readFileSync(new URL("../../scripts/apply-bodega-iphone-proveedores-schema.sql", import.meta.url), "utf8");
+const migrationCompra = readFileSync(new URL("../../scripts/apply-bodega-iphone-compra-schema.sql", import.meta.url), "utf8");
+const migrationArchivo = readFileSync(new URL("../../scripts/apply-bodega-iphone-archivo-schema.sql", import.meta.url), "utf8");
 const models = {
   sede: "Sede", inventarioSede: "InventarioSede", inventarioPrincipal: "InventarioPrincipal", inventario: "Inventario",
   prestamoSede: "PrestamoSede", movimientoInventario: "MovimientoInventario", venta: "Venta", usuario: "Usuario",
-  registroVendedorVenta: "RegistroVendedorVenta",
+  registroVendedorVenta: "RegistroVendedorVenta", cajaMovimiento: "CajaMovimiento", movimientoCajaSede: "MovimientoCajaSede",
 };
 
 function ident(name) {
@@ -88,6 +98,11 @@ function adapter(pg) {
       },
       async findFirst(args) { return (await this.findMany({ ...args, take: 1 }))[0] ?? null; },
       async findUnique(args) { return this.findFirst(args); },
+      async findUniqueOrThrow(args) {
+        const item = await this.findUnique(args);
+        if (!item) throw new Error(`Registro no encontrado en ${table}.`);
+        return item;
+      },
       async count(args) { return (await this.findMany(args)).length; },
       async create({ data, select }) {
         const entries = Object.entries(data);
@@ -114,19 +129,24 @@ function adapter(pg) {
 export const iphoneAdmin = { id: 1, nombre: "Administración QA", perfilId: 11, perfilTipo: "ADMINISTRADOR", rolNombre: "ADMIN", sedeId: 1 };
 export const iphoneOperadorSede = { id: 2, nombre: "Operación QA", perfilId: 12, perfilTipo: "SUPERVISOR_TIENDA", rolNombre: "SUPERVISOR", sedeId: 2 };
 
-export async function crearBaseIphone(test, { aplicarMigracion = true, aplicarProveedores = true } = {}) {
+export async function crearBaseIphone(test, { aplicarMigracion = true, aplicarProveedores = true, aplicarCompra = true } = {}) {
   const pg = new PGlite();
   test.after(() => pg.close());
   await pg.exec(schema);
   async function migrar() {
     await pg.exec(migration);
-    if (aplicarProveedores) await pg.exec(migrationProveedores);
+    if (aplicarProveedores) {
+      await pg.exec(migrationProveedores);
+      if (aplicarCompra) await pg.exec(migrationCompra);
+      await pg.exec(migrationArchivo);
+    }
   }
   if (aplicarMigracion) await migrar();
   const prisma = adapter(pg);
   const next = { NextResponse: { json: (body, options) => Response.json(body, options) } };
   return {
     pg, prisma, aplicarMigracion: migrar, aplicarMigracionProveedores: () => pg.exec(migrationProveedores),
+    aplicarMigracionCompra: () => pg.exec(migrationCompra), aplicarMigracionArchivo: () => pg.exec(migrationArchivo),
     load: (path, session = iphoneAdmin) => modules(prisma, { session, mocks: { "next/server": next } }).load(path),
   };
 }

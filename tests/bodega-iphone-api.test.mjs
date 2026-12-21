@@ -9,7 +9,7 @@ const equipo = {
   accion: "ingresar", imeis: ["001234567890125", "001234567890126"],
   referencia: "iPhone 14", capacidad: "128 GB", condicion: "USADO", bateria: 85, color: "Negro",
   costo: "1500000.25", fechaIngreso: "2026-11-02", observaciones: "Compra de prueba",
-  estadoFinanciero: "PENDIENTE", deuda: { valor: "1450000.25", fecha: "2026-11-01", vencimiento: "2026-12-01" },
+  estadoFinanciero: "PENDIENTE", deuda: { proveedorId: 1, valor: "1450000.25", fecha: "2026-11-01", vencimiento: "2026-12-01" },
   clave: "ingreso-qa-123",
 };
 
@@ -76,7 +76,7 @@ test("abonos masivos, reintentos, pago total y edición auditada con saldos inde
   assert.equal((await post(api, equipo)).status, 200);
   assert.equal((await post(api, {
     ...equipo, imeis: ["001234567890127"], clave: "ingreso-pagado-qa",
-    estadoFinanciero: "CANCELADO", deuda: undefined,
+    estadoFinanciero: "CANCELADO", deuda: undefined, proveedorCompraId: 1,
   })).status, 200);
   const [cancelado, segundo, primero] = (await get(api)).body.items;
   assert.equal(cancelado.pagado, 1500000.25);
@@ -121,6 +121,8 @@ test("la migración del catálogo conserva la obligación existente y el proveed
   `);
   await db.aplicarMigracionProveedores();
   await db.aplicarMigracionProveedores();
+  await db.aplicarMigracionCompra();
+  await db.aplicarMigracionArchivo();
 
   const api = db.load(route);
   const inicial = (await get(api)).body;
@@ -200,4 +202,43 @@ test("el catálogo deja seleccionar y retirar proveedores, con pagos e historial
   assert.equal(eventos[0].tipo, "PAGO_PROVEEDOR");
   assert.equal(eventos[0].detalle.proveedor, proveedor.nombre);
   assert.equal(eventos[1].detalle.proveedor, proveedor.nombre);
+});
+
+test("una compra histórica sin proveedor conserva su reintento y permite completar el dato una vez", async (t) => {
+  const db = await crearBaseIphone(t, { aplicarCompra: false });
+  const anterior = {
+    ...equipo, imeis: ["001234567890136"], estadoFinanciero: "CANCELADO", deuda: undefined,
+    clave: "compra-historica-qa",
+  };
+  const ficha = db.load("lib/bodega-iphone-domain.ts").leerFichaIphone(anterior);
+  await db.pg.exec(`
+    INSERT INTO "BodegaIphoneEquipo" (
+      imei, referencia, capacidad, condicion, bateria, color, costo, "fechaIngreso", "creadoPorId", "creadoPor"
+    ) VALUES ('001234567890136', 'iPhone 14', '128 GB', 'USADO', 85, 'Negro', 1500000.25, '2026-11-02', 1, 'QA');
+  `);
+  await db.pg.query(`
+    INSERT INTO "BodegaIphoneSolicitud" ("usuarioId", "accion", "clave", "solicitud", "resultado")
+    VALUES ($1, 'INGRESAR', $2, $3::jsonb, '{"cantidad": 1}')
+  `, [iphoneAdmin.id, anterior.clave, JSON.stringify({ imeis: anterior.imeis, ficha, deuda: null })]);
+  await db.aplicarMigracionCompra();
+  await db.aplicarMigracionCompra();
+
+  const api = db.load(route);
+  const [original] = (await get(api)).body.items;
+  assert.equal(original.proveedor, null);
+  assert.equal(original.proveedorId, null);
+  assert.deepEqual(await post(api, anterior), { status: 200, body: { cantidad: 1 } });
+  assert.equal((await post(api, {
+    ...equipo, imeis: ["001234567890137"], clave: "compra-nueva-sin-proveedor",
+    deuda: { ...equipo.deuda, proveedorId: undefined },
+  })).status, 400);
+  const alta = await post(api, { accion: "agregar-proveedor", nombre: "Proveedor histórico comprobado" });
+  const id = alta.body.proveedor.id;
+  assert.equal((await post(api, { ...ficha, accion: "editar", id: original.id, proveedorCompraId: id })).status, 200);
+  const [actualizado] = (await get(api)).body.items;
+  assert.equal(actualizado.proveedor, "Proveedor histórico comprobado");
+  assert.equal(actualizado.estadoFinanciero, "CANCELADO");
+  assert.equal((await post(api, { ...ficha, accion: "editar", id: original.id, proveedorCompraId: 1 })).status, 409);
+  const historial = (await get(api, `?historial=${original.id}`)).body.eventos;
+  assert.equal(historial[0].detalle.proveedor.despues, actualizado.proveedor);
 });

@@ -15,6 +15,8 @@
 }
 
 .heading h1 { margin: 0; font-size: 32px; font-weight: 850; line-height: 1.15; letter-spacing: -.03em; }
+.headerActions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.headerActions button[aria-pressed="true"] { background: #f5f7fa; border-color: #334155; }
 .listHeader h2, .dialogHeader h2 { margin: 0; font-size: 21px; font-weight: 800; line-height: 1.2; }
 .listHeader p { margin: 4px 0 0; color: var(--muted); }
 
@@ -123,15 +125,16 @@
 .checkboxControl input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
 .table code, .table small { display: block; margin-top: 3px; }
 .table small { font-size: 12px; color: var(--muted); }
-.supplierName { max-width: 220px; overflow-wrap: anywhere; }
+.supplierName { display: block; max-width: 220px; overflow-wrap: anywhere; }
 .table .numeric { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.receivable { text-align: right; }
 .dueRow { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 4px; font-size: 12px; color: var(--muted); }
 .badge { display: inline-flex; border-radius: 999px; padding: 4px 8px; white-space: nowrap; font-size: 12px; font-weight: 750; }
 .badge[data-due="vigente"] { background: #f1f5f9; color: #334155; }
 .badge[data-due="cancelada"] { background: #ecfdf5; color: #065f46; }
 .badge[data-due="proxima"] { background: #fff2df; color: #9a3412; }
 .badge[data-due="vencida"] { background: #fef2f2; color: #991b1b; }
-.rowActions { display: flex; align-items: center; }
+.rowActions { min-width: 154px; display: flex; flex-wrap: wrap; align-items: center; }
 .pagination { justify-content: flex-end; padding: 12px 18px; }
 
 .dialog {

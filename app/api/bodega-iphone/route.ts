@@ -1,15 +1,16 @@
 import { EntidadOperativaInactivaError } from "@/lib/active-operational-entities";
 import { getSessionUser } from "@/lib/auth";
 import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
+import { archivarIphone, restaurarIphone } from "@/lib/bodega-iphone-archivo";
 import {
-  editarIphone, esquemaIphoneDisponible, historialIphone, imeisExistentesIphone,
-  ingresarIphones, leerObligacionIphone, leerPagosIphone, listarIphones, pagarObligacionesIphone,
+  editarIphone, esquemaCompraIphoneDisponible, esquemaIphoneDisponible, historialIphone, imeisExistentesIphone,
+  ingresarIphones, leerObligacionIphone, leerPagosIphone, leerProveedorCompraIphone, listarIphones, pagarObligacionesIphone,
 } from "@/lib/bodega-iphone-data";
 import {
   IphoneError, leerClaveIphone, leerCuerpoIphone, leerFichaIphone, leerIdIphone,
   leerImeisIphone, leerLoteIphone,
 } from "@/lib/bodega-iphone-domain";
-import { enviarIphones, listarSedesIphone } from "@/lib/bodega-iphone-logistica";
+import { enviarIphones, listarSedesIphone, regresarIphone } from "@/lib/bodega-iphone-logistica";
 import {
   agregarProveedorIphone, editarProveedorIphone, esquemaProveedoresIphoneDisponible,
   listarProveedoresIphone, quitarProveedorIphone,
@@ -39,7 +40,8 @@ async function accesoIphone() {
   if (!puedeGestionarBodegaIphone(user)) throw new IphoneError("No tienes acceso a Bodega iPhone.", 403);
   if (!(await esquemaIphoneDisponible(prisma))) throw new IphoneError("El módulo aún no está habilitado.", 503);
   if (!(await esquemaProveedoresIphoneDisponible())) throw new IphoneError("El catálogo de proveedores de Bodega iPhone aún no está habilitado.", 503);
-  return { id: user.id, nombre: user.perfilNombre || user.nombre || user.usuario };
+  if (!(await esquemaCompraIphoneDisponible(prisma))) throw new IphoneError("La actualización de Bodega iPhone aún no está habilitada.", 503);
+  return { user, actor: { id: user.id, nombre: user.perfilNombre || user.nombre || user.usuario } };
 }
 
 export async function GET(request: Request) {
@@ -51,7 +53,9 @@ export async function GET(request: Request) {
       return json({ eventos: await historialIphone(leerIdIphone(Number(historial))) });
     }
     if (params.get("proveedores") === "1") return json({ proveedores: await listarProveedoresIphone() });
-    const [items, sedes, proveedores] = await Promise.all([listarIphones(), listarSedesIphone(), listarProveedoresIphone()]);
+    const [items, sedes, proveedores] = await Promise.all([
+      listarIphones(params.get("archivados") === "1"), listarSedesIphone(), listarProveedoresIphone(),
+    ]);
     return json({ items, sedes, proveedores, hoy: getDateKeyInColombia() });
   } catch (error) {
     return errorIphone(error);
@@ -60,7 +64,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const actor = await accesoIphone();
+    const { user, actor } = await accesoIphone();
     const body = leerCuerpoIphone(await request.json().catch(() => null));
     switch (body.accion) {
       case "previsualizar":
@@ -68,11 +72,18 @@ export async function POST(request: Request) {
       case "ingresar":
         return json(await ingresarIphones(
           leerImeisIphone(body.imeis), leerFichaIphone(body), leerObligacionIphone(body), actor, leerClaveIphone(body.clave),
+          leerProveedorCompraIphone(body),
         ));
       case "enviar":
         return json(await enviarIphones(leerLoteIphone(body.ids, leerIdIphone), leerIdIphone(body.sedeId), actor));
       case "editar":
-        return json(await editarIphone(leerIdIphone(body.id), leerFichaIphone(body), actor));
+        return json(await editarIphone(leerIdIphone(body.id), leerFichaIphone(body), actor, leerProveedorCompraIphone(body)));
+      case "regresar":
+        return json(await regresarIphone(leerIdIphone(body.id), user));
+      case "eliminar":
+        return json(await archivarIphone(leerIdIphone(body.id), actor));
+      case "restaurar":
+        return json(await restaurarIphone(leerIdIphone(body.id), actor));
       case "pagar":
         return json(await pagarObligacionesIphone(leerPagosIphone(body), actor, leerClaveIphone(body.clave)));
       case "agregar-proveedor":

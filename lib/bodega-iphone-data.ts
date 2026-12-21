@@ -19,6 +19,15 @@ export async function esquemaIphoneDisponible(db: QueryDb) {
   return filas?.[0]?.disponible === true;
 }
 
+export async function esquemaCompraIphoneDisponible(db: QueryDb) {
+  const [fila] = await db.$queryRaw<{ disponible: boolean }[]>`
+    SELECT count(*) = 3 AS disponible FROM pg_attribute
+    WHERE attrelid = to_regclass('"BodegaIphoneEquipo"') AND NOT attisdropped
+      AND attname IN ('proveedorCompraId', 'proveedorCompra', 'archivado')
+  `;
+  return fila?.disponible === true;
+}
+
 export async function obtenerTrasladosIphone(db: QueryDb, ids: readonly number[]) {
   if (!ids.length || !(await esquemaIphoneDisponible(db))) return [];
   return db.$queryRaw<IphoneTraslado[]>`
@@ -103,29 +112,40 @@ export function leerObligacionIphone(body: Record<string, unknown>): ObligacionI
   };
 }
 
+export function leerProveedorCompraIphone(body: Record<string, unknown>) {
+  return body.proveedorCompraId === undefined ? undefined : leerIdIphone(body.proveedorCompraId);
+}
+
 export async function ingresarIphones(
   imeis: string[], ficha: IphoneFicha, deuda: ObligacionIphone | null, actor: IphoneActor, clave: string,
+  proveedorCompraId?: number,
 ) {
-  return registrarUnaVez(actor, "INGRESAR", clave, { imeis, ficha, deuda }, async (tx) => {
+  return registrarUnaVez(actor, "INGRESAR", clave, { imeis, ficha, deuda, proveedorCompraId }, async (tx) => {
+    const proveedorId = proveedorCompraId ?? deuda?.proveedorId;
+    if (proveedorId === undefined) throw new IphoneError("Selecciona el proveedor de compra.");
+    if (proveedorCompraId !== undefined && deuda?.proveedorId !== undefined && proveedorCompraId !== deuda.proveedorId) {
+      throw new IphoneError("El proveedor de la deuda debe coincidir con el proveedor de compra.");
+    }
     for (const imei of imeis) {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`inventario-imei:${imei}`}, 0))::text`;
     }
     const existentes = await imeisExistentesIphone(imeis, tx);
     if (existentes.length) throw new IphoneError(`Ya registrados en CONECTAMOS: ${existentes.join(", ")}.`, 409);
-    const proveedor = deuda ? await proveedorActivoIphone(tx, deuda.proveedorId) : null;
+    const proveedor = await proveedorActivoIphone(tx, proveedorId);
 
     for (const imei of imeis) {
       const [{ id }] = await tx.$queryRaw<{ id: number }[]>`
         INSERT INTO "BodegaIphoneEquipo" (
           "imei", "referencia", "capacidad", "condicion", "bateria", "color", "costo",
-          "fechaIngreso", "observaciones", "creadoPorId", "creadoPor"
+          "fechaIngreso", "observaciones", "creadoPorId", "creadoPor", "proveedorCompraId", "proveedorCompra"
         )
         VALUES (
           ${imei}, ${ficha.referencia}, ${ficha.capacidad}, ${ficha.condicion}, ${ficha.bateria}::smallint,
-          ${ficha.color}, ${ficha.costo}::numeric, ${ficha.fechaIngreso}::date, ${ficha.observaciones}, ${actor.id}, ${actor.nombre}
+          ${ficha.color}, ${ficha.costo}::numeric, ${ficha.fechaIngreso}::date, ${ficha.observaciones}, ${actor.id}, ${actor.nombre},
+          ${proveedor.id}, ${proveedor.nombre}
         ) RETURNING "id"
       `;
-      if (deuda && proveedor) {
+      if (deuda) {
         await tx.$executeRaw`
           INSERT INTO "BodegaIphoneObligacion" ("equipoId", "valor", "fecha", "vencimiento", "proveedorId", "proveedor")
           VALUES (${id}, ${deuda.valor}::numeric, ${deuda.fecha}::date, ${deuda.vencimiento}::date, ${proveedor.id}, ${proveedor.nombre})
@@ -133,14 +153,14 @@ export async function ingresarIphones(
       }
       await agregarEventoIphone(tx, id, "INGRESO", actor, {
         imei, ...ficha, estadoFinanciero: deuda ? "PENDIENTE" : "CANCELADO",
-        ...(deuda && proveedor ? { ...deuda, proveedor: proveedor.nombre } : {}),
+        ...deuda, proveedorId: proveedor.id, proveedor: proveedor.nombre,
       });
     }
     return { cantidad: imeis.length };
   });
 }
 
-export async function listarIphones() {
+export async function listarIphones(incluirArchivados = false) {
   return prisma.$queryRaw<IphoneItem[]>`
     SELECT e."id", e."imei", e."referencia", e."capacidad", e."condicion", e."bateria", e."color",
       e."costo"::float8 AS costo, to_char(e."fechaIngreso", 'YYYY-MM-DD') AS "fechaIngreso", e."observaciones",
@@ -153,20 +173,30 @@ export async function listarIphones() {
       END AS "estadoFisico",
       CASE WHEN t."estado" IN ('PENDIENTE', 'RECIBIDO') THEN p."sedeDestinoId" END AS "sedeId",
       CASE WHEN t."estado" IN ('PENDIENTE', 'RECIBIDO') THEN s."nombre" END AS "sedeNombre",
+      p."id" AS "prestamoId",
       CASE
         WHEN o."valor" IS NULL OR a."pagado" >= o."valor" THEN 'CANCELADO'
         WHEN a."pagado" > 0 THEN 'ABONO_PARCIAL'
         ELSE 'PENDIENTE'
       END AS "estadoFinanciero",
-      o."proveedor", o."proveedorId",
+      COALESCE(e."proveedorCompra", o."proveedor") AS proveedor,
+      COALESCE(e."proveedorCompraId", o."proveedorId") AS "proveedorId",
       COALESCE(o."valor", 0)::float8 AS deuda,
       COALESCE(o."valor" - a."pagado", 0)::float8 AS saldo,
       (CASE WHEN o."valor" IS NULL THEN e."costo" ELSE a."pagado" END)::float8 AS pagado,
+      to_char(o."fecha", 'YYYY-MM-DD') AS "fechaDeuda",
       to_char(o."vencimiento", 'YYYY-MM-DD') AS vencimiento,
       (CASE WHEN t."estado" = 'RECIBIDO'
         AND p."estado" IN ('APROBADO', 'PAGO_PENDIENTE_APROBACION', 'DEVOLUCION_PENDIENTE')
-        AND i."estadoFinanciero" = 'DEUDA' THEN p."costo" ELSE 0 END)::float8 AS "porRecuperar",
-      EXISTS (SELECT 1 FROM "BodegaIphoneTraslado" h WHERE h."equipoId" = e."id") AS enviado
+        AND i."estadoFinanciero" = 'DEUDA' AND i."deboA" = ${IPHONE_ANGIE} THEN p."costo" ELSE 0 END)::float8 AS "porRecuperar",
+      e."archivado", h.enviado,
+      NOT e."archivado" AND o."equipoId" IS NULL AND NOT h.enviado AS "puedeEliminar",
+      NOT e."archivado" AND COALESCE(
+        t."estado" = 'RECIBIDO' AND (
+          (p."estado" = 'APROBADO' AND i."estadoActual" = 'BODEGA')
+          OR (p."estado" = 'DEVOLUCION_PENDIENTE' AND i."estadoActual" = 'DEVOLUCION_PENDIENTE')
+        ) AND i."estadoFinanciero" = 'DEUDA' AND i."deboA" = ${IPHONE_ANGIE}, false
+      ) AS "puedeRegresar"
     FROM "BodegaIphoneEquipo" e
     LEFT JOIN "BodegaIphoneObligacion" o ON o."equipoId" = e."id"
     LEFT JOIN LATERAL (
@@ -179,6 +209,10 @@ export async function listarIphones() {
     LEFT JOIN "PrestamoSede" p ON p."id" = t."prestamoId"
     LEFT JOIN "InventarioSede" i ON i."id" = t."inventarioSedeId"
     LEFT JOIN "Sede" s ON s."id" = p."sedeDestinoId"
+    CROSS JOIN LATERAL (
+      SELECT EXISTS (SELECT 1 FROM "BodegaIphoneTraslado" h WHERE h."equipoId" = e."id") AS enviado
+    ) h
+    WHERE ${incluirArchivados} OR NOT e."archivado"
     ORDER BY e."id" DESC
   `;
 }
@@ -200,37 +234,47 @@ export async function historialIphone(id: number): Promise<IphoneEvento[]> {
   return filas.map((fila) => ({ ...fila, fecha: new Date(fila.fecha).toISOString() }));
 }
 
-export async function editarIphone(id: number, ficha: IphoneFicha, actor: IphoneActor) {
+export async function editarIphone(id: number, ficha: IphoneFicha, actor: IphoneActor, proveedorCompraId?: number) {
   return prisma.$transaction(async (tx) => {
-    const [actual] = await tx.$queryRaw<IphoneFicha[]>`
+    const [actual] = await tx.$queryRaw<(IphoneFicha & { archivado: boolean; proveedorCompraId: number | null })[]>`
       SELECT "referencia", "capacidad", "condicion", "bateria", "color", "costo"::float8 AS costo,
-        to_char("fechaIngreso", 'YYYY-MM-DD') AS "fechaIngreso", "observaciones"
+        to_char("fechaIngreso", 'YYYY-MM-DD') AS "fechaIngreso", "observaciones", "archivado", "proveedorCompraId"
       FROM "BodegaIphoneEquipo" WHERE "id" = ${id} FOR UPDATE
     `;
     if (!actual) throw new IphoneError("Equipo no encontrado.", 404);
-    const [bloqueos] = await tx.$queryRaw<{ activo: boolean; enviado: boolean; obligacion: boolean }[]>`
+    if (actual.archivado) throw new IphoneError("Restaura el equipo para editarlo.", 409);
+    const [bloqueos] = await tx.$queryRaw<{ activo: boolean; enviado: boolean; proveedorObligacionId: number | null }[]>`
       SELECT EXISTS (
         SELECT 1 FROM "BodegaIphoneTraslado" WHERE "equipoId" = ${id} AND "estado" IN ('PENDIENTE', 'RECIBIDO')
       ) AS activo, EXISTS (
         SELECT 1 FROM "BodegaIphoneTraslado" WHERE "equipoId" = ${id}
-      ) AS enviado, EXISTS (
-        SELECT 1 FROM "BodegaIphoneObligacion" WHERE "equipoId" = ${id}
-      ) AS obligacion
+      ) AS enviado, (
+        SELECT "proveedorId" FROM "BodegaIphoneObligacion" WHERE "equipoId" = ${id}
+      ) AS "proveedorObligacionId"
     `;
     if (bloqueos.activo) throw new IphoneError("El equipo tiene un envío activo. Actualiza la lista para revisar su estado.", 409);
-    if ((bloqueos.enviado || bloqueos.obligacion) &&
+    if ((bloqueos.enviado || bloqueos.proveedorObligacionId !== null) &&
       (actual.costo !== ficha.costo || actual.fechaIngreso !== ficha.fechaIngreso)) {
       throw new IphoneError("El costo y la fecha de ingreso están vinculados a una obligación o a un envío.", 409);
     }
+    const proveedorRegistradoId = actual.proveedorCompraId ?? bloqueos.proveedorObligacionId;
+    if (proveedorCompraId !== undefined && proveedorRegistradoId !== null && proveedorCompraId !== proveedorRegistradoId) {
+      throw new IphoneError("El equipo ya tiene un proveedor de compra registrado.", 409);
+    }
+    const proveedor = proveedorCompraId !== undefined && proveedorRegistradoId === null
+      ? await proveedorActivoIphone(tx, proveedorCompraId) : null;
     const cambios = Object.fromEntries((Object.keys(ficha) as (keyof IphoneFicha)[])
       .filter((campo) => ficha[campo] !== actual[campo])
       .map((campo) => [campo, { antes: actual[campo], despues: ficha[campo] }]));
+    if (proveedor) cambios.proveedor = { antes: null, despues: proveedor.nombre };
     if (!Object.keys(cambios).length) return { ok: true };
 
     await tx.$executeRaw`
       UPDATE "BodegaIphoneEquipo" SET "referencia" = ${ficha.referencia}, "capacidad" = ${ficha.capacidad},
         "condicion" = ${ficha.condicion}, "bateria" = ${ficha.bateria}::smallint, "color" = ${ficha.color},
-        "costo" = ${ficha.costo}::numeric, "fechaIngreso" = ${ficha.fechaIngreso}::date, "observaciones" = ${ficha.observaciones}
+        "costo" = ${ficha.costo}::numeric, "fechaIngreso" = ${ficha.fechaIngreso}::date, "observaciones" = ${ficha.observaciones},
+        "proveedorCompraId" = COALESCE(${proveedor?.id ?? null}::integer, "proveedorCompraId"),
+        "proveedorCompra" = COALESCE(${proveedor?.nombre ?? null}::text, "proveedorCompra")
       WHERE "id" = ${id}
     `;
     await agregarEventoIphone(tx, id, "EDICION", actor, cambios);

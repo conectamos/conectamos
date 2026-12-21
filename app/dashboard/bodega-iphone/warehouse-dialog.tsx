@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
-import { IPHONE_ANGIE, LIMITE_LOTE_IPHONE, type IphoneEvento, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
+import { LIMITE_LOTE_IPHONE, type IphoneEvento, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
 import { extraerImeisMasivos, revisarEntradasImeis } from "@/lib/inventory-imeis";
 import { formatoFechaHora, formatoPesos } from "@/lib/monthly-reports-view";
 import SupplierSelector from "./supplier-selector";
@@ -10,11 +10,21 @@ import { iphonePost, iphoneRequest } from "./warehouse-view";
 import styles from "./warehouse.module.css";
 
 export type SedeOption = { id: number; nombre: string };
+type EquipmentChange = "return" | "archive" | "restore";
 export type WarehouseAction =
   | { type: "intake" }
-  | { type: "edit"; item: IphoneItem }
-  | { type: "history"; item: IphoneItem }
+  | { type: "edit" | "history" | EquipmentChange; item: IphoneItem }
   | { type: "dispatch" | "payment"; items: IphoneItem[] };
+
+const equipmentChanges = {
+  return: { accion: "regresar", title: "Regresar a Bodega iPhone", button: "Confirmar regreso", success: "Equipo recibido en Bodega iPhone." },
+  archive: { accion: "eliminar", title: "Eliminar del inventario activo", button: "Eliminar equipo", success: "Equipo retirado del inventario activo." },
+  restore: { accion: "restaurar", title: "Restaurar al inventario activo", button: "Restaurar equipo", success: "Equipo restaurado al inventario activo." },
+} as const;
+
+function isEquipmentChange(type: WarehouseAction["type"]): type is EquipmentChange {
+  return type === "return" || type === "archive" || type === "restore";
+}
 
 function Dialog({ title, busy, onClose, children }: {
   title: string;
@@ -118,21 +128,19 @@ function IntakeFields({ imei, setImei, preview, onPreview, reviewBusy, canPrevie
       )}
       <EquipmentFields today={today} />
       <fieldset className={styles.fieldGroup}>
-        <legend>Deuda con el proveedor</legend>
-        <label>Estado financiero inicial
+        <legend>Compra del equipo</legend>
+        {supplierSelector}
+        <label>Estado de pago al proveedor
           <select name="estadoFinanciero" value={financial} onChange={(event) => setFinancial(event.target.value)}>
-            <option value="PENDIENTE">Pendiente por pagar</option><option value="CANCELADO">Cancelado</option>
+            <option value="PENDIENTE">Pendiente por pagar</option><option value="CANCELADO">Pagado</option>
           </select>
         </label>
         {financial === "PENDIENTE" && (
-          <>
-            {supplierSelector}
-            <div className={styles.formGrid}>
-              <label>Valor de la deuda por equipo (COP)<input name="valorDeuda" type="number" min=".01" step=".01" required /></label>
-              <label>Fecha de la deuda<input name="fechaDeuda" type="date" defaultValue={today} required /></label>
-              <label>Vencimiento<input name="vencimiento" type="date" required /></label>
-            </div>
-          </>
+          <div className={styles.formGrid}>
+            <label>Valor de la deuda por equipo (COP)<input name="valorDeuda" type="number" min=".01" step=".01" required /></label>
+            <label>Fecha de la deuda<input name="fechaDeuda" type="date" defaultValue={today} required /></label>
+            <label>Vencimiento<input name="vencimiento" type="date" required /></label>
+          </div>
         )}
         {bulk && <p className={styles.hint}>La información del equipo y su estado inicial se aplican a cada IMEI confirmado.</p>}
       </fieldset>
@@ -144,7 +152,10 @@ const eventLabels: Record<string, string> = {
   INGRESO: "Ingreso a bodega", EDICION: "Edición de equipo", MODIFICACION: "Edición de equipo",
   ENVIO: "Envío a sede", DESPACHO: "Envío a sede", RECEPCION: "Recepción en sede",
   VENTA: "Venta", DEVOLUCION: "Devolución", PAGO_PROVEEDOR: "Pago al proveedor",
-  OBLIGACION: "Obligación con el proveedor",
+  OBLIGACION: "Obligación con el proveedor", PRESTAMO_RECIBIDO: "Recepción en sede",
+  PRESTAMO_DEVUELTO: "Regreso a Bodega iPhone", SOLICITUD_PAGO_SEDE: "Solicitud de pago de sede",
+  PAGO_SEDE: "Pago de sede a iPhone Angie", ARCHIVADO: "Equipo retirado del inventario activo",
+  RESTAURADO: "Equipo restaurado al inventario activo",
 };
 
 function showDetail(value: unknown): ReactNode {
@@ -206,6 +217,7 @@ function History({ item }: { item: IphoneItem }) {
 
 const titles = {
   intake: "Ingresar equipos", edit: "Editar equipo", dispatch: "Enviar a sede", payment: "Registrar pago a proveedor", history: "Historial del IMEI",
+  return: equipmentChanges.return.title, archive: equipmentChanges.archive.title, restore: equipmentChanges.restore.title,
 };
 
 export default function WarehouseDialog({ action, today, sedes, proveedores, onProveedoresChange, onClose, onSuccess }: {
@@ -214,7 +226,7 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
 }) {
   const [imei, setImei] = useState("");
   const [preview, setPreview] = useState<ReturnType<typeof revisarEntradasImeis> | null>(null);
-  const [proveedorId, setProveedorId] = useState(() => String(proveedores.find((item) => item.nombre === IPHONE_ANGIE)?.id ?? ""));
+  const [proveedorId, setProveedorId] = useState("");
   const [busy, setBusy] = useState<"review" | "send" | "catalog" | null>(null);
   const [error, setError] = useState("");
   const inFlight = useRef(false);
@@ -243,6 +255,11 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
     }
   }
 
+  function supplierSelector(required: boolean) {
+    return <SupplierSelector suppliers={proveedores} value={proveedorId} busy={busy === "catalog"} required={required}
+      onChange={setProveedorId} onSuppliersChange={onProveedoresChange} run={(callback) => run("catalog", callback)} />;
+  }
+
   function withKey(payload: object) {
     const serialized = JSON.stringify(payload);
     if (request.current?.payload !== serialized) request.current = { key: crypto.randomUUID(), payload: serialized };
@@ -263,23 +280,33 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
         case "intake": {
           if (!previewOk || !preview) throw new Error("Previsualiza los IMEI y corrige los errores antes de confirmar.");
           const estadoFinanciero = value("estadoFinanciero");
-          const id = Number(value("proveedorId"));
-          if (estadoFinanciero === "PENDIENTE" && !proveedores.some((item) => item.id === id)) {
-            throw new Error("Selecciona un proveedor para registrar la deuda.");
+          const proveedorCompraId = Number(value("proveedorCompraId"));
+          if (!proveedores.some((item) => item.id === proveedorCompraId)) {
+            throw new Error("Selecciona el proveedor de compra.");
           }
           const result = await iphonePost<{ cantidad: number }>(withKey({
-            accion: "ingresar", ...fields(), imeis: preview.imeisValidos, estadoFinanciero,
+            accion: "ingresar", ...fields(), imeis: preview.imeisValidos, estadoFinanciero, proveedorCompraId,
             ...(estadoFinanciero === "PENDIENTE" ? {
-              deuda: { proveedorId: id, valor: value("valorDeuda"), fecha: value("fechaDeuda"), vencimiento: value("vencimiento") },
+              deuda: { valor: value("valorDeuda"), fecha: value("fechaDeuda"), vencimiento: value("vencimiento") },
             } : {}),
           }));
           onSuccess(result.cantidad === 1 ? "Equipo ingresado." : `${result.cantidad} equipos ingresados.`);
           break;
         }
-        case "edit":
-          await iphonePost({ accion: "editar", id: action.item.id, ...fields() });
+        case "edit": {
+          const supplier = value("proveedorCompraId");
+          await iphonePost({ accion: "editar", id: action.item.id, ...fields(), ...(supplier ? { proveedorCompraId: Number(supplier) } : {}) });
           onSuccess("Cambios guardados.");
           break;
+        }
+        case "return":
+        case "archive":
+        case "restore": {
+          const { accion, success } = equipmentChanges[action.type];
+          await iphonePost({ accion, id: action.item.id });
+          onSuccess(success);
+          break;
+        }
         case "dispatch":
           await iphonePost({ accion: "enviar", ids: action.items.map((item) => item.id), sedeId: Number(value("sede")) });
           onSuccess(action.items.length === 1 ? "Equipo enviado a sede." : `${action.items.length} equipos enviados a sede.`);
@@ -303,8 +330,7 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
             {action.type === "intake" && (
               <IntakeFields imei={imei} setImei={changeImei} preview={preview}
                 canPreview={imeis.length > 0 && !busy} reviewBusy={busy === "review"} today={today}
-                supplierSelector={<SupplierSelector suppliers={proveedores} value={proveedorId} busy={busy === "catalog"}
-                  onChange={setProveedorId} onSuppliersChange={onProveedoresChange} run={(callback) => run("catalog", callback)} />}
+                supplierSelector={supplierSelector(true)}
                 onPreview={() => { void run("review", async () => {
                   if (imeis.length > LIMITE_LOTE_IPHONE) throw new Error(`Divide la carga en lotes de hasta ${LIMITE_LOTE_IPHONE} IMEI.`);
                   const preliminary = revisarEntradasImeis(imeis);
@@ -317,8 +343,15 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
                 }); }} />
             )}
             {action.type === "edit" && (
-              <><p>IMEI <code>{action.item.imei}</code></p><EquipmentFields item={action.item} today={today} /></>
+              <>
+                <p>IMEI <code>{action.item.imei}</code></p>
+                {action.item.proveedorId === null && action.item.estadoFinanciero === "CANCELADO"
+                  ? supplierSelector(false)
+                  : <p>Proveedor de compra · <strong>{action.item.proveedor ?? "Sin registrar"}</strong></p>}
+                <EquipmentFields item={action.item} today={today} />
+              </>
             )}
+            {isEquipmentChange(action.type) && "item" in action && <EquipmentConfirmation type={action.type} item={action.item} />}
             {action.type === "dispatch" && (
               <>
                 <ul className={styles.compactList}>{action.items.map((item) => <li key={item.id}>{item.referencia} <code>{item.imei}</code></li>)}</ul>
@@ -326,7 +359,7 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
                   <option value="" disabled>Seleccionar sede</option>
                   {sedes.map((sede) => <option key={sede.id} value={sede.id}>{sede.nombre}</option>)}
                 </select></label>
-                <p className={styles.hint}>Los equipos quedarán pendientes de recepción con <strong>DEBO A IPHONE ANGIE</strong> en la sede.</p>
+                <p className={styles.hint}>Cuando la sede confirme la recepción, el costo de cada equipo se registrará como <strong>DEBO A IPHONE ANGIE</strong>.</p>
               </>
             )}
             {action.type === "payment" && (
@@ -353,13 +386,30 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
           {error && <p className={styles.error} role="alert">{error}</p>}
           <footer className={styles.dialogFooter}>
             <button type="button" className={styles.button} disabled={Boolean(busy)} onClick={onClose}>Cancelar</button>
-            <button type="submit" className={`${styles.button} ${styles.primary}`}
-              disabled={Boolean(busy) || (action.type === "intake" && !previewOk)}>
-              {busy === "send" ? "Guardando…" : action.type === "dispatch" ? "Confirmar envío" : "Confirmar"}
+            <button type="submit" className={`${styles.button} ${action.type === "archive" ? styles.supplierRemove : styles.primary}`}
+              disabled={Boolean(busy) || (action.type === "intake" && (!previewOk || !proveedores.some((item) => String(item.id) === proveedorId)))}>
+              {busy === "send" ? "Guardando…" : isEquipmentChange(action.type) ? equipmentChanges[action.type].button : action.type === "dispatch" ? "Confirmar envío" : "Confirmar"}
             </button>
           </footer>
         </form>
       )}
     </Dialog>
+  );
+}
+
+function EquipmentConfirmation({ type, item }: { type: EquipmentChange; item: IphoneItem }) {
+  return (
+    <>
+      <p><strong>{item.referencia}</strong> · <code>{item.imei}</code></p>
+      {type === "return" && (
+        <>
+          <p>Confirma el regreso cuando el equipo ya esté físicamente en Bodega iPhone.</p>
+          <p>Se cerrará el saldo de <strong>{item.sedeNombre ?? "la sede"}</strong> con <strong>IPHONE ANGIE</strong>
+            {item.porRecuperar > 0 ? ` por ${formatoPesos(item.porRecuperar)} COP` : ""}.</p>
+        </>
+      )}
+      {type === "archive" && <p>El equipo se retirará del inventario activo. Podrás restaurarlo desde Equipos eliminados.</p>}
+      {type === "restore" && <p>El equipo volverá al inventario activo de Bodega iPhone.</p>}
+    </>
   );
 }

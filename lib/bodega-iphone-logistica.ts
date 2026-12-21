@@ -21,6 +21,8 @@ type EquipoTraslado = {
   costo: string;
 };
 
+type EquipoParaEnviar = EquipoTraslado & { archivado: boolean };
+
 type AccionPrestamoIphone = "RECIBIR" | "RECHAZADO" | "CANCELADO" | "SOLICITAR_DEVOLUCION" | "DEVOLVER" | "RECHAZAR_DEVOLUCION";
 type UsuarioLogistica = {
   id: number;
@@ -73,13 +75,16 @@ export async function enviarIphones(ids: number[], sedeId: number, actor: Iphone
     }
     await validarRutaIphone(tx, [origen.id, destino.id]);
 
-    const equipos = await tx.$queryRaw<EquipoTraslado[]>`
-      SELECT id, imei, referencia, capacidad, condicion, bateria, color, costo::text AS costo
+    const equipos = await tx.$queryRaw<EquipoParaEnviar[]>`
+      SELECT id, imei, referencia, capacidad, condicion, bateria, color, costo::text AS costo, archivado
       FROM "BodegaIphoneEquipo"
       WHERE id IN (SELECT value::integer FROM jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))
       ORDER BY id FOR NO KEY UPDATE
     `;
     if (equipos.length !== ids.length) throw new IphoneError("Alguno de los equipos seleccionados no existe.", 404);
+    if (equipos.some(equipo => equipo.archivado)) {
+      throw new IphoneError("Restaura los equipos archivados antes de enviarlos.", 409);
+    }
     const ocupados = await tx.$queryRaw<{ equipoId: number }[]>`
       SELECT "equipoId" FROM "BodegaIphoneTraslado"
       WHERE "equipoId" IN (SELECT value::integer FROM jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))
@@ -100,15 +105,17 @@ export async function enviarIphones(ids: number[], sedeId: number, actor: Iphone
         INSERT INTO "BodegaIphoneTraslado" ("equipoId", "prestamoId", estado)
         VALUES (${equipo.id}, ${prestamo.id}, 'PENDIENTE')
       `;
-      await agregarEventoIphone(tx, equipo.id, "ENVIO", actor, {
-        prestamoId: prestamo.id, sedeId: destino.id, sede: destino.nombre, costo: Number(equipo.costo),
-      });
-      await tx.movimientoInventario.create({
+      const movimiento = await tx.movimientoInventario.create({
         data: {
           imei: equipo.imei, referencia: equipo.referencia, color: equipo.color, costo: Number(equipo.costo),
           tipoMovimiento: "SALIDA_BODEGA_IPHONE", origen: ORIGEN_IPHONE, sedeId: destino.id,
           observacion: `Bodega iPhone envía a ${destino.nombre}. Pendiente de recepción.`,
         },
+        select: { id: true },
+      });
+      await agregarEventoIphone(tx, equipo.id, "ENVIO", actor, {
+        prestamoId: prestamo.id, movimientoInventarioId: movimiento.id,
+        sedeId: destino.id, sede: destino.nombre, costo: Number(equipo.costo),
       });
       prestamoIds.push(prestamo.id);
     }
@@ -151,7 +158,26 @@ async function recibirEquipoIphone(
   `;
 }
 
-export async function procesarPrestamoIphone(prestamoId: number, accion: AccionPrestamoIphone, usuario: UsuarioLogistica) {
+export async function regresarIphone(equipoId: number, usuario: UsuarioLogistica) {
+  if (!puedeGestionarBodegaIphone(usuario)) {
+    throw new IphoneError("No tienes permiso para regresar este equipo a Bodega iPhone.", 403);
+  }
+  const [traslado] = await prisma.$queryRaw<{ prestamoId: number }[]>`
+    SELECT "prestamoId" FROM "BodegaIphoneTraslado"
+    WHERE "equipoId" = ${equipoId} AND "estado" = 'RECIBIDO'
+  `;
+  if (!traslado) throw new IphoneError("El equipo no tiene un envío recibido que pueda regresar a la bodega.", 409);
+  const mensaje = await procesarPrestamoIphone(traslado.prestamoId, "DEVOLVER", usuario, { recepcionDirecta: true });
+  if (!mensaje) throw new IphoneError("El envío ya no está disponible para la devolución.", 409);
+  return { ok: true, mensaje, prestamoId: traslado.prestamoId };
+}
+
+export async function procesarPrestamoIphone(
+  prestamoId: number,
+  accion: AccionPrestamoIphone,
+  usuario: UsuarioLogistica,
+  opciones?: { recepcionDirecta: true },
+) {
   const traslado = await obtenerTrasladoIphone(prisma, prestamoId);
   if (!traslado) return null;
 
@@ -170,7 +196,9 @@ export async function procesarPrestamoIphone(prestamoId: number, accion: AccionP
     if (!puedeGestionarBodegaIphone(usuario) && (!operaDestino || usuario.sedeId !== prestamo.sedeDestinoId)) {
       throw new IphoneError("No tienes permiso para realizar esta acción en Bodega iPhone.", 403);
     }
-    if (prestamo.estado !== transicion.previo || actual.estado !== (transicion.previo === "PENDIENTE" ? "PENDIENTE" : "RECIBIDO")) {
+    const retornoDirecto = accion === "DEVOLVER" && opciones?.recepcionDirecta && prestamo.estado === "APROBADO";
+    const estadoPrestamoPrevio = retornoDirecto ? "APROBADO" : transicion.previo;
+    if (prestamo.estado !== estadoPrestamoPrevio || actual.estado !== (estadoPrestamoPrevio === "PENDIENTE" ? "PENDIENTE" : "RECIBIDO")) {
       throw new IphoneError("El estado del envío cambió. Actualiza la pantalla y vuelve a intentar.", 409);
     }
     if (accion === "RECIBIR") {
@@ -180,7 +208,7 @@ export async function procesarPrestamoIphone(prestamoId: number, accion: AccionP
       await tx.$executeRaw`UPDATE "BodegaIphoneTraslado" SET estado = 'CANCELADO' WHERE id = ${actual.id}`;
     } else {
       if (!actual.inventarioSedeId) throw new IphoneError("El inventario de sede del traslado no está registrado.", 409);
-      const estadoActual = accion === "SOLICITAR_DEVOLUCION" ? "BODEGA" : "DEVOLUCION_PENDIENTE";
+      const estadoActual = accion === "SOLICITAR_DEVOLUCION" || retornoDirecto ? "BODEGA" : "DEVOLUCION_PENDIENTE";
       const estadoNuevo = accion === "DEVOLVER" ? "TRASLADO" : accion === "SOLICITAR_DEVOLUCION" ? "DEVOLUCION_PENDIENTE" : "BODEGA";
       const inventario = await tx.inventarioSede.updateMany({
         where: { id: actual.inventarioSedeId, sedeId: prestamo.sedeDestinoId, imei: equipo.imei, estadoActual, estadoFinanciero: "DEUDA", deboA: IPHONE_ANGIE },
@@ -196,7 +224,7 @@ export async function procesarPrestamoIphone(prestamoId: number, accion: AccionP
     }
 
     const actualizado = await tx.prestamoSede.updateMany({
-      where: { id: prestamoId, estado: transicion.previo }, data: { estado: transicion.nuevo },
+      where: { id: prestamoId, estado: estadoPrestamoPrevio }, data: { estado: transicion.nuevo },
     });
     if (!actualizado.count) throw new IphoneError("El estado del envío cambió durante la operación.", 409);
 

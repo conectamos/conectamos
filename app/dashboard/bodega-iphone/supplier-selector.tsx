@@ -7,10 +7,11 @@ import styles from "./warehouse.module.css";
 type SupplierResponse = { proveedor: IphoneProveedor; proveedores: IphoneProveedor[] };
 type Editor = "add" | "edit" | "remove" | null;
 
-export default function SupplierSelector({ suppliers, value, busy, onChange, onSuppliersChange, run }: {
+export default function SupplierSelector({ suppliers, value, busy, required = true, onChange, onSuppliersChange, run }: {
   suppliers: IphoneProveedor[];
   value: string;
   busy: boolean;
+  required?: boolean;
   onChange: (value: string) => void;
   onSuppliersChange: (suppliers: IphoneProveedor[]) => void;
   run: (callback: () => Promise<void>) => Promise<void>;
@@ -101,9 +102,9 @@ export default function SupplierSelector({ suppliers, value, busy, onChange, onS
 
   return (
     <div className={styles.supplierField}>
-      <label htmlFor={fieldId}>Proveedor</label>
+      <label htmlFor={fieldId}>Proveedor de compra</label>
       <div className={styles.supplierControls}>
-        <select id={fieldId} ref={supplierSelect} name="proveedorId" value={selected ? value : ""} required
+        <select id={fieldId} ref={supplierSelect} name="proveedorCompraId" value={selected ? value : ""} required={required}
           onChange={(event) => { onChange(event.target.value); selectEditor(null); }}>
           <option value="">Seleccionar proveedor</option>
           {suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.nombre}</option>)}
@@ -113,7 +114,7 @@ export default function SupplierSelector({ suppliers, value, busy, onChange, onS
           <DashboardIcon name="catalog" /> Gestionar
         </button>
       </div>
-      {suppliers.length === 0 && <p className={styles.hint}>Agrega un proveedor para registrar la deuda.</p>}
+      {suppliers.length === 0 && <p className={styles.hint}>Agrega un proveedor para seleccionarlo.</p>}
       {notice && <p className={styles.hint} role="status">{notice}</p>}
       {open && (
         <section className={styles.supplierPanel} id={panelId} aria-label="Gestionar proveedores" aria-busy={busy}>

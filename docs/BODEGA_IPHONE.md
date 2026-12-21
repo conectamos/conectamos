@@ -6,7 +6,7 @@ El módulo está en `/dashboard/bodega-iphone`. La página, la navegación y la 
 
 El alta individual y por lote pasa por una vista previa. La confirmación valida de nuevo los IMEI y reserva los identificadores dentro de una transacción. Las altas habituales de `InventarioPrincipal`, `InventarioSede` e `Inventario` respetan esa reserva mediante disparadores. Los registros históricos de un equipo en sedes distintas se conservan como parte del traslado. La condición es única y la batería se puede omitir al ingresar un equipo nuevo sellado.
 
-En **Ingresar equipos**, el selector **Proveedor** permite elegir a quién corresponde una compra pendiente, agregar un proveedor o gestionar los existentes. Retirar un proveedor lo oculta de los ingresos nuevos. Cada obligación y sus pagos conservan el nombre registrado al ingresar el equipo. Los abonos masivos agrupan equipos del mismo proveedor.
+En **Ingresar equipos**, selecciona el **Proveedor de compra** tanto para una compra pagada como para una pendiente. Una compra pendiente exige el valor, la fecha de deuda y el vencimiento. Cada equipo conserva el proveedor original. **Editar** permite completar ese dato en equipos anteriores que lo tienen vacío mientras estén disponibles en bodega. Retirar un proveedor lo oculta de los ingresos nuevos. Los abonos masivos agrupan equipos del mismo proveedor.
 
 El despacho registra un préstamo pendiente con la sede logística de bodega principal como origen y un vínculo propio de Bodega iPhone. La sede destino recibe el equipo desde Préstamos y su inventario queda con `DEUDA` e `IPHONE ANGIE` en **DEBO A**. El registro de destino conserva capacidad, condición y batería. El costo enviado queda registrado en el préstamo. Un rechazo libera el equipo. Una devolución de un préstamo activo vuelve a Bodega iPhone y conserva el historial. Para reasignar el equipo, la devolución se confirma antes de un nuevo despacho.
 
@@ -28,6 +28,10 @@ El indicador **Total cancelado al proveedor** suma el costo de los ingresos marc
 
 Los lotes aplican sus cambios en una sola transacción. La clave de solicitud hace idempotentes las altas y los pagos. Las fichas se pueden editar mientras están en bodega. El costo y la fecha de ingreso quedan fijados al registrar una obligación o efectuar el primer envío.
 
+**Regresar a bodega** confirma que ya llegó el equipo desde la sede. El regreso de un equipo en stock con cobro vigente cierra el préstamo y deja de sumar su costo a **Por recuperar de las sedes**. La compra y sus pagos conservan su estado. Los cobros aprobados, los pagos pendientes de aprobación y las ventas requieren sus flujos existentes.
+
+**Eliminar** retira del listado activo un equipo disponible cuyo IMEI carece de obligaciones y traslados registrados. El IMEI queda reservado y el historial se puede consultar en **Equipos eliminados**, desde donde también se puede restaurar.
+
 ## Respaldo y cambio de versión
 
 El respaldo local previo al cambio está en `../tmp/bodega-iphone-respaldo-20261221-122620/`, junto al repositorio. Contiene las copias de los archivos versionados de las rutas compartidas, el dashboard, el esquema y el manifiesto, además del commit y el estado inicial del árbol de trabajo. El archivo `fuentes-adicionales-baseline.zip` conserva las demás rutas compartidas desde ese mismo commit.
@@ -46,3 +50,5 @@ Si ya existen operaciones, suspender altas y despachos nuevos conservando los co
 ### Catálogo de proveedores
 
 Aplicar `scripts/apply-bodega-iphone-proveedores-schema.sql` después del esquema base de Bodega iPhone y antes de desplegar la aplicación con el selector. La migración incorpora IPHONE ANGIE al catálogo y vincula las obligaciones previas con ese proveedor. Si ya se registraron deudas de distintos proveedores, conservar el catálogo y el historial ante una reversión.
+
+Para la ficha de compra y el archivo de equipos, aplicar luego `scripts/apply-bodega-iphone-compra-schema.sql` y `scripts/apply-bodega-iphone-archivo-schema.sql` antes de desplegar la aplicación. La primera conserva el proveedor de las obligaciones existentes. Las compras pagadas cuyo proveedor era desconocido quedan disponibles para completar al editar.

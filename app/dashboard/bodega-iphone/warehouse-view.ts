@@ -12,7 +12,7 @@ export const physicalLabels = {
 export const financialLabels = {
   PENDIENTE: "Pendiente por pagar",
   ABONO_PARCIAL: "Abono parcial",
-  CANCELADO: "Cancelado",
+  CANCELADO: "Pagado",
 };
 
 export const dueLabels = {
@@ -30,7 +30,7 @@ export function dueStatus(item: IphoneItem, today: string): keyof typeof dueLabe
 }
 
 export function available(item: IphoneItem) {
-  return item.estadoFisico === "DISPONIBLE" || item.estadoFisico === "DEVUELTO";
+  return !item.archivado && (item.estadoFisico === "DISPONIBLE" || item.estadoFisico === "DEVUELTO");
 }
 
 const displayDate = new Intl.DateTimeFormat("es-CO", { dateStyle: "medium", timeZone: "UTC" });
@@ -68,19 +68,21 @@ export async function exportInventory(items: IphoneItem[], today: string) {
     "Costo (COP)": item.costo,
     "Fecha de ingreso": item.fechaIngreso,
     Sede: item.sedeNombre || "Bodega iPhone",
-    "Estado físico": physicalLabels[item.estadoFisico],
-    Proveedor: item.proveedor ?? "",
-    "Estado financiero": financialLabels[item.estadoFinanciero],
+    "Estado físico": item.archivado ? "Eliminado" : physicalLabels[item.estadoFisico],
+    "Proveedor de compra": item.proveedor ?? "",
+    "Estado de pago al proveedor": financialLabels[item.estadoFinanciero],
     "Valor de la deuda (COP)": item.deuda,
     "Pagado al proveedor (COP)": item.pagado,
     "Saldo con el proveedor (COP)": item.saldo,
+    "Fecha de la deuda": item.fechaDeuda ?? "",
     Vencimiento: item.vencimiento ?? "",
-    "Estado del vencimiento": dueLabels[dueStatus(item, today)],
+    "Estado del vencimiento": item.vencimiento ? dueLabels[dueStatus(item, today)] : "",
+    "Envío a sede": item.prestamoId ?? "",
     "Por recuperar de sede (COP)": item.porRecuperar,
     Observaciones: item.observaciones ?? "",
   }));
   const sheet = utils.json_to_sheet(rows);
-  sheet["!cols"] = [19, 28, 14, 12, 14, 18, 16, 18, 21, 25, 28, 22, 27, 28, 30, 16, 25, 26, 38].map((wch) => ({ wch }));
+  sheet["!cols"] = [19, 28, 14, 12, 14, 18, 16, 18, 21, 25, 28, 22, 27, 28, 19, 16, 25, 15, 28, 38].map((wch) => ({ wch }));
   if (sheet["!ref"]) sheet["!autofilter"] = { ref: sheet["!ref"] };
   const book = utils.book_new();
   utils.book_append_sheet(book, sheet, "Bodega iPhone");

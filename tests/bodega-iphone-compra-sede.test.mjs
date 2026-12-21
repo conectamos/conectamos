@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { crearBaseIphone, iphoneAdmin, iphoneOperadorSede } from "./helpers/bodega-iphone-db.mjs";
+
+const ruta = "app/api/bodega-iphone/route.ts";
+const url = "http://qa.local/api/bodega-iphone";
+const ficha = {
+  referencia: "iPhone 14 QA", capacidad: "128 GB", condicion: "USADO", bateria: 85,
+  color: "Negro", costo: 1200000, fechaIngreso: "2026-12-01", observaciones: "Equipo de prueba",
+};
+
+async function post(handler, payload) {
+  const response = await handler.POST(new Request(url, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  }));
+  return { status: response.status, body: await response.json() };
+}
+
+async function items(api, todos = false) {
+  const response = await api.GET(new Request(url + (todos ? "?archivados=1" : "")));
+  assert.equal(response.status, 200);
+  return (await response.json()).items;
+}
+
+async function crearProveedor(api) {
+  const r = await post(api, { accion: "agregar-proveedor", nombre: "Mayorista de prueba" });
+  assert.equal(r.status, 200);
+  return r.body.proveedor;
+}
+
+function deudaCompra() {
+  return { valor: 900000, fecha: "2026-12-01", vencimiento: "2026-12-15" };
+}
+
+test("el proveedor de compra permanece visible y los pagos a proveedor y entre sedes se liquidan por separado", async (t) => {
+  const db = await crearBaseIphone(t);
+  const api = db.load(ruta);
+  const proveedor = await crearProveedor(api);
+  const imei = "001234567890141";
+  const ingreso = await post(api, {
+    ...ficha, accion: "ingresar", clave: "compra-sede-prueba", imeis: [imei],
+    proveedorCompraId: proveedor.id, estadoFinanciero: "PENDIENTE", deuda: deudaCompra(),
+  });
+  assert.equal(ingreso.status, 200);
+  const [comprado] = await items(api);
+  const { id } = comprado;
+  assert.equal(comprado.proveedor, proveedor.nombre);
+  assert.equal(comprado.proveedorId, proveedor.id);
+  assert.equal(comprado.fechaDeuda, "2026-12-01");
+  assert.equal(comprado.vencimiento, "2026-12-15");
+  assert.equal(comprado.saldo, 900000);
+  assert.equal(comprado.porRecuperar, 0);
+
+  const envio = await post(api, { accion: "enviar", ids: [id], sedeId: 2 });
+  assert.equal(envio.status, 200);
+  const [prestamoId] = envio.body.prestamoIds;
+  const [pendiente] = await items(api);
+  assert.equal(pendiente.prestamoId, prestamoId);
+  assert.equal(pendiente.estadoFisico, "PENDIENTE_RECEPCION");
+  assert.equal(pendiente.porRecuperar, 0);
+  const [movimiento] = (await db.pg.query(`
+    SELECT id, imei, costo FROM "MovimientoInventario" WHERE "tipoMovimiento" = 'SALIDA_BODEGA_IPHONE'
+  `)).rows;
+  assert.equal(movimiento.imei, imei);
+  assert.equal(movimiento.costo, 1200000);
+  const [evento] = (await db.pg.query('SELECT detalle FROM "BodegaIphoneEvento" WHERE tipo = \'ENVIO\'')).rows;
+  assert.equal(evento.detalle.prestamoId, prestamoId);
+  assert.equal(evento.detalle.movimientoInventarioId, movimiento.id);
+
+  const sedeRecibe = db.load("app/api/prestamos/aprobar/route.ts", iphoneOperadorSede);
+  assert.equal((await post(sedeRecibe, { id: prestamoId })).status, 200);
+  const [enSede] = await items(api);
+  assert.equal(enSede.proveedor, proveedor.nombre);
+  assert.equal(enSede.porRecuperar, 1200000);
+  assert.equal(enSede.puedeRegresar, true);
+  const [filaSede] = (await db.pg.query(`
+    SELECT i.imei, i."deboA", i."estadoFinanciero", t."prestamoId"
+    FROM "InventarioSede" i JOIN "BodegaIphoneTraslado" t ON t."inventarioSedeId" = i.id
+    WHERE t."equipoId" = $1
+  `, [id])).rows;
+  assert.deepEqual(filaSede, { imei, deboA: "IPHONE ANGIE", estadoFinanciero: "DEUDA", prestamoId });
+
+  const abono = {
+    accion: "pagar", clave: "abono-mayorista-qa", pagos: [{ id, valor: 250000 }],
+    fecha: "2026-12-03", referencia: "ABONO QA", observaciones: "Pago del proveedor de compra",
+  };
+  assert.equal((await post(api, abono)).status, 200);
+  const [abonado] = await items(api);
+  assert.equal(abonado.saldo, 650000);
+  assert.equal(abonado.porRecuperar, 1200000);
+  assert.deepEqual((await db.pg.query('SELECT id FROM "CajaMovimiento"')).rows, []);
+
+  const sedeSolicita = db.load("app/api/prestamos/solicitar-pago/route.ts", iphoneOperadorSede);
+  const solicitado = await post(sedeSolicita, { id: prestamoId });
+  assert.equal(solicitado.status, 200);
+  assert.equal(solicitado.body.valorSolicitado, 1200000);
+  const sedePaga = db.load("app/api/prestamos/aprobar-pago/route.ts");
+  assert.equal((await post(sedePaga, { id: prestamoId })).status, 200);
+  const [sedeAlDia] = await items(api);
+  assert.equal(sedeAlDia.proveedor, proveedor.nombre);
+  assert.equal(sedeAlDia.saldo, 650000);
+  assert.equal(sedeAlDia.porRecuperar, 0);
+  assert.equal(sedeAlDia.puedeRegresar, false);
+  assert.equal((await post(api, { accion: "regresar", id })).status, 409);
+  assert.deepEqual((await db.pg.query('SELECT tipo, valor, "sedeId" FROM "CajaMovimiento" ORDER BY id')).rows, [
+    { tipo: "INGRESO", valor: 1200000, sedeId: 1 }, { tipo: "EGRESO", valor: 1200000, sedeId: 2 },
+  ]);
+
+  assert.equal((await post(api, { ...abono, clave: "liquida-mayorista-qa", pagos: [{ id, valor: 650000 }] })).status, 200);
+  const [liquidado] = await items(api);
+  assert.equal(liquidado.estadoFinanciero, "CANCELADO");
+  assert.equal(liquidado.proveedor, proveedor.nombre);
+  assert.equal(liquidado.prestamoId, prestamoId);
+  const historial = (await db.pg.query(`
+    SELECT tipo, detalle FROM "BodegaIphoneEvento" WHERE "equipoId" = $1
+      AND tipo IN ('PAGO_PROVEEDOR', 'PAGO_SEDE') ORDER BY id
+  `, [id])).rows;
+  assert.deepEqual(historial.map((evento) => evento.tipo), ["PAGO_PROVEEDOR", "PAGO_SEDE", "PAGO_PROVEEDOR"]);
+  assert.equal(historial[0].detalle.proveedor, proveedor.nombre);
+  assert.equal(historial[1].detalle.prestamoId, prestamoId);
+  assert.equal(historial[2].detalle.proveedor, proveedor.nombre);
+});
+
+test("regresar, editar y eliminar respetan el estado físico, las obligaciones y el IMEI", async (t) => {
+  const db = await crearBaseIphone(t);
+  const api = db.load(ruta);
+  const proveedor = await crearProveedor(api);
+  const alta = {
+    ...ficha, accion: "ingresar", clave: "compra-operaciones-qa", imeis: ["001234567890142"],
+    estadoFinanciero: "CANCELADO",
+  };
+  assert.equal((await post(api, alta)).status, 400);
+  assert.equal((await post(api, { ...alta, proveedorCompraId: proveedor.id })).status, 200);
+  const [pagadoEnCompra] = await items(api);
+  assert.equal(pagadoEnCompra.proveedor, proveedor.nombre);
+  assert.equal(pagadoEnCompra.fechaDeuda, null);
+  assert.equal(pagadoEnCompra.vencimiento, null);
+  assert.equal(pagadoEnCompra.puedeEliminar, true);
+  const { id } = pagadoEnCompra;
+
+  assert.equal((await post(api, { accion: "eliminar", id })).status, 200);
+  assert.deepEqual(await items(api), []);
+  const [archivado] = await items(api, true);
+  assert.equal(archivado.archivado, true);
+  assert.equal(archivado.proveedor, proveedor.nombre);
+  assert.equal((await post(api, { ...alta, clave: "otro-intento-imei-qa", proveedorCompraId: proveedor.id })).status, 409);
+  assert.equal((await post(api, { accion: "enviar", ids: [id], sedeId: 2 })).status, 409);
+  assert.equal((await post(api, { ...ficha, accion: "editar", id, color: "Blanco" })).status, 409);
+  assert.equal((await post(api, { accion: "restaurar", id })).status, 200);
+  assert.equal((await items(api))[0].archivado, false);
+  assert.equal((await post(api, { ...ficha, accion: "editar", id, color: "Blanco" })).status, 200);
+  assert.equal((await items(api))[0].color, "Blanco");
+
+  assert.equal((await post(api, {
+    ...ficha, accion: "ingresar", clave: "compra-devolucion-qa", imeis: ["001234567890143"],
+    proveedorCompraId: proveedor.id, estadoFinanciero: "PENDIENTE", deuda: deudaCompra(),
+  })).status, 200);
+  const [financiado] = await items(api);
+  const envio = await post(api, { accion: "enviar", ids: [financiado.id], sedeId: 2 });
+  const [prestamoId] = envio.body.prestamoIds;
+  assert.equal((await post(api, { accion: "regresar", id: financiado.id })).status, 409);
+  assert.equal((await post(db.load("app/api/prestamos/aprobar/route.ts", iphoneOperadorSede), { id: prestamoId })).status, 200);
+  const regreso = await post(api, { accion: "regresar", id: financiado.id });
+  assert.equal(regreso.status, 200);
+  assert.equal(regreso.body.prestamoId, prestamoId);
+  const [devuelto] = await items(api);
+  assert.equal(devuelto.estadoFisico, "DEVUELTO");
+  assert.equal(devuelto.porRecuperar, 0);
+  assert.equal(devuelto.proveedor, proveedor.nombre);
+  assert.equal(devuelto.saldo, 900000);
+  assert.equal((await post(api, { accion: "eliminar", id: financiado.id })).status, 409);
+  assert.equal((await post(api, { ...ficha, accion: "editar", id: financiado.id, color: "Azul" })).status, 200);
+  assert.equal((await items(api))[0].color, "Azul");
+  assert.deepEqual((await db.pg.query('SELECT "estadoActual", "deboA" FROM "InventarioSede"')).rows,
+    [{ estadoActual: "TRASLADO", deboA: null }]);
+  assert.deepEqual((await db.pg.query('SELECT id FROM "CajaMovimiento"')).rows, []);
+  assert.ok((await db.pg.query('SELECT tipo FROM "BodegaIphoneEvento"')).rows.some((evento) => evento.tipo === "ARCHIVADO"));
+  assert.ok((await db.pg.query('SELECT tipo FROM "BodegaIphoneEvento"')).rows.some((evento) => evento.tipo === "PRESTAMO_DEVUELTO"));
+});

@@ -27,15 +27,20 @@ export type IphoneItem = IphoneFicha & {
   estadoFisico: IphoneEstadoFisico;
   sedeId: number | null;
   sedeNombre: string | null;
+  prestamoId: number | null;
   estadoFinanciero: IphoneEstadoFinanciero;
   proveedor: string | null;
   proveedorId: number | null;
   deuda: number;
   saldo: number;
   pagado: number;
+  fechaDeuda: string | null;
   vencimiento: string | null;
   porRecuperar: number;
   enviado: boolean;
+  puedeRegresar: boolean;
+  puedeEliminar: boolean;
+  archivado: boolean;
 };
 export type IphoneEvento = {
   tipo: string;

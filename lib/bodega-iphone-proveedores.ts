@@ -3,7 +3,6 @@ import prisma from "@/lib/prisma";
 import { IphoneError, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
 
 type QueryDb = Pick<Prisma.TransactionClient, "$queryRaw">;
-const PROVEEDOR_IPHONE_INICIAL = 1;
 
 function nombreProveedorIphone(value: unknown) {
   if (typeof value !== "string" || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value)) {
@@ -32,7 +31,7 @@ export async function listarProveedoresIphone(db: QueryDb = prisma) {
 
 export async function proveedorActivoIphone(
   tx: Prisma.TransactionClient,
-  id = PROVEEDOR_IPHONE_INICIAL,
+  id: number,
 ) {
   // El proveedor no se retira ni cambia de nombre durante el registro de un lote.
   const [proveedor] = await tx.$queryRaw<IphoneProveedor[]>`
