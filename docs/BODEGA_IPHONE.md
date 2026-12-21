@@ -6,6 +6,8 @@ El módulo está en `/dashboard/bodega-iphone`. La página, la navegación y la 
 
 El alta individual y por lote pasa por una vista previa. La confirmación valida de nuevo los IMEI y reserva los identificadores dentro de una transacción. Las altas habituales de `InventarioPrincipal`, `InventarioSede` e `Inventario` respetan esa reserva mediante disparadores. Los registros históricos de un equipo en sedes distintas se conservan como parte del traslado. La condición es única y la batería se puede omitir al ingresar un equipo nuevo sellado.
 
+En **Ingresar equipos**, el selector **Proveedor** permite elegir a quién corresponde una compra pendiente, agregar un proveedor o gestionar los existentes. Retirar un proveedor lo oculta de los ingresos nuevos. Cada obligación y sus pagos conservan el nombre registrado al ingresar el equipo. Los abonos masivos agrupan equipos del mismo proveedor.
+
 El despacho registra un préstamo pendiente con la sede logística de bodega principal como origen y un vínculo propio de Bodega iPhone. La sede destino recibe el equipo desde Préstamos y su inventario queda con `DEUDA` e `IPHONE ANGIE` en **DEBO A**. El registro de destino conserva capacidad, condición y batería. El costo enviado queda registrado en el préstamo. Un rechazo libera el equipo. Una devolución de un préstamo activo vuelve a Bodega iPhone y conserva el historial. Para reasignar el equipo, la devolución se confirma antes de un nuevo despacho.
 
 ## Saldos y trazabilidad
@@ -13,13 +15,14 @@ El despacho registra un préstamo pendiente con la sede logística de bodega pri
 | Dato | Fuente |
 | --- | --- |
 | Costo, ficha y alta | `BodegaIphoneEquipo` |
+| Catálogo de proveedores | `BodegaIphoneProveedor` |
 | Deuda y abonos al proveedor | `BodegaIphoneObligacion` y `BodegaIphonePago` |
 | Recepción, cobro en sede y venta | `PrestamoSede`, `InventarioSede` y `Venta`, vinculados mediante `BodegaIphoneTraslado` |
 | Historial de responsables y operaciones | `BodegaIphoneEvento` y movimientos de venta existentes |
 
 El saldo del proveedor es el valor original menos los pagos registrados por equipo. Los pagos de proveedor se registran en el módulo como en la bodega principal existente. El campo DEBO A en sede representa una cuenta por recuperar distinta. Su pago pasa por la solicitud y aprobación de Préstamos, con los movimientos de Caja establecidos para la sede.
 
-Los reportes por sede muestran el cobro en la sede logística de origen y la deuda en la sede de destino. El balance consolidado elimina las dos partidas internas. La obligación externa con IPHONE ANGIE se consulta en Bodega iPhone.
+Los reportes por sede muestran el cobro en la sede logística de origen y la deuda en la sede de destino. El balance consolidado elimina las dos partidas internas. La obligación externa con el proveedor seleccionado se consulta en Bodega iPhone.
 
 El indicador **Total cancelado al proveedor** suma el costo de los ingresos marcados como cancelados y los pagos registrados, incluidos los abonos parciales. **Por recuperar de sedes** suma el costo de los préstamos recibidos con cobro activo. Los vencimientos se calculan para la fecha de Colombia e incluyen el día actual y los cinco días siguientes en la alerta naranja. El equipo aparece como vendido cuando su registro de sede está en `VENDIDO`. La venta, sus reversos y los movimientos de sede son independientes del saldo del proveedor.
 
@@ -39,3 +42,7 @@ Antes de solicitar autorización para un cambio productivo
 Si la instalación está vacía, puede volver a la versión anterior de la aplicación y ejecutar `scripts/revert-bodega-iphone-schema.sql`. El script aborta si encuentra equipos iPhone.
 
 Si ya existen operaciones, suspender altas y despachos nuevos conservando los componentes de cobro, recepción y trazabilidad. Respaldar y conciliar préstamos, ventas, pagos y Caja posteriores al corte. La reversión en este escenario requiere una corrección que conserve dichos registros y los saldos por cobrar. Restaurar el respaldo anterior sobre producción eliminaría operaciones posteriores y requiere una decisión expresa del operador.
+
+### Catálogo de proveedores
+
+Aplicar `scripts/apply-bodega-iphone-proveedores-schema.sql` después del esquema base de Bodega iPhone y antes de desplegar la aplicación con el selector. La migración incorpora IPHONE ANGIE al catálogo y vincula las obligaciones previas con ese proveedor. Si ya se registraron deudas de distintos proveedores, conservar el catálogo y el historial ante una reversión.

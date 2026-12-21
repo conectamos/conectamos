@@ -69,18 +69,19 @@ export async function exportInventory(items: IphoneItem[], today: string) {
     "Fecha de ingreso": item.fechaIngreso,
     Sede: item.sedeNombre || "Bodega iPhone",
     "Estado físico": physicalLabels[item.estadoFisico],
-    "Estado con IPHONE ANGIE": financialLabels[item.estadoFinanciero],
+    Proveedor: item.proveedor ?? "",
+    "Estado financiero": financialLabels[item.estadoFinanciero],
     "Valor de la deuda (COP)": item.deuda,
     "Pagado al proveedor (COP)": item.pagado,
-    "Saldo con IPHONE ANGIE (COP)": item.saldo,
+    "Saldo con el proveedor (COP)": item.saldo,
     Vencimiento: item.vencimiento ?? "",
     "Estado del vencimiento": dueLabels[dueStatus(item, today)],
     "Por recuperar de sede (COP)": item.porRecuperar,
     Observaciones: item.observaciones ?? "",
   }));
   const sheet = utils.json_to_sheet(rows);
-  sheet["!cols"] = [19, 28, 14, 12, 14, 18, 16, 18, 21, 25, 28, 22, 27, 28, 16, 25, 26, 38].map((wch) => ({ wch }));
-  sheet["!autofilter"] = { ref: sheet["!ref"] || "A1:R1" };
+  sheet["!cols"] = [19, 28, 14, 12, 14, 18, 16, 18, 21, 25, 28, 22, 27, 28, 30, 16, 25, 26, 38].map((wch) => ({ wch }));
+  if (sheet["!ref"]) sheet["!autofilter"] = { ref: sheet["!ref"] };
   const book = utils.book_new();
   utils.book_append_sheet(book, sheet, "Bodega iPhone");
   writeFile(book, `bodega-iphone-${today}.xlsx`);

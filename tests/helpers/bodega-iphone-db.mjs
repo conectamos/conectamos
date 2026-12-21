@@ -35,6 +35,7 @@ const schema = `
     (4, 'SEDE INACTIVA', false, false), (5, 'VENTAS', true, false);
 `;
 const migration = readFileSync(new URL("../../scripts/apply-bodega-iphone-schema.sql", import.meta.url), "utf8");
+const migrationProveedores = readFileSync(new URL("../../scripts/apply-bodega-iphone-proveedores-schema.sql", import.meta.url), "utf8");
 const models = {
   sede: "Sede", inventarioSede: "InventarioSede", inventarioPrincipal: "InventarioPrincipal", inventario: "Inventario",
   prestamoSede: "PrestamoSede", movimientoInventario: "MovimientoInventario", venta: "Venta", usuario: "Usuario",
@@ -113,15 +114,19 @@ function adapter(pg) {
 export const iphoneAdmin = { id: 1, nombre: "Administración QA", perfilId: 11, perfilTipo: "ADMINISTRADOR", rolNombre: "ADMIN", sedeId: 1 };
 export const iphoneOperadorSede = { id: 2, nombre: "Operación QA", perfilId: 12, perfilTipo: "SUPERVISOR_TIENDA", rolNombre: "SUPERVISOR", sedeId: 2 };
 
-export async function crearBaseIphone(test, { aplicarMigracion = true } = {}) {
+export async function crearBaseIphone(test, { aplicarMigracion = true, aplicarProveedores = true } = {}) {
   const pg = new PGlite();
   test.after(() => pg.close());
   await pg.exec(schema);
-  if (aplicarMigracion) await pg.exec(migration);
+  async function migrar() {
+    await pg.exec(migration);
+    if (aplicarProveedores) await pg.exec(migrationProveedores);
+  }
+  if (aplicarMigracion) await migrar();
   const prisma = adapter(pg);
   const next = { NextResponse: { json: (body, options) => Response.json(body, options) } };
   return {
-    pg, prisma, aplicarMigracion: () => pg.exec(migration),
+    pg, prisma, aplicarMigracion: migrar, aplicarMigracionProveedores: () => pg.exec(migrationProveedores),
     load: (path, session = iphoneAdmin) => modules(prisma, { session, mocks: { "next/server": next } }).load(path),
   };
 }

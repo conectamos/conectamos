@@ -7,6 +7,7 @@ export const LIMITE_LOTE_IPHONE = 200;
 export const CONDICIONES_IPHONE = ["NUEVO", "USADO", "CPO"] as const;
 
 export type IphoneActor = { id: number; nombre: string };
+export type IphoneProveedor = { id: number; nombre: string };
 export type IphoneCondicion = (typeof CONDICIONES_IPHONE)[number];
 export type IphoneEstadoFisico = "DISPONIBLE" | "PENDIENTE_RECEPCION" | "EN_SEDE" | "VENDIDO" | "DEVUELTO";
 export type IphoneEstadoFinanciero = "PENDIENTE" | "ABONO_PARCIAL" | "CANCELADO";
@@ -27,6 +28,8 @@ export type IphoneItem = IphoneFicha & {
   sedeId: number | null;
   sedeNombre: string | null;
   estadoFinanciero: IphoneEstadoFinanciero;
+  proveedor: string | null;
+  proveedorId: number | null;
   deuda: number;
   saldo: number;
   pagado: number;
@@ -125,7 +128,7 @@ export function leerImeisIphone(valor: unknown) {
 
 export function leerIdIphone(valor: unknown) {
   if (typeof valor !== "number" || !Number.isInteger(valor) || valor < 1 || valor > 2147483647) {
-    throw new IphoneError("Identificador de equipo o sede inválido.");
+    throw new IphoneError("Identificador de equipo, sede o proveedor inválido.");
   }
   return valor;
 }

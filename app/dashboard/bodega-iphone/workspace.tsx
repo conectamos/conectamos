@@ -3,13 +3,13 @@
 import { useEffect, useState } from "react";
 import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_components/dashboard-icon";
 import { InventoryMetric } from "@/app/inventario/_components/inventory-dashboard-parts";
-import { LIMITE_LOTE_IPHONE, type IphoneItem } from "@/lib/bodega-iphone-domain";
+import { LIMITE_LOTE_IPHONE, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
 import { formatoNumero, formatoPesos } from "@/lib/monthly-reports-view";
 import WarehouseDialog, { type SedeOption, type WarehouseAction } from "./warehouse-dialog";
 import { available, dateLabel, dueLabels, dueStatus, exportInventory, financialLabels, iphoneRequest, physicalLabels } from "./warehouse-view";
 import styles from "./warehouse.module.css";
 
-type WarehouseData = { items: IphoneItem[]; sedes: SedeOption[]; hoy: string };
+type WarehouseData = { items: IphoneItem[]; sedes: SedeOption[]; proveedores: IphoneProveedor[]; hoy: string };
 type Filters = {
   query: string; condition: string; color: string; site: string; financial: string; due: string; from: string; to: string;
 };
@@ -25,8 +25,8 @@ function WarehouseSummary({ items, today }: { items: IphoneItem[]; today: string
     { label: "Nuevos disponibles", icon: "inventory", value: stock.filter((item) => item.condicion === "NUEVO").length },
     { label: "Usados disponibles", icon: "inventory", value: stock.filter((item) => item.condicion === "USADO").length },
     { label: "CPO disponibles", icon: "inventory", value: stock.filter((item) => item.condicion === "CPO").length },
-    { label: "Pendiente con IPHONE ANGIE", icon: "wallet", value: sum(items, "saldo"), money: true },
-    { label: "Pagado a IPHONE ANGIE", icon: "check", value: sum(items, "pagado"), money: true },
+    { label: "Pendiente con proveedores", icon: "wallet", value: sum(items, "saldo"), money: true },
+    { label: "Pagado a proveedores", icon: "check", value: sum(items, "pagado"), money: true },
     { label: "Deudas vencidas", icon: "warning", value: items.filter((item) => dueStatus(item, today) === "vencida").length, alert: true },
     { label: "Deudas por vencer en 5 días", icon: "clock", value: items.filter((item) => dueStatus(item, today) === "proxima").length },
     { label: "Equipos enviados a sedes", icon: "send", value: items.filter((item) => item.enviado).length },
@@ -136,6 +136,8 @@ export default function IphoneWarehouse() {
   const rows = filtered.slice((currentPage - 1) * perPage, currentPage * perPage);
   const checked = filtered.filter((item) => selection.has(item.id));
   const exceedsLimit = checked.length > LIMITE_LOTE_IPHONE;
+  const allHaveBalance = checked.every((item) => item.saldo > 0);
+  const oneSupplier = new Set(checked.map((item) => item.proveedorId)).size <= 1;
   const allPageChecked = rows.length > 0 && rows.every((item) => selection.has(item.id));
 
   function togglePage() {
@@ -201,12 +203,13 @@ export default function IphoneWarehouse() {
             <strong>{formatoNumero(checked.length)} seleccionados</strong>
             <button type="button" className={styles.button} disabled={exceedsLimit || !checked.every(available) || data.sedes.length === 0}
               onClick={() => setAction({ type: "dispatch", items: checked })}><DashboardIcon name="send" /> Enviar a sede</button>
-            <button type="button" className={styles.button} disabled={exceedsLimit || !checked.every((item) => item.saldo > 0)}
+            <button type="button" className={styles.button} disabled={exceedsLimit || !allHaveBalance || !oneSupplier}
               onClick={() => setAction({ type: "payment", items: checked })}><DashboardIcon name="wallet" /> Registrar pago</button>
             <button type="button" className={styles.textButton} onClick={() => setSelection(new Set())}>Limpiar selección</button>
             {exceedsLimit && <span>Puedes enviar o pagar hasta {LIMITE_LOTE_IPHONE} equipos por operación.</span>}
             {!checked.every(available) && <span>Selecciona solo equipos en bodega para enviarlos.</span>}
-            {!checked.every((item) => item.saldo > 0) && <span>Selecciona solo equipos con saldo para pagar.</span>}
+            {!allHaveBalance && <span>Selecciona solo equipos con saldo para pagar.</span>}
+            {allHaveBalance && !oneSupplier && <span>Registra un pago separado para cada proveedor.</span>}
           </div>}
           {rows.length === 0 ? (
             <p className={styles.empty}>{data.items.length ? "No hay equipos que coincidan con los filtros." : "Aún no se han ingresado equipos."}</p>
@@ -219,7 +222,7 @@ export default function IphoneWarehouse() {
                   </label></th>
                   <th scope="col">Equipo / IMEI</th><th scope="col">Condición</th><th scope="col">Color</th>
                   <th scope="col" className={styles.numeric}>Costo</th>
-                  <th scope="col">Estado físico</th><th scope="col">Deuda con IPHONE ANGIE</th><th scope="col">Acciones</th>
+                  <th scope="col">Estado físico</th><th scope="col">Deuda con el proveedor</th><th scope="col">Acciones</th>
                 </tr></thead>
                 <tbody>{rows.map((item) => {
                   const due = dueStatus(item, data.hoy);
@@ -238,6 +241,7 @@ export default function IphoneWarehouse() {
                     <td><strong>{physicalLabels[item.estadoFisico]}</strong><small>{item.sedeNombre || "Bodega iPhone"}</small></td>
                     <td>
                       <strong>{financialLabels[item.estadoFinanciero]} · {formatoPesos(item.saldo)}</strong>
+                      {item.proveedor && <small className={styles.supplierName}>{item.proveedor}</small>}
                       <div className={styles.dueRow}>
                         <span className={styles.badge} data-due={due}>{dueLabels[due]}</span>
                         {item.vencimiento && <time dateTime={item.vencimiento}>{dateLabel(item.vencimiento)}</time>}
@@ -259,7 +263,9 @@ export default function IphoneWarehouse() {
             <button className={styles.button} disabled={currentPage === pages} type="button" onClick={() => setPage(currentPage + 1)}>Siguiente</button>
           </div>}
         </section>
-        {action && <WarehouseDialog action={action} today={data.hoy} sedes={data.sedes} onClose={() => setAction(null)}
+        {action && <WarehouseDialog action={action} today={data.hoy} sedes={data.sedes} proveedores={data.proveedores}
+          onProveedoresChange={(proveedores) => setResult((current) => current?.data
+            ? { data: { ...current.data, proveedores } } : current)} onClose={() => setAction(null)}
           onSuccess={(message) => { setNotice(message); setAction(null); refresh(); }} />}
       </>}
     </div>

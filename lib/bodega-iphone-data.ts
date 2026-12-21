@@ -5,10 +5,11 @@ import {
   leerIdIphone, leerLoteIphone, leerTextoIphone,
   type IphoneActor, type IphoneEvento, type IphoneFicha, type IphoneItem, type IphoneTraslado,
 } from "@/lib/bodega-iphone-domain";
+import { proveedorActivoIphone } from "@/lib/bodega-iphone-proveedores";
 
 type QueryDb = Pick<Prisma.TransactionClient, "$queryRaw">;
 type WriteDb = Pick<Prisma.TransactionClient, "$executeRaw">;
-type ObligacionIphone = { valor: number; fecha: string; vencimiento: string };
+type ObligacionIphone = { valor: number; fecha: string; vencimiento: string; proveedorId?: number };
 
 export async function esquemaIphoneDisponible(db: QueryDb) {
   if (typeof db.$queryRaw !== "function") return false;
@@ -94,9 +95,12 @@ export function leerObligacionIphone(body: Record<string, unknown>): ObligacionI
   const deuda = leerCuerpoIphone(body.deuda);
   const fecha = leerFechaIphone(deuda.fecha, "la deuda");
   const vencimiento = leerFechaIphone(deuda.vencimiento, "vencimiento");
-  if (deuda.proveedor !== undefined && deuda.proveedor !== IPHONE_ANGIE) throw new IphoneError("El proveedor debe ser IPHONE ANGIE.");
+  if (deuda.proveedor !== undefined && deuda.proveedor !== IPHONE_ANGIE) throw new IphoneError("Selecciona un proveedor del catálogo.");
   if (vencimiento < fecha) throw new IphoneError("El vencimiento debe coincidir con la fecha de deuda o ser posterior.");
-  return { valor: leerCentavosIphone(deuda.valor, "la deuda") / 100, fecha, vencimiento };
+  return {
+    valor: leerCentavosIphone(deuda.valor, "la deuda") / 100, fecha, vencimiento,
+    ...(deuda.proveedorId === undefined ? {} : { proveedorId: leerIdIphone(deuda.proveedorId) }),
+  };
 }
 
 export async function ingresarIphones(
@@ -108,6 +112,7 @@ export async function ingresarIphones(
     }
     const existentes = await imeisExistentesIphone(imeis, tx);
     if (existentes.length) throw new IphoneError(`Ya registrados en CONECTAMOS: ${existentes.join(", ")}.`, 409);
+    const proveedor = deuda ? await proveedorActivoIphone(tx, deuda.proveedorId) : null;
 
     for (const imei of imeis) {
       const [{ id }] = await tx.$queryRaw<{ id: number }[]>`
@@ -120,15 +125,15 @@ export async function ingresarIphones(
           ${ficha.color}, ${ficha.costo}::numeric, ${ficha.fechaIngreso}::date, ${ficha.observaciones}, ${actor.id}, ${actor.nombre}
         ) RETURNING "id"
       `;
-      if (deuda) {
+      if (deuda && proveedor) {
         await tx.$executeRaw`
-          INSERT INTO "BodegaIphoneObligacion" ("equipoId", "valor", "fecha", "vencimiento")
-          VALUES (${id}, ${deuda.valor}::numeric, ${deuda.fecha}::date, ${deuda.vencimiento}::date)
+          INSERT INTO "BodegaIphoneObligacion" ("equipoId", "valor", "fecha", "vencimiento", "proveedorId", "proveedor")
+          VALUES (${id}, ${deuda.valor}::numeric, ${deuda.fecha}::date, ${deuda.vencimiento}::date, ${proveedor.id}, ${proveedor.nombre})
         `;
       }
       await agregarEventoIphone(tx, id, "INGRESO", actor, {
         imei, ...ficha, estadoFinanciero: deuda ? "PENDIENTE" : "CANCELADO",
-        ...(deuda ? { proveedor: IPHONE_ANGIE, ...deuda } : {}),
+        ...(deuda && proveedor ? { ...deuda, proveedor: proveedor.nombre } : {}),
       });
     }
     return { cantidad: imeis.length };
@@ -153,6 +158,7 @@ export async function listarIphones() {
         WHEN a."pagado" > 0 THEN 'ABONO_PARCIAL'
         ELSE 'PENDIENTE'
       END AS "estadoFinanciero",
+      o."proveedor", o."proveedorId",
       COALESCE(o."valor", 0)::float8 AS deuda,
       COALESCE(o."valor" - a."pagado", 0)::float8 AS saldo,
       (CASE WHEN o."valor" IS NULL THEN e."costo" ELSE a."pagado" END)::float8 AS pagado,
@@ -255,29 +261,33 @@ export async function pagarObligacionesIphone(datos: ReturnType<typeof leerPagos
       WHERE "equipoId" IN (SELECT value::integer FROM jsonb_array_elements_text(${ids}::jsonb))
       ORDER BY "equipoId" FOR UPDATE
     `;
-    const deudas = await tx.$queryRaw<{ id: number; fecha: string; saldo: string }[]>`
+    const deudas = await tx.$queryRaw<{ id: number; fecha: string; saldo: string; proveedor: string; proveedorId: number }[]>`
       SELECT o."equipoId" AS id, to_char(o."fecha", 'YYYY-MM-DD') AS fecha,
-        (o."valor" - COALESCE(sum(p."valor"), 0))::text AS saldo
+        (o."valor" - COALESCE(sum(p."valor"), 0))::text AS saldo, o."proveedor", o."proveedorId"
       FROM "BodegaIphoneObligacion" o
       LEFT JOIN "BodegaIphonePago" p ON p."equipoId" = o."equipoId"
       WHERE o."equipoId" IN (SELECT value::integer FROM jsonb_array_elements_text(${ids}::jsonb))
       GROUP BY o."equipoId"
     `;
     const porId = new Map(deudas.map((deuda) => [deuda.id, deuda]));
-    for (const pago of pagos) {
+    const pagosValidados = pagos.map((pago) => {
       const deuda = porId.get(pago.id);
       if (!deuda || leerCentavosIphone(deuda.saldo, "el saldo", true) < pago.centavos) {
         throw new IphoneError(`El saldo del equipo #${pago.id} cambió o es menor al pago. Revisa el lote.`, 409);
       }
       if (fecha < deuda.fecha) throw new IphoneError(`La fecha de pago del equipo #${pago.id} es anterior a la deuda.`);
+      return { ...pago, proveedor: deuda.proveedor, proveedorId: deuda.proveedorId };
+    });
+    if (new Set(pagosValidados.map((pago) => pago.proveedorId)).size > 1) {
+      throw new IphoneError("Selecciona equipos del mismo proveedor para registrar el pago.", 409);
     }
-    for (const { id, centavos } of pagos) {
+    for (const { id, centavos, proveedor } of pagosValidados) {
       const valor = centavos / 100;
       await tx.$executeRaw`
         INSERT INTO "BodegaIphonePago" ("equipoId", "valor", "fecha", "referencia", "observaciones", "usuarioId", "usuario")
         VALUES (${id}, ${valor}::numeric, ${fecha}::date, ${referencia}, ${observaciones}, ${actor.id}, ${actor.nombre})
       `;
-      await agregarEventoIphone(tx, id, "PAGO_PROVEEDOR", actor, { proveedor: IPHONE_ANGIE, valor, fecha, referencia, observaciones });
+      await agregarEventoIphone(tx, id, "PAGO_PROVEEDOR", actor, { proveedor, valor, fecha, referencia, observaciones });
     }
     return { cantidad: pagos.length };
   });

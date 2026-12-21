@@ -2,9 +2,10 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
-import { LIMITE_LOTE_IPHONE, type IphoneEvento, type IphoneItem } from "@/lib/bodega-iphone-domain";
+import { IPHONE_ANGIE, LIMITE_LOTE_IPHONE, type IphoneEvento, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
 import { extraerImeisMasivos, revisarEntradasImeis } from "@/lib/inventory-imeis";
 import { formatoFechaHora, formatoPesos } from "@/lib/monthly-reports-view";
+import SupplierSelector from "./supplier-selector";
 import { iphonePost, iphoneRequest } from "./warehouse-view";
 import styles from "./warehouse.module.css";
 
@@ -80,9 +81,9 @@ function EquipmentFields({ item, today }: { item?: IphoneItem; today: string }) 
   );
 }
 
-function IntakeFields({ imei, setImei, preview, onPreview, reviewBusy, canPreview, today }: {
+function IntakeFields({ imei, setImei, preview, onPreview, reviewBusy, canPreview, today, supplierSelector }: {
   imei: string; setImei: (value: string) => void; preview: ReturnType<typeof revisarEntradasImeis> | null;
-  onPreview: () => void; reviewBusy: boolean; canPreview: boolean; today: string;
+  onPreview: () => void; reviewBusy: boolean; canPreview: boolean; today: string; supplierSelector: ReactNode;
 }) {
   const [bulk, setBulk] = useState(false);
   const [financial, setFinancial] = useState("PENDIENTE");
@@ -117,19 +118,21 @@ function IntakeFields({ imei, setImei, preview, onPreview, reviewBusy, canPrevie
       )}
       <EquipmentFields today={today} />
       <fieldset className={styles.fieldGroup}>
-        <legend>Estado con IPHONE ANGIE</legend>
+        <legend>Deuda con el proveedor</legend>
         <label>Estado financiero inicial
           <select name="estadoFinanciero" value={financial} onChange={(event) => setFinancial(event.target.value)}>
             <option value="PENDIENTE">Pendiente por pagar</option><option value="CANCELADO">Cancelado</option>
           </select>
         </label>
         {financial === "PENDIENTE" && (
-          <div className={styles.formGrid}>
-            <label>Proveedor<input value="IPHONE ANGIE" readOnly /></label>
-            <label>Valor de la deuda por equipo (COP)<input name="valorDeuda" type="number" min=".01" step=".01" required /></label>
-            <label>Fecha de la deuda<input name="fechaDeuda" type="date" defaultValue={today} required /></label>
-            <label>Vencimiento<input name="vencimiento" type="date" required /></label>
-          </div>
+          <>
+            {supplierSelector}
+            <div className={styles.formGrid}>
+              <label>Valor de la deuda por equipo (COP)<input name="valorDeuda" type="number" min=".01" step=".01" required /></label>
+              <label>Fecha de la deuda<input name="fechaDeuda" type="date" defaultValue={today} required /></label>
+              <label>Vencimiento<input name="vencimiento" type="date" required /></label>
+            </div>
+          </>
         )}
         {bulk && <p className={styles.hint}>La información del equipo y su estado inicial se aplican a cada IMEI confirmado.</p>}
       </fieldset>
@@ -202,15 +205,17 @@ function History({ item }: { item: IphoneItem }) {
 }
 
 const titles = {
-  intake: "Ingresar equipos", edit: "Editar equipo", dispatch: "Enviar a sede", payment: "Registrar pago a IPHONE ANGIE", history: "Historial del IMEI",
+  intake: "Ingresar equipos", edit: "Editar equipo", dispatch: "Enviar a sede", payment: "Registrar pago a proveedor", history: "Historial del IMEI",
 };
 
-export default function WarehouseDialog({ action, today, sedes, onClose, onSuccess }: {
-  action: WarehouseAction; today: string; sedes: SedeOption[]; onClose: () => void; onSuccess: (message: string) => void;
+export default function WarehouseDialog({ action, today, sedes, proveedores, onProveedoresChange, onClose, onSuccess }: {
+  action: WarehouseAction; today: string; sedes: SedeOption[]; proveedores: IphoneProveedor[];
+  onProveedoresChange: (proveedores: IphoneProveedor[]) => void; onClose: () => void; onSuccess: (message: string) => void;
 }) {
   const [imei, setImei] = useState("");
   const [preview, setPreview] = useState<ReturnType<typeof revisarEntradasImeis> | null>(null);
-  const [busy, setBusy] = useState<"review" | "send" | null>(null);
+  const [proveedorId, setProveedorId] = useState(() => String(proveedores.find((item) => item.nombre === IPHONE_ANGIE)?.id ?? ""));
+  const [busy, setBusy] = useState<"review" | "send" | "catalog" | null>(null);
   const [error, setError] = useState("");
   const inFlight = useRef(false);
   const request = useRef<{ key: string; payload: string } | null>(null);
@@ -223,7 +228,7 @@ export default function WarehouseDialog({ action, today, sedes, onClose, onSucce
     setError("");
   }
 
-  async function run(operation: "review" | "send", callback: () => Promise<void>) {
+  async function run(operation: NonNullable<typeof busy>, callback: () => Promise<void>) {
     if (inFlight.current) return;
     inFlight.current = true;
     setError("");
@@ -258,10 +263,14 @@ export default function WarehouseDialog({ action, today, sedes, onClose, onSucce
         case "intake": {
           if (!previewOk || !preview) throw new Error("Previsualiza los IMEI y corrige los errores antes de confirmar.");
           const estadoFinanciero = value("estadoFinanciero");
+          const id = Number(value("proveedorId"));
+          if (estadoFinanciero === "PENDIENTE" && !proveedores.some((item) => item.id === id)) {
+            throw new Error("Selecciona un proveedor para registrar la deuda.");
+          }
           const result = await iphonePost<{ cantidad: number }>(withKey({
             accion: "ingresar", ...fields(), imeis: preview.imeisValidos, estadoFinanciero,
             ...(estadoFinanciero === "PENDIENTE" ? {
-              deuda: { valor: value("valorDeuda"), fecha: value("fechaDeuda"), vencimiento: value("vencimiento") },
+              deuda: { proveedorId: id, valor: value("valorDeuda"), fecha: value("fechaDeuda"), vencimiento: value("vencimiento") },
             } : {}),
           }));
           onSuccess(result.cantidad === 1 ? "Equipo ingresado." : `${result.cantidad} equipos ingresados.`);
@@ -294,6 +303,8 @@ export default function WarehouseDialog({ action, today, sedes, onClose, onSucce
             {action.type === "intake" && (
               <IntakeFields imei={imei} setImei={changeImei} preview={preview}
                 canPreview={imeis.length > 0 && !busy} reviewBusy={busy === "review"} today={today}
+                supplierSelector={<SupplierSelector suppliers={proveedores} value={proveedorId} busy={busy === "catalog"}
+                  onChange={setProveedorId} onSuppliersChange={onProveedoresChange} run={(callback) => run("catalog", callback)} />}
                 onPreview={() => { void run("review", async () => {
                   if (imeis.length > LIMITE_LOTE_IPHONE) throw new Error(`Divide la carga en lotes de hasta ${LIMITE_LOTE_IPHONE} IMEI.`);
                   const preliminary = revisarEntradasImeis(imeis);
@@ -322,7 +333,11 @@ export default function WarehouseDialog({ action, today, sedes, onClose, onSucce
               <>
                 <ul className={styles.paymentList}>{action.items.map((item) => (
                   <li key={item.id}>
-                    <div><strong>{item.referencia}</strong><code>{item.imei}</code><span>Saldo {formatoPesos(item.saldo)}</span></div>
+                    <div>
+                      <strong>{item.referencia}</strong><code>{item.imei}</code>
+                      {item.proveedor && <span>{item.proveedor}</span>}
+                      <span>Saldo {formatoPesos(item.saldo)}</span>
+                    </div>
                     <label>Valor del pago (COP)<input name={`pago-${item.id}`} type="number" min=".01" max={item.saldo}
                       step=".01" defaultValue={item.saldo} required /></label>
                   </li>

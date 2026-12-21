@@ -109,3 +109,95 @@ test("abonos masivos, reintentos, pago total y edición auditada con saldos inde
   assert.equal(eventos[1].detalle.referencia, "TRX-01");
   assert.equal(eventos[0].detalle.color.antes, "Negro");
 });
+
+test("la migración del catálogo conserva la obligación existente y el proveedor predeterminado", async (t) => {
+  const db = await crearBaseIphone(t, { aplicarProveedores: false });
+  await db.pg.exec(`
+    INSERT INTO "BodegaIphoneEquipo" (
+      imei, referencia, capacidad, condicion, bateria, color, costo, "fechaIngreso", "creadoPorId", "creadoPor"
+    ) VALUES ('001234567890128', 'iPhone prueba', '128 GB', 'USADO', 85, 'Negro', 1500000, '2026-11-02', 1, 'QA');
+    INSERT INTO "BodegaIphoneObligacion" ("equipoId", "valor", "fecha", "vencimiento")
+    VALUES (1, 1200000, '2026-11-01', '2026-12-01');
+  `);
+  await db.aplicarMigracionProveedores();
+  await db.aplicarMigracionProveedores();
+
+  const api = db.load(route);
+  const inicial = (await get(api)).body;
+  assert.equal(inicial.proveedores.length, 1);
+  assert.equal(inicial.proveedores[0].nombre, "IPHONE ANGIE");
+  assert.equal(inicial.items[0].proveedor, "IPHONE ANGIE");
+  assert.equal(inicial.items[0].proveedorId, inicial.proveedores[0].id);
+  assert.equal(inicial.items[0].saldo, 1200000);
+
+  // The previous build can still receive inventory during the schema-first rollout.
+  await db.pg.exec(`
+    INSERT INTO "BodegaIphoneEquipo" (
+      imei, referencia, capacidad, condicion, bateria, color, costo, "fechaIngreso", "creadoPorId", "creadoPor"
+    ) SELECT '001234567890134', referencia, capacidad, condicion, bateria, color, costo, "fechaIngreso",
+      "creadoPorId", "creadoPor" FROM "BodegaIphoneEquipo" WHERE id = 1;
+    INSERT INTO "BodegaIphoneObligacion" ("equipoId", "valor", "fecha", "vencimiento")
+    VALUES (2, 1000000, '2026-11-01', '2026-12-01');
+  `);
+  const legado = (await get(api)).body.items[0];
+  assert.equal(legado.proveedor, "IPHONE ANGIE");
+  assert.equal(legado.proveedorId, inicial.proveedores[0].id);
+
+  const anterior = { ...equipo, imeis: ["001234567890129"], clave: "alta-cliente-anterior" };
+  assert.equal((await post(api, anterior)).status, 200);
+  assert.equal((await post(api, anterior)).status, 200);
+  assert.equal((await get(api)).body.items[0].proveedor, "IPHONE ANGIE");
+});
+
+test("el catálogo deja seleccionar y retirar proveedores, con pagos e historial por identidad", async (t) => {
+  const db = await crearBaseIphone(t);
+  const api = db.load(route);
+  const auditor = db.load(route, { ...iphoneAdmin, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" });
+  const restringido = db.load(route, { ...iphoneAdmin, perfilTipo: "VENDEDOR" });
+  assert.equal((await post(restringido, { accion: "agregar-proveedor", nombre: "Mayorista Norte" })).status, 403);
+  assert.equal((await post(auditor, { accion: "agregar-proveedor", nombre: "   " })).status, 400);
+
+  const alta = await post(auditor, { accion: "agregar-proveedor", nombre: "   Mayorista   Norte  " });
+  assert.equal(alta.status, 200);
+  const proveedor = alta.body.proveedor;
+  assert.match(proveedor.nombre, /^Mayorista Norte$/i);
+  const repetido = await post(api, { accion: "agregar-proveedor", nombre: "MAYORISTA NORTE" });
+  assert.ok([200, 409].includes(repetido.status));
+  assert.equal((await get(api)).body.proveedores.filter(({ id }) => id === proveedor.id).length, 1);
+  assert.equal((await get(api)).body.proveedores.length, 2);
+
+  const primerIngreso = { ...equipo, imeis: ["001234567890130"], clave: "alta-mayorista-a",
+    deuda: { ...equipo.deuda, proveedorId: proveedor.id } };
+  assert.equal((await post(api, primerIngreso)).status, 200);
+  const renombrado = await post(api, { accion: "editar-proveedor", id: proveedor.id, nombre: "Mayorista Andino" });
+  assert.equal(renombrado.status, 200);
+  assert.equal(renombrado.body.proveedor.id, proveedor.id);
+  const segundoIngreso = { ...primerIngreso, imeis: ["001234567890131"], clave: "alta-mayorista-b" };
+  assert.equal((await post(api, segundoIngreso)).status, 200);
+  assert.equal((await post(api, { ...equipo, imeis: ["001234567890132"], clave: "alta-default-b" })).status, 200);
+
+  const quitar = await post(api, { accion: "quitar-proveedor", id: proveedor.id });
+  assert.equal(quitar.status, 200);
+  assert.ok(quitar.body.proveedores.every((item) => item.id !== proveedor.id));
+  assert.equal((await post(api, primerIngreso)).status, 200);
+  const nuevoRetirado = await post(api, { ...primerIngreso, imeis: ["001234567890133"], clave: "alta-retirado-qa" });
+  assert.equal(nuevoRetirado.status, 409);
+
+  const [defaultIphone, segundo, primero] = (await get(api)).body.items;
+  assert.equal(primero.proveedor, proveedor.nombre);
+  assert.equal(segundo.proveedor, renombrado.body.proveedor.nombre);
+  assert.equal(primero.proveedorId, segundo.proveedorId);
+  const pago = {
+    accion: "pagar", clave: "pago-proveedores-qa", fecha: "2026-11-05", referencia: "TRX-QA", observaciones: "Abono",
+    pagos: [{ id: primero.id, valor: "100000.00" }, { id: defaultIphone.id, valor: "100000.00" }],
+  };
+  assert.equal((await post(api, pago)).status, 409);
+  assert.equal(Number((await db.pg.query('SELECT count(*) AS cantidad FROM "BodegaIphonePago"')).rows[0].cantidad), 0);
+  assert.equal((await get(api)).body.items[2].saldo, 1450000.25);
+  const mismoProveedor = [{ id: primero.id, valor: "100000.00" }, { id: segundo.id, valor: "100000.00" }];
+  assert.equal((await post(api, { ...pago, pagos: mismoProveedor })).status, 200);
+  const { eventos } = (await get(api, `?historial=${primero.id}`)).body;
+  assert.equal(eventos[0].tipo, "PAGO_PROVEEDOR");
+  assert.equal(eventos[0].detalle.proveedor, proveedor.nombre);
+  assert.equal(eventos[1].detalle.proveedor, proveedor.nombre);
+});

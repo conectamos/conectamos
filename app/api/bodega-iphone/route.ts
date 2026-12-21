@@ -10,6 +10,10 @@ import {
   leerImeisIphone, leerLoteIphone,
 } from "@/lib/bodega-iphone-domain";
 import { enviarIphones, listarSedesIphone } from "@/lib/bodega-iphone-logistica";
+import {
+  agregarProveedorIphone, editarProveedorIphone, esquemaProveedoresIphoneDisponible,
+  listarProveedoresIphone, quitarProveedorIphone,
+} from "@/lib/bodega-iphone-proveedores";
 import { getDateKeyInColombia } from "@/lib/credit-date-utils";
 import prisma from "@/lib/prisma";
 
@@ -34,18 +38,21 @@ async function accesoIphone() {
   if (!user) throw new IphoneError("No autenticado.", 401);
   if (!puedeGestionarBodegaIphone(user)) throw new IphoneError("No tienes acceso a Bodega iPhone.", 403);
   if (!(await esquemaIphoneDisponible(prisma))) throw new IphoneError("El módulo aún no está habilitado.", 503);
+  if (!(await esquemaProveedoresIphoneDisponible())) throw new IphoneError("El catálogo de proveedores de Bodega iPhone aún no está habilitado.", 503);
   return { id: user.id, nombre: user.perfilNombre || user.nombre || user.usuario };
 }
 
 export async function GET(request: Request) {
   try {
     await accesoIphone();
-    const historial = new URL(request.url).searchParams.get("historial");
+    const params = new URL(request.url).searchParams;
+    const historial = params.get("historial");
     if (historial !== null) {
       return json({ eventos: await historialIphone(leerIdIphone(Number(historial))) });
     }
-    const [items, sedes] = await Promise.all([listarIphones(), listarSedesIphone()]);
-    return json({ items, sedes, hoy: getDateKeyInColombia() });
+    if (params.get("proveedores") === "1") return json({ proveedores: await listarProveedoresIphone() });
+    const [items, sedes, proveedores] = await Promise.all([listarIphones(), listarSedesIphone(), listarProveedoresIphone()]);
+    return json({ items, sedes, proveedores, hoy: getDateKeyInColombia() });
   } catch (error) {
     return errorIphone(error);
   }
@@ -68,6 +75,12 @@ export async function POST(request: Request) {
         return json(await editarIphone(leerIdIphone(body.id), leerFichaIphone(body), actor));
       case "pagar":
         return json(await pagarObligacionesIphone(leerPagosIphone(body), actor, leerClaveIphone(body.clave)));
+      case "agregar-proveedor":
+        return json(await agregarProveedorIphone(body.nombre));
+      case "editar-proveedor":
+        return json(await editarProveedorIphone(leerIdIphone(body.id), body.nombre));
+      case "quitar-proveedor":
+        return json(await quitarProveedorIphone(leerIdIphone(body.id)));
       default:
         throw new IphoneError("Selecciona una operación válida.");
     }
