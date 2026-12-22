@@ -197,6 +197,8 @@
   .monthForm { flex: 1 1 100%; }
   .monthForm label { flex: 1; }
   .conceptFilter { max-width: none; }
+  .supportsDownload { flex-basis: 100%; }
+  .supportsDownload button { width: 100%; }
   .metrics { gap: 8px; }
   .row { grid-template-columns: minmax(0, 1fr); }
   .rowFacts { grid-column: auto; grid-row: auto; }

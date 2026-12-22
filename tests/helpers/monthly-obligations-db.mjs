@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
+import archiver from "archiver";
 import { modules } from "../invoice-payments-test-helpers.mjs";
 
 function adapter(pg) {
@@ -17,15 +18,19 @@ function adapter(pg) {
 }
 
 export function monthlyObligationRoutes(db, { session, today } = {}) {
-  const mocks = today ? {
-    "@/lib/credit-date-utils": { ...modules(db).load("lib/credit-date-utils.ts"), getDateKeyInColombia: () => today },
-  } : {};
+  const mocks = {
+    archiver,
+    ...(today ? {
+      "@/lib/credit-date-utils": { ...modules(db).load("lib/credit-date-utils.ts"), getDateKeyInColombia: () => today },
+    } : {}),
+  };
   const loader = modules(db, { session, mocks });
   const { obligationCategories, obligationConceptLabel, registeredObligationConcepts } = loader.load("lib/monthly-obligation-types.ts");
   return {
     month: loader.load("app/api/obligaciones/route.ts"),
     catalogue: loader.load("app/api/obligaciones/conceptos/route.ts"),
     support: loader.load("app/api/obligaciones/[id]/support/route.ts"),
+    supports: loader.load("app/api/obligaciones/supports/route.ts"),
     categories: obligationCategories,
     obligationConceptLabel,
     registeredObligationConcepts,

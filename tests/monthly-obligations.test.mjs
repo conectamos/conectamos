@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
+import JSZip from "jszip";
 import { admin } from "./invoice-payments-test-helpers.mjs";
 import { monthlyObligationFixture, monthlyObligationRoutes } from "./helpers/monthly-obligations-db.mjs";
 
@@ -50,6 +51,51 @@ function download(id, receiptId) {
   const url = new URL(`${base}/${id}/support`);
   if (receiptId !== undefined) url.searchParams.set("receiptId", receiptId);
   return new Request(url);
+}
+
+function downloadSupports(month = createInput.month, category) {
+  const url = new URL(`${base}/supports`);
+  url.searchParams.set("month", month);
+  if (category !== undefined) url.searchParams.set("category", category);
+  return new Request(url);
+}
+
+async function assertSupportArchive(response, month, expected) {
+  if (response.status !== 200) assert.fail(`ZIP HTTP ${response.status} · ${await response.text()}`);
+  assert.equal(response.headers.get("content-type"), "application/zip");
+  assert.equal(response.headers.get("content-disposition"), `attachment; filename="soportes-pago-${month}.zip"`);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+
+  const zip = await JSZip.loadAsync(await response.arrayBuffer(), { checkCRC32: true });
+  const directory = `soportes-pago-${month}/`;
+  const entries = Object.values(zip.files);
+  assert.ok(entries.every(({ name, dir }) => dir ? name === directory : name.startsWith(directory)));
+  const files = entries.filter(({ dir }) => !dir);
+  assert.equal(files.length, expected.length);
+  assert.equal(new Set(files.map(({ name }) => name.toLowerCase())).size, expected.length);
+
+  const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const remaining = new Map(expected.map((entry) => [sha256(entry.bytes), entry]));
+  const indexes = [];
+  for (const file of files) {
+    const basename = file.name.slice(directory.length);
+    assert.doesNotMatch(basename, /[<>:"/\\|?*]/u);
+    const parts = /^(\d{3,}) - (.+) - (.+\.pdf)$/iu.exec(basename);
+    assert.ok(parts, `Nombre de entrada inesperado · ${basename}`);
+    const [, index, concept, filename] = parts;
+    indexes.push(Number(index));
+
+    const bytes = await file.async("nodebuffer");
+    const key = sha256(bytes);
+    const document = remaining.get(key);
+    assert.ok(document, `PDF desconocido o repetido · ${basename}`);
+    assert.equal(concept, document.concept);
+    assert.equal(filename, document.archiveName ?? document.name);
+    assert.deepEqual(bytes, document.bytes);
+    remaining.delete(key);
+  }
+  assert.equal(remaining.size, 0);
+  assert.deepEqual(indexes.sort((left, right) => left - right), expected.map((_, index) => index + 1));
 }
 
 function supportFile(part, paddingBytes = 0) {
@@ -261,6 +307,79 @@ test("un soporte adicional conserva el importe, la fecha y el PDF original de un
   assert.deepEqual(await monthItems(x), [updated]);
 });
 
+test("el ZIP reúne los PDF originales y adicionales del mes y respeta el filtro de concepto", async (t) => {
+  const x = await setup(t);
+  const month = createInput.month;
+  const category = x.categories.find(({ id }) => id === "rete-fuente");
+  const otherMonth = "2026-12";
+  const catalogued = await created(x, { ...createInput, category: category.id, concept: "" });
+  const manual = await created(x, { ...createInput, requestId: "obligacion-zip-manual", concept: "Servicio oficina / compras" });
+  const outside = await created(x, {
+    ...createInput, requestId: "obligacion-zip-otro-mes", month: otherMonth, dueDate: null, category: category.id, concept: "",
+  });
+  const unpaidCategory = x.categories.find(({ id }) => id === "seguridad-social");
+  await created(x, { ...createInput, requestId: "obligacion-zip-sin-soporte", category: unpaidCategory.id, concept: "" });
+
+  // Three distinct files share one filename across the initial payment and a later attachment.
+  const name = "Comprobante QA.pdf";
+  const store = async (item, payment, files) => {
+    const response = await x.support.POST(uploadSupports(item.id, payment, files), context(item.id));
+    assert.equal(response.status, 201, await response.clone().text());
+  };
+  const originalsAndExtras = [1, 2, 3].map((part) => ({ ...supportFile(part), name, concept: category.label }));
+  const manualFile = {
+    ...supportFile(4), name: "Comprobante manual?.pdf", concept: "Servicio oficina _ compras",
+    archiveName: "Comprobante manual_.pdf",
+  };
+  const outsideFile = { ...supportFile(5), name, concept: category.label };
+  // The November obligation was paid in December and must still download with its November obligation.
+  await store(catalogued, supportInput, originalsAndExtras.slice(0, 2));
+  await store(catalogued, { requestId: "soporte-zip-adicional", paidOn: null }, originalsAndExtras.slice(2));
+  await store(manual, { ...supportInput, requestId: "soporte-zip-manual" }, [manualFile]);
+  await store(outside, { ...supportInput, requestId: "soporte-zip-otro-mes" }, [outsideFile]);
+
+  await assertSupportArchive(await x.supports.GET(downloadSupports(month)), month, [...originalsAndExtras, manualFile]);
+  await assertSupportArchive(await x.supports.GET(downloadSupports(month, category.id)), month, originalsAndExtras);
+  await assertSupportArchive(await x.supports.GET(downloadSupports(month, "otro")), month, [manualFile]);
+  await assertSupportArchive(await x.supports.GET(downloadSupports(otherMonth)), otherMonth, [outsideFile]);
+  assert.equal((await x.supports.GET(downloadSupports(month, unpaidCategory.id))).status, 404);
+});
+
+test("el ZIP exige mes y filtros válidos y responde 404 cuando el mes no tiene PDF", async (t) => {
+  const x = await setup(t);
+  await created(x);
+  assert.equal((await x.supports.GET(downloadSupports())).status, 404);
+  assert.equal((await x.supports.GET(downloadSupports("2026-10"))).status, 404);
+  assert.equal((await x.supports.GET(downloadSupports(createInput.month, "desconocido"))).status, 404);
+  for (const query of [
+    "", "?month=2026-13", "?month=2026-11&month=2026-12",
+    "?month=2026-11&category=", "?month=2026-11&category=tipo%2Finvalido",
+    "?month=2026-11&filtro=desconocido",
+    "?month=2026-11&category=otro&category=rete-fuente",
+  ]) {
+    const response = await x.supports.GET(new Request(`${base}/supports${query}`));
+    assert.equal(response.status, 400, `${query} · ${await response.clone().text()}`);
+  }
+});
+
+test("la descarga ZIP falla si se altera un soporte después de registrarlo", async (t) => {
+  const x = await setup(t);
+  const item = await created(x);
+  const upload = await x.support.POST(
+    uploadSupports(item.id, supportInput, [supportFile(1), supportFile(2)]), context(item.id),
+  );
+  assert.equal(upload.status, 201, await upload.clone().text());
+  const { item: paid } = await upload.json();
+
+  await x.pg.query(
+    'UPDATE "MonthlyObligationAdditionalReceipt" SET "bytes" = $1 WHERE "id" = $2',
+    [supportFile(3).bytes, paid.additionalReceipts[0].id],
+  );
+  const response = await x.supports.GET(downloadSupports());
+  assert.equal(response.status, 200);
+  await assert.rejects(response.arrayBuffer(), { code: "RECEIPT_MISMATCH" });
+});
+
 test("el lote se rechaza completo ante un archivo inválido, exceso de tamaño o más de cinco PDF", async (t) => {
   const x = await setup(t);
   const item = await created(x);
@@ -324,6 +443,7 @@ test("API y soporte exigen administrador central, y las escrituras verifican el 
     assert.equal((await x.catalogue.POST(postCategory({ requestId: "concepto-qa-001", label: "Servicio QA" }))).status, expected);
     assert.equal((await x.catalogue.PATCH(patchName(change))).status, expected);
     assert.equal((await x.catalogue.PATCH(patchName({ id: change.id, version: 0, active: false }))).status, expected);
+    assert.equal((await x.supports.GET(downloadSupports())).status, expected);
     assert.equal((await x.support.GET(download(id), context(id))).status, expected);
     assert.equal((await x.support.GET(download(id, "1ae4c19d-9ce3-4be0-8afe-c2437eb6eec1"), context(id))).status, expected);
     assert.equal((await x.support.POST(multipart(id, supportInput), context(id))).status, expected);

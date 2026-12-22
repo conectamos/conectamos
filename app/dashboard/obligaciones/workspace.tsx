@@ -199,6 +199,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
   const visible = supports && selectedFilter
     ? items.filter((item) => item.category === (selectedFilter === "otro" ? null : selectedFilter))
     : items;
+  const hasVisibleSupports = supports && visible.some((item) => item.receipt || item.additionalReceipts?.length);
   const paid = items.filter(isPaid);
   const overdue = items.filter((item) => isOverdue(item, today)).length;
   const paidTotal = paid.reduce((sum, item) => sum + Math.round(item.amount * 100), 0) / 100;
@@ -498,11 +499,20 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
               <label>Mes de la obligación<input type="month" required min="1900-01" max="2100-12" value={monthInput} onChange={(event) => setMonthInput(event.target.value)} disabled={!!form} /></label>
               <button className={styles.secondary} disabled={!!form} type="submit">Consultar</button>
             </form>
-            {supports && <label className={styles.conceptFilter}>Concepto<select value={selectedFilter} onChange={(event) => setCategoryFilter(event.target.value)} disabled={!reportReady || !!form}>
-              <option value="">Todos los conceptos</option>
-              {filterCategories.map((entry) => <option key={entry.id} value={entry.id}>{conceptOptionLabel(entry)}</option>)}
-              <option value="otro">Otros conceptos</option>
-            </select></label>}
+            {supports && <>
+              <label className={styles.conceptFilter}>Concepto<select value={selectedFilter} onChange={(event) => setCategoryFilter(event.target.value)} disabled={!reportReady || !!form}>
+                <option value="">Todos los conceptos</option>
+                {filterCategories.map((entry) => <option key={entry.id} value={entry.id}>{conceptOptionLabel(entry)}</option>)}
+                <option value="otro">Otros conceptos</option>
+              </select></label>
+              <form className={styles.supportsDownload} action="/api/obligaciones/supports" method="get">
+                <input type="hidden" name="month" value={month} />
+                {selectedFilter && <input type="hidden" name="category" value={selectedFilter} />}
+                <button type="submit" className={styles.secondary} disabled={!reportReady || !!form || !hasVisibleSupports}>
+                  <DashboardIcon name="download" />Descargar todos los PDF (ZIP)
+                </button>
+              </form>
+            </>}
           </div>
           {monthError && <p className={styles.error} role="alert">{monthError}</p>}
 
