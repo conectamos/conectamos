@@ -20,6 +20,7 @@ const createInput = {
 const supportInput = { requestId: "soporte-qa-001", paidOn: "2026-12-01" };
 const amountInput = { requestId: "editar-obligacion-qa-001", amount: 345_678.09, expectedAmount: createInput.amount };
 const dueDateInput = { requestId: "vencimiento-obligacion-qa-001", dueDate: "2026-12-11", expectedDueDate: createInput.dueDate };
+const paymentDateInput = { requestId: "fecha-pago-obligacion-qa-001", paidOn: "2026-11-30", expectedPaidOn: supportInput.paidOn };
 
 async function setup(t, beforeMigration) {
   const fixture = await monthlyObligationFixture({ today: "2026-12-02" }, beforeMigration);
@@ -41,6 +42,9 @@ const patchAmount = (id, payload, requestOrigin = origin) => new Request(`${base
   method: "PATCH", headers: { Origin: requestOrigin, "Content-Type": "application/json" }, body: JSON.stringify(payload),
 });
 const patchDueDate = (id, payload, requestOrigin = origin) => new Request(`${base}/${id}/due-date`, {
+  method: "PATCH", headers: { Origin: requestOrigin, "Content-Type": "application/json" }, body: JSON.stringify(payload),
+});
+const patchPaymentDate = (id, payload, requestOrigin = origin) => new Request(`${base}/${id}/payment-date`, {
   method: "PATCH", headers: { Origin: requestOrigin, "Content-Type": "application/json" }, body: JSON.stringify(payload),
 });
 function uploadSupports(id, payload, files, requestOrigin = origin) {
@@ -161,6 +165,24 @@ async function dueDateEdits(x, id) {
 function dueDateEditAudit(requestId, previousDueDate, dueDate) {
   return {
     requestId, previousDueDate, dueDate,
+    createdById: admin.id, createdByProfileId: admin.perfilId, createdBy: admin.perfilNombre,
+  };
+}
+
+async function paymentDateEdits(x, id) {
+  const { rows } = await x.pg.query(`
+    SELECT "requestId", "previousPaidOn"::text, "paidOn"::text,
+      "createdById", "createdByProfileId", "createdBy"
+    FROM "MonthlyObligationPaymentDateEdit"
+    WHERE "obligationId" = $1::uuid
+    ORDER BY "requestId"
+  `, [id]);
+  return rows;
+}
+
+function paymentDateEditAudit(requestId, previousPaidOn, paidOn) {
+  return {
+    requestId, previousPaidOn, paidOn,
     createdById: admin.id, createdByProfileId: admin.perfilId, createdBy: admin.perfilNombre,
   };
 }
@@ -700,6 +722,130 @@ test("editar el vencimiento evita sobreescrituras simultáneas y conserva el his
   ]);
 });
 
+test("corregir la fecha de pago conserva el monto, el vencimiento y todos los PDF", async (t) => {
+  const x = await setup(t);
+  const item = await created(x);
+  const files = [supportFile(1), supportFile(2), supportFile(3)];
+  const attach = (data) => x.support.POST(uploadSupports(item.id, data, files), context(item.id));
+  const uploaded = await attach(supportInput);
+  assert.equal(uploaded.status, 201, await uploaded.clone().text());
+  const { item: paid } = await uploaded.json();
+  assert.equal(paid.paidOn, supportInput.paidOn);
+  assert.equal(paid.additionalReceipts.length, 2);
+
+  const paymentRecord = () => x.pg.query(`
+    SELECT "paidById", "paidByProfileId", "paidBy", "paidRecordedAt"::text, "supportRequestHash"
+    FROM "MonthlyObligation" WHERE "id" = $1::uuid
+  `, [item.id]);
+  const { rows: originalPayment } = await paymentRecord();
+  const response = await x.paymentDate.PATCH(patchPaymentDate(item.id, paymentDateInput), context(item.id));
+  assert.equal(response.status, 200, await response.clone().text());
+  const corrected = { ...paid, paidOn: paymentDateInput.paidOn };
+  assert.deepEqual(await response.json(), { item: corrected });
+  assert.deepEqual(await monthItems(x), [corrected]);
+  assert.deepEqual(await monthItems(x, "2026-12"), []);
+  assert.deepEqual((await paymentRecord()).rows, originalPayment);
+  assert.deepEqual(await paymentDateEdits(x, item.id), [
+    paymentDateEditAudit(paymentDateInput.requestId, supportInput.paidOn, paymentDateInput.paidOn),
+  ]);
+
+  const replay = await attach(supportInput);
+  assert.equal(replay.status, 200, await replay.clone().text());
+  assert.deepEqual(await replay.json(), { item: corrected });
+  const changedReplay = await attach({ ...supportInput, paidOn: paymentDateInput.paidOn });
+  assert.equal(changedReplay.status, 409, await changedReplay.clone().text());
+  assert.equal((await changedReplay.json()).code, "IDEMPOTENCY_CONFLICT");
+  assert.deepEqual(await monthItems(x), [corrected]);
+
+  const receiptIds = [undefined, ...paid.additionalReceipts.map(({ id }) => id)];
+  for (const [index, receiptId] of receiptIds.entries()) {
+    const downloaded = await x.support.GET(download(item.id, receiptId), context(item.id));
+    assert.equal(downloaded.status, 200);
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), files[index].bytes);
+  }
+});
+
+test("corregir la fecha de pago exige una obligación pagada y una fecha válida hasta hoy", async (t) => {
+  const x = await setup(t);
+  const item = await created(x);
+  const edit = (data, id = item.id) => x.paymentDate.PATCH(patchPaymentDate(id, data), context(id));
+
+  const unpaid = await edit(paymentDateInput);
+  assert.equal(unpaid.status, 409, await unpaid.clone().text());
+  assert.equal((await unpaid.json()).code, "PAYMENT_REQUIRED");
+  assert.deepEqual(await monthItems(x), [item]);
+  assert.deepEqual(await paymentDateEdits(x, item.id), []);
+
+  const uploaded = await x.support.POST(multipart(item.id, supportInput), context(item.id));
+  assert.equal(uploaded.status, 201, await uploaded.clone().text());
+  const { item: paid } = await uploaded.json();
+  for (const fields of [
+    { paidOn: undefined }, { expectedPaidOn: undefined }, { paidOn: null }, { expectedPaidOn: null },
+    { paidOn: "" }, { expectedPaidOn: "2026-11-31" }, { paidOn: "2026-02-29" }, { paidOn: "2026-11-3" },
+    { paidOn: "2026-12-03" }, { paidOn: "2026-12-01T00:00:00Z" }, { expectedPaidOn: 20261201 },
+    { requestId: "" }, { dueDate: item.dueDate }, { amount: item.amount },
+  ]) {
+    const response = await edit({ ...paymentDateInput, ...fields });
+    assert.equal(response.status, 400, await response.clone().text());
+  }
+  assert.equal((await edit(paymentDateInput, "id-invalido")).status, 400);
+  const missing = await edit(paymentDateInput, "c0363524-d6e4-425e-a529-43c3d787bd69");
+  assert.equal(missing.status, 404, await missing.clone().text());
+  assert.equal((await missing.json()).code, "NOT_FOUND");
+  assert.deepEqual(await monthItems(x), [paid]);
+  assert.deepEqual(await paymentDateEdits(x, item.id), []);
+
+  const today = "2026-12-02";
+  const response = await edit({ ...paymentDateInput, paidOn: today });
+  assert.equal(response.status, 200, await response.clone().text());
+  const corrected = { ...paid, paidOn: today };
+  assert.deepEqual(await response.json(), { item: corrected });
+  assert.deepEqual(await monthItems(x), [corrected]);
+  assert.deepEqual(await paymentDateEdits(x, item.id), [
+    paymentDateEditAudit(paymentDateInput.requestId, supportInput.paidOn, today),
+  ]);
+});
+
+test("corregir la fecha de pago evita cambios simultáneos y registra una vez cada solicitud", async (t) => {
+  const x = await setup(t);
+  const item = await created(x);
+  const uploaded = await x.support.POST(multipart(item.id, supportInput), context(item.id));
+  assert.equal(uploaded.status, 201, await uploaded.clone().text());
+  const { item: paid } = await uploaded.json();
+  const edit = (data) => x.paymentDate.PATCH(patchPaymentDate(item.id, data), context(item.id));
+  const attempts = [
+    { ...paymentDateInput, requestId: "fecha-pago-obligacion-qa-a", paidOn: "2026-11-29" },
+    { ...paymentDateInput, requestId: "fecha-pago-obligacion-qa-b", paidOn: "2026-11-30" },
+  ];
+  const responses = await Promise.all(attempts.map(edit));
+  assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 409]);
+  const winnerIndex = responses.findIndex(({ status }) => status === 200);
+  const winner = attempts[winnerIndex];
+  const corrected = { ...paid, paidOn: winner.paidOn };
+  assert.deepEqual(await responses[winnerIndex].json(), { item: corrected });
+  assert.equal((await responses[1 - winnerIndex].json()).code, "STALE_PAYMENT_DATE");
+
+  const replay = await edit(winner);
+  assert.equal(replay.status, 200, await replay.clone().text());
+  assert.deepEqual(await replay.json(), { item: corrected });
+  const conflict = await edit({ ...winner, paidOn: "2026-12-02" });
+  assert.equal(conflict.status, 409, await conflict.clone().text());
+  assert.equal((await conflict.json()).code, "IDEMPOTENCY_CONFLICT");
+
+  const next = { requestId: "fecha-pago-obligacion-qa-c", paidOn: paid.paidOn, expectedPaidOn: winner.paidOn };
+  const restored = await edit(next);
+  assert.equal(restored.status, 200, await restored.clone().text());
+  assert.deepEqual(await restored.json(), { item: paid });
+  const olderReplay = await edit(winner);
+  assert.equal(olderReplay.status, 200, await olderReplay.clone().text());
+  assert.deepEqual(await olderReplay.json(), { item: paid });
+  assert.deepEqual(await monthItems(x), [paid]);
+  assert.deepEqual(await paymentDateEdits(x, item.id), [
+    paymentDateEditAudit(winner.requestId, paid.paidOn, winner.paidOn),
+    paymentDateEditAudit(next.requestId, winner.paidOn, paid.paidOn),
+  ]);
+});
+
 test("API y soporte exigen administrador central, y las escrituras verifican el origen", async () => {
   const unexpectedQuery = { $queryRaw: async () => assert.fail("No debe consultar almacenamiento antes de autorizar") };
   const id = "c0363524-d6e4-425e-a529-43c3d787bd69";
@@ -712,6 +858,7 @@ test("API y soporte exigen administrador central, y las escrituras verifican el 
     assert.equal((await x.month.POST(json(createInput))).status, expected);
     assert.equal((await x.item.PATCH(patchAmount(id, amountInput), context(id))).status, expected);
     assert.equal((await x.dueDate.PATCH(patchDueDate(id, dueDateInput), context(id))).status, expected);
+    assert.equal((await x.paymentDate.PATCH(patchPaymentDate(id, paymentDateInput), context(id))).status, expected);
     assert.equal((await x.catalogue.POST(postCategory({ requestId: "concepto-qa-001", label: "Servicio QA" }))).status, expected);
     assert.equal((await x.catalogue.PATCH(patchName(change))).status, expected);
     assert.equal((await x.catalogue.PATCH(patchName({ id: change.id, version: 0, active: false }))).status, expected);
@@ -728,6 +875,9 @@ test("API y soporte exigen administrador central, y las escrituras verifican el 
   const dueDateOrigin = await x.dueDate.PATCH(patchDueDate(id, dueDateInput, "https://otro.test"), context(id));
   assert.equal(dueDateOrigin.status, 403);
   assert.equal((await dueDateOrigin.json()).code, "FORBIDDEN_ORIGIN");
+  const paymentDateOrigin = await x.paymentDate.PATCH(patchPaymentDate(id, paymentDateInput, "https://otro.test"), context(id));
+  assert.equal(paymentDateOrigin.status, 403);
+  assert.equal((await paymentDateOrigin.json()).code, "FORBIDDEN_ORIGIN");
   assert.equal((await x.catalogue.POST(postCategory({ requestId: "concepto-qa-001", label: "Servicio QA" }, "https://otro.test"))).status, 403);
   assert.equal((await x.catalogue.PATCH(patchName(change, "https://otro.test"))).status, 403);
   assert.equal((await x.support.POST(multipart(id, supportInput, pdf, "https://otro.test"), context(id))).status, 403);

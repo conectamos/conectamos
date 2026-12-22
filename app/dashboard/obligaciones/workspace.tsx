@@ -36,7 +36,7 @@ const newConceptOption = "nuevo";
 const invalidAmountError = "Escribe un valor positivo en COP, con hasta dos decimales. Por ejemplo, 125.000,50.";
 
 type View = "mensual" | "soportes";
-type ObligationFormTarget = { kind: "create" } | { kind: "support" | "edit-amount" | "edit-due-date"; item: MonthlyObligation };
+type ObligationFormTarget = { kind: "create" } | { kind: "support" | "edit-amount" | "edit-due-date" | "edit-payment-date"; item: MonthlyObligation };
 type ObligationForm = ObligationFormTarget & { requestId: string };
 type OpenForm = ObligationForm | { kind: "catalogue"; requestId: string };
 type MonthData = { items: MonthlyObligation[]; categories: MonthlyObligationCategory[] };
@@ -61,6 +61,12 @@ const obligationEditorText = {
   create: { title: "Nueva obligación", submit: "Registrar obligación" },
   "edit-amount": { title: "Editar valor de la obligación", submit: "Guardar valor" },
   "edit-due-date": { title: "Editar vencimiento de la obligación", submit: "Guardar vencimiento" },
+  "edit-payment-date": { title: "Editar fecha de pago", submit: "Guardar fecha de pago" },
+};
+const staleObligationEdits = {
+  "edit-amount": { code: "STALE_AMOUNT", field: "El valor", review: "el valor actual" },
+  "edit-due-date": { code: "STALE_DUE_DATE", field: "El vencimiento", review: "la fecha actual" },
+  "edit-payment-date": { code: "STALE_PAYMENT_DATE", field: "La fecha de pago", review: "la fecha actual" },
 };
 
 function receiptSelectionError(files: File[]) {
@@ -141,6 +147,10 @@ function ObligationRow({ item, concept, today, busy, onOpenForm }: {
           aria-label={`Editar vencimiento de ${concept}`}>
           Editar vencimiento
         </button>
+        {paid && <button type="button" className={styles.secondary} disabled={busy} onClick={(event) => onOpenForm({ kind: "edit-payment-date", item }, event.currentTarget)}
+          aria-label={`Editar fecha de pago de ${concept}`}>
+          Editar fecha de pago
+        </button>}
         <button type="button" className={styles.secondary} disabled={busy} onClick={(event) => onOpenForm({ kind: "support", item }, event.currentTarget)}
           aria-label={`${paid ? "Agregar soportes" : "Adjuntar soportes"} para ${concept}`}>
           <DashboardIcon name="document-add" />{paid ? "Agregar soportes" : "Adjuntar soportes"}
@@ -168,7 +178,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
   const [form, setForm] = useState<OpenForm | null>(null);
   const [category, setCategory] = useState("");
   const [newLabel, setNewLabel] = useState("");
-  const [dueDateDraft, setDueDateDraft] = useState("");
+  const [dateDraft, setDateDraft] = useState("");
   const [selectedReceipts, setSelectedReceipts] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
   const [pendingIntent, setPendingIntent] = useState<WriteIntent | null>(null);
@@ -217,6 +227,8 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
     ? items.filter((item) => item.category === (selectedFilter === "otro" ? null : selectedFilter))
     : items;
   const hasVisibleSupports = supports && visible.some((item) => item.receipt || item.additionalReceipts?.length);
+  const paymentDateUnavailable = form?.kind === "edit-payment-date"
+    && !items.some((item) => item.id === form.item.id && isPaid(item));
   const paid = items.filter(isPaid);
   const overdue = items.filter((item) => isOverdue(item, today)).length;
   const paidTotal = paid.reduce((sum, item) => sum + Math.round(item.amount * 100), 0) / 100;
@@ -229,7 +241,8 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
     setNotice("");
     setFormError("");
     setCategory("");
-    if (target.kind === "edit-due-date") setDueDateDraft(target.item.dueDate ?? "");
+    if (target.kind === "edit-due-date") setDateDraft(target.item.dueDate ?? "");
+    if (target.kind === "edit-payment-date") setDateDraft(target.item.paidOn ?? "");
     setForm({ ...target, requestId: crypto.randomUUID() });
   }
 
@@ -334,6 +347,13 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ requestId: form.requestId, dueDate: values.get("dueDate") || null, expectedDueDate: form.item.dueDate }),
       };
+    } else if (form.kind === "edit-payment-date") {
+      endpoint = `/api/obligaciones/${encodeURIComponent(form.item.id)}/payment-date`;
+      request = {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestId: form.requestId, paidOn: values.get("paidOn"), expectedPaidOn: form.item.paidOn }),
+      };
     } else {
       const error = receiptSelectionError(selectedReceipts);
       if (error) {
@@ -384,28 +404,29 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
             return;
           }
         }
-        const staleAmount = form.kind === "edit-amount" && error?.code === "STALE_AMOUNT";
-        const staleDueDate = form.kind === "edit-due-date" && error?.code === "STALE_DUE_DATE";
-        if (staleAmount || staleDueDate) {
-          setPendingIntent(null);
-          const data = await readMonth(month).catch(() => null);
-          const updated = data?.items.find((item) => item.id === form.item.id);
-          if (data && updated) {
-            setReport({ month, ...data });
-            setForm({ ...form, item: updated, requestId: crypto.randomUUID() });
-            setFormError(staleDueDate
-              ? "El vencimiento cambió mientras editabas. Revisa la fecha actual antes de volver a guardar."
-              : "El valor cambió mientras editabas. Revisa el valor actual antes de volver a guardar.");
-          } else {
-            setFormError(staleDueDate
-              ? "El vencimiento cambió. Cancela y consulta el mes para revisar la fecha actual."
-              : "El valor cambió. Cancela y consulta el mes para revisar el valor actual.");
+        if (form.kind !== "create" && form.kind !== "support") {
+          const stale = staleObligationEdits[form.kind];
+          const paymentRequired = form.kind === "edit-payment-date" && error?.code === "PAYMENT_REQUIRED";
+          if (error?.code === stale.code || paymentRequired) {
+            setPendingIntent(null);
+            const data = await readMonth(month).catch(() => null);
+            const updated = data?.items.find((item) => item.id === form.item.id);
+            if (data) setReport({ month, ...data });
+            if (paymentRequired || (form.kind === "edit-payment-date" && updated && !isPaid(updated))) {
+              setFormError("La obligación debe estar pagada para editar su fecha de pago.");
+            } else if (updated) {
+              setForm({ ...form, item: updated, requestId: crypto.randomUUID() });
+              setFormError(`${stale.field} cambió mientras editabas. Revisa ${stale.review} antes de volver a guardar.`);
+            } else {
+              setFormError(`${stale.field} cambió. Cancela y consulta el mes para revisar ${stale.review}.`);
+            }
+            return;
           }
-          return;
         }
       }
       const { item } = await readResponse<{ item: MonthlyObligation }>(response, "No pudimos guardar el registro. Intenta de nuevo.");
-      if (!item || item.month !== month || (form.kind !== "create" && item.id !== form.item.id) || (form.kind === "support" && !isPaid(item))) {
+      if (!item || item.month !== month || (form.kind !== "create" && item.id !== form.item.id)
+        || ((form.kind === "support" || form.kind === "edit-payment-date") && !isPaid(item))) {
         throw new Error("La respuesta no confirmó el registro.");
       }
       setReport((previous) => {
@@ -419,6 +440,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
       if (form.kind === "create") setNotice("Obligación registrada.");
       else if (form.kind === "edit-amount") setNotice("Valor de la obligación actualizado.");
       else if (form.kind === "edit-due-date") setNotice(item.dueDate ? "Vencimiento de la obligación actualizado." : "Vencimiento de la obligación eliminado.");
+      else if (form.kind === "edit-payment-date") setNotice("Fecha de pago actualizada.");
       else {
         const saved = selectedReceipts.length === 1 ? "Soporte guardado." : `${selectedReceipts.length} soportes guardados.`;
         setNotice(isPaid(form.item) ? saved : `${saved} La obligación quedó pagada.`);
@@ -612,7 +634,10 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
                 ? isPaid(form.item) ? "Agregar soportes de pago" : "Adjuntar soportes de pago"
                 : obligationEditorText[form.kind].title}
             </h3>
-            {form.kind === "edit-due-date" ? <p>
+            {form.kind === "edit-payment-date" ? <p>
+              {obligationConceptLabel(form.item, categories)} · Fecha de pago actual{" "}
+              {form.item.paidOn && <strong><time dateTime={form.item.paidOn}>{dateName(form.item.paidOn)}</time></strong>}
+            </p> : form.kind === "edit-due-date" ? <p>
               {obligationConceptLabel(form.item, categories)} · Vencimiento actual{" "}
               <strong>{form.item.dueDate ? <time dateTime={form.item.dueDate}>{dateName(form.item.dueDate)}</time> : "Sin fecha"}</strong>
             </p> : form.kind === "edit-amount" ? <p>
@@ -623,14 +648,18 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
                 : "Al guardar los comprobantes, la obligación quedará pagada."}
             </p>}
             <fieldset disabled={locked}>
-              {form.kind === "edit-due-date" ? <div className={styles.singleField}>
+              {form.kind === "edit-payment-date" ? <label className={styles.singleField}>
+                Nueva fecha de pago
+                <input name="paidOn" type="date" min="1900-01-01" max={today}
+                  value={dateDraft} onChange={(event) => setDateDraft(event.target.value)} required disabled={paymentDateUnavailable} />
+              </label> : form.kind === "edit-due-date" ? <div className={styles.singleField}>
                 <label>
                   Nueva fecha de vencimiento
                   <input ref={dueDateInput} name="dueDate" type="date" min="1900-01-01" max="2100-12-31"
-                    value={dueDateDraft} onChange={(event) => setDueDateDraft(event.target.value)} />
+                    value={dateDraft} onChange={(event) => setDateDraft(event.target.value)} />
                 </label>
-                <button type="button" className={styles.secondary} disabled={!dueDateDraft} onClick={() => {
-                  setDueDateDraft("");
+                <button type="button" className={styles.secondary} disabled={!dateDraft} onClick={() => {
+                  setDateDraft("");
                   dueDateInput.current?.focus();
                 }}>Quitar fecha</button>
               </div> : form.kind === "edit-amount" ? <label className={styles.singleField}>
@@ -670,7 +699,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
             {formError && <p className={styles.error} role="alert">{formError}</p>}
             <div className={styles.formActions}>
               <button type="button" className={styles.secondary} onClick={closeForm} disabled={locked}>Cancelar</button>
-              <button type="submit" className={styles.primary} disabled={saving || (form.kind === "support" && !selectedReceipts.length)}>
+              <button type="submit" className={styles.primary} disabled={saving || paymentDateUnavailable || (form.kind === "support" && !selectedReceipts.length)}>
                 {saving ? "Guardando…" : pendingIntent ? "Reintentar guardado" : form.kind === "support" ? "Guardar soportes" : obligationEditorText[form.kind].submit}
               </button>
             </div>

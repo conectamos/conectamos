@@ -30,6 +30,7 @@ export function monthlyObligationRoutes(db, { session, today } = {}) {
     month: loader.load("app/api/obligaciones/route.ts"),
     item: loader.load("app/api/obligaciones/[id]/route.ts"),
     dueDate: loader.load("app/api/obligaciones/[id]/due-date/route.ts"),
+    paymentDate: loader.load("app/api/obligaciones/[id]/payment-date/route.ts"),
     catalogue: loader.load("app/api/obligaciones/conceptos/route.ts"),
     support: loader.load("app/api/obligaciones/[id]/support/route.ts"),
     supports: loader.load("app/api/obligaciones/supports/route.ts"),

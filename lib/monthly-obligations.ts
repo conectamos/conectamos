@@ -175,6 +175,12 @@ function dateKey(value: unknown, label: string) {
   return value;
 }
 
+function paymentDateKey(value: unknown) {
+  const paidOn = dateKey(value, "La fecha de pago");
+  if (paidOn > getDateKeyInColombia()) throw new InvoicePaymentsError("La fecha de pago no puede ser posterior a hoy.");
+  return paidOn;
+}
+
 export function monthlyObligationId(value: string) {
   if (!/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(value)) {
     throw new InvoicePaymentsError("La obligación no es válida.");
@@ -400,6 +406,52 @@ export async function editMonthlyObligationDueDate(idValue: string, payload: unk
   }, { isolationLevel: "ReadCommitted", timeout: 15_000 });
 }
 
+export async function editMonthlyObligationPaymentDate(idValue: string, payload: unknown, session: Session | null) {
+  assertMonthlyObligationsAccess(session);
+  const id = monthlyObligationId(idValue);
+  const input = record(payload, ["requestId", "paidOn", "expectedPaidOn"]);
+  const requestId = requestKey(input.requestId);
+  const paidOn = paymentDateKey(input.paidOn);
+  const expectedPaidOn = dateKey(input.expectedPaidOn, "La fecha de pago actual");
+  const requestHash = digest({ id, paidOn, expectedPaidOn });
+
+  return prisma.$transaction(async (tx) => {
+    const stored = await lockObligation(id, tx);
+    if (!stored.paidOn) {
+      throw new InvoicePaymentsError("Registra el pago de la obligación antes de corregir su fecha.", 409, "PAYMENT_REQUIRED");
+    }
+
+    const [previous] = await tx.$queryRaw<{ requestHash: string }[]>`
+      SELECT "requestHash" FROM "MonthlyObligationPaymentDateEdit" WHERE "requestId" = ${requestId}
+    `;
+    if (previous) {
+      if (previous.requestHash !== requestHash) throw obligationEditConflict();
+      return dto(stored);
+    }
+    if (stored.paidOn !== expectedPaidOn) {
+      throw new InvoicePaymentsError("La fecha de pago cambió. Revisa la fecha actual antes de guardar.", 409, "STALE_PAYMENT_DATE");
+    }
+
+    const [inserted] = await tx.$queryRaw<{ requestId: string }[]>`
+      INSERT INTO "MonthlyObligationPaymentDateEdit" (
+        "requestId", "requestHash", "obligationId", "previousPaidOn", "paidOn",
+        "createdById", "createdByProfileId", "createdBy"
+      ) VALUES (
+        ${requestId}, ${requestHash}, ${id}::uuid, ${stored.paidOn}::date, ${paidOn}::date,
+        ${session.id}, ${session.perfilId ?? null}, ${actorName(session)}
+      )
+      ON CONFLICT ("requestId") DO NOTHING RETURNING "requestId"
+    `;
+    if (!inserted) throw obligationEditConflict();
+
+    const [updated] = await tx.$queryRaw<{ paidOn: string }[]>`
+      UPDATE "MonthlyObligation" SET "paidOn" = ${paidOn}::date
+      WHERE "id" = ${id}::uuid RETURNING TO_CHAR("paidOn", 'YYYY-MM-DD') AS "paidOn"
+    `;
+    return dto({ ...stored, paidOn: updated.paidOn });
+  }, { isolationLevel: "ReadCommitted", timeout: 15_000 });
+}
+
 function uniqueConflict(error: unknown) {
   if (!error || typeof error !== "object" || !("code" in error)) return false;
   if (error.code === "23505" || error.code === "P2002") return true;
@@ -412,8 +464,7 @@ export async function attachMonthlyObligationSupport(idValue: string, payload: u
   const id = monthlyObligationId(idValue);
   const data = record(payload, ["requestId", "paidOn"]);
   const requestId = requestKey(data.requestId);
-  const paidOn = data.paidOn === null ? null : dateKey(data.paidOn, "La fecha de pago");
-  if (paidOn && paidOn > getDateKeyInColombia()) throw new InvoicePaymentsError("La fecha de pago no puede ser posterior a hoy.");
+  const paidOn = data.paidOn === null ? null : paymentDateKey(data.paidOn);
   const [first, ...remaining] = files.map(validateInvoiceReceiptFile);
   if (!first) throw new InvoicePaymentsError("Selecciona al menos un comprobante PDF.");
   const receipts = [first, ...remaining];

@@ -105,4 +105,19 @@ CREATE TABLE IF NOT EXISTS "MonthlyObligationDueDateEdit" (
 CREATE INDEX IF NOT EXISTS "MonthlyObligationDueDateEdit_obligationId_createdAt_idx"
   ON "MonthlyObligationDueDateEdit" ("obligationId", "createdAt" DESC);
 
+CREATE TABLE IF NOT EXISTS "MonthlyObligationPaymentDateEdit" (
+  "requestId" VARCHAR(160) PRIMARY KEY,
+  "requestHash" VARCHAR(64) NOT NULL,
+  "obligationId" UUID NOT NULL REFERENCES "MonthlyObligation" ("id") ON DELETE RESTRICT,
+  "previousPaidOn" DATE NOT NULL,
+  "paidOn" DATE NOT NULL,
+  "createdById" INTEGER NOT NULL,
+  "createdByProfileId" INTEGER,
+  "createdBy" TEXT NOT NULL,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS "MonthlyObligationPaymentDateEdit_obligationId_createdAt_idx"
+  ON "MonthlyObligationPaymentDateEdit" ("obligationId", "createdAt" DESC);
+
 COMMIT;
