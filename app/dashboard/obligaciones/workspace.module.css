@@ -134,7 +134,8 @@
   padding: 0;
 }
 .editor small { color: #475569; font-size: 12px; font-weight: 400; }
-.amountField { max-width: 320px; }
+.singleField { display: grid; gap: 8px; max-width: 320px; }
+.singleField .secondary { justify-self: start; }
 .uploadField .secondary { justify-self: start; }
 .formActions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .error, .editor .error, .success { margin: 12px 22px; border: 1px solid; border-radius: 9px; padding: 10px 12px; font-size: 14px; }
@@ -187,7 +188,7 @@
 @media (min-width: 1024px) { .shell { padding-inline-start: 252px; } }
 
 @media (max-width: 1120px) {
-  .row { grid-template-columns: 1fr auto; }
+  .row { grid-template-columns: minmax(0, 1fr) minmax(0, 62%); }
   .rowFacts { grid-column: 1 / -1; grid-row: 2; }
 }
 

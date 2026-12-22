@@ -236,6 +236,13 @@ async function findObligation(
   return row;
 }
 
+async function lockObligation(id: string, tx: Pick<typeof prisma, "$queryRaw">) {
+  await tx.$queryRaw`SELECT "id" FROM "MonthlyObligation" WHERE "id" = ${id}::uuid FOR UPDATE`;
+  const stored = await findObligation({ id }, tx);
+  if (!stored) throw new InvoicePaymentsError("No se encontró la obligación.", 404, "NOT_FOUND");
+  return stored;
+}
+
 export async function listMonthlyObligations(value: string | null, session: Session | null) {
   assertMonthlyObligationsAccess(session);
   const month = monthKey(value ?? getDateKeyInColombia().slice(0, 7));
@@ -303,6 +310,10 @@ export async function createMonthlyObligation(value: unknown, session: Session |
   }, { isolationLevel: "ReadCommitted", timeout: 15_000 });
 }
 
+function obligationEditConflict() {
+  return new InvoicePaymentsError("Este intento ya se usó para guardar otra corrección.", 409, "IDEMPOTENCY_CONFLICT");
+}
+
 export async function editMonthlyObligationAmount(idValue: string, payload: unknown, session: Session | null) {
   assertMonthlyObligationsAccess(session);
   const id = monthlyObligationId(idValue);
@@ -311,18 +322,15 @@ export async function editMonthlyObligationAmount(idValue: string, payload: unkn
   const amountCents = obligationAmountCents(input.amount);
   const expectedAmountCents = obligationAmountCents(input.expectedAmount);
   const requestHash = digest({ id, amountCents, expectedAmountCents });
-  const conflict = () => new InvoicePaymentsError("Este intento ya se usó para guardar otra corrección.", 409, "IDEMPOTENCY_CONFLICT");
 
   return prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT "id" FROM "MonthlyObligation" WHERE "id" = ${id}::uuid FOR UPDATE`;
-    const stored = await findObligation({ id }, tx);
-    if (!stored) throw new InvoicePaymentsError("No se encontró la obligación.", 404, "NOT_FOUND");
+    const stored = await lockObligation(id, tx);
 
     const [previous] = await tx.$queryRaw<{ requestHash: string }[]>`
       SELECT "requestHash" FROM "MonthlyObligationAmountEdit" WHERE "requestId" = ${requestId}
     `;
     if (previous) {
-      if (previous.requestHash !== requestHash) throw conflict();
+      if (previous.requestHash !== requestHash) throw obligationEditConflict();
       return dto(stored);
     }
     if (Number(stored.amountCents) !== expectedAmountCents) {
@@ -339,13 +347,56 @@ export async function editMonthlyObligationAmount(idValue: string, payload: unkn
       )
       ON CONFLICT ("requestId") DO NOTHING RETURNING "requestId"
     `;
-    if (!inserted) throw conflict();
+    if (!inserted) throw obligationEditConflict();
 
     const [updated] = await tx.$queryRaw<{ amountCents: bigint }[]>`
       UPDATE "MonthlyObligation" SET "amountCents" = ${BigInt(amountCents)}
       WHERE "id" = ${id}::uuid RETURNING "amountCents"
     `;
     return dto({ ...stored, amountCents: updated.amountCents });
+  }, { isolationLevel: "ReadCommitted", timeout: 15_000 });
+}
+
+export async function editMonthlyObligationDueDate(idValue: string, payload: unknown, session: Session | null) {
+  assertMonthlyObligationsAccess(session);
+  const id = monthlyObligationId(idValue);
+  const input = record(payload, ["requestId", "dueDate", "expectedDueDate"]);
+  const requestId = requestKey(input.requestId);
+  const dueDate = input.dueDate === null ? null : dateKey(input.dueDate, "La fecha de vencimiento");
+  const expectedDueDate = input.expectedDueDate === null ? null : dateKey(input.expectedDueDate, "La fecha de vencimiento actual");
+  const requestHash = digest({ id, dueDate, expectedDueDate });
+
+  return prisma.$transaction(async (tx) => {
+    const stored = await lockObligation(id, tx);
+
+    const [previous] = await tx.$queryRaw<{ requestHash: string }[]>`
+      SELECT "requestHash" FROM "MonthlyObligationDueDateEdit" WHERE "requestId" = ${requestId}
+    `;
+    if (previous) {
+      if (previous.requestHash !== requestHash) throw obligationEditConflict();
+      return dto(stored);
+    }
+    if (stored.dueDate !== expectedDueDate) {
+      throw new InvoicePaymentsError("El vencimiento cambió. Revisa la fecha actual antes de guardar.", 409, "STALE_DUE_DATE");
+    }
+
+    const [inserted] = await tx.$queryRaw<{ requestId: string }[]>`
+      INSERT INTO "MonthlyObligationDueDateEdit" (
+        "requestId", "requestHash", "obligationId", "previousDueDate", "dueDate",
+        "createdById", "createdByProfileId", "createdBy"
+      ) VALUES (
+        ${requestId}, ${requestHash}, ${id}::uuid, ${stored.dueDate}::date, ${dueDate}::date,
+        ${session.id}, ${session.perfilId ?? null}, ${actorName(session)}
+      )
+      ON CONFLICT ("requestId") DO NOTHING RETURNING "requestId"
+    `;
+    if (!inserted) throw obligationEditConflict();
+
+    const [updated] = await tx.$queryRaw<{ dueDate: string | null }[]>`
+      UPDATE "MonthlyObligation" SET "dueDate" = ${dueDate}::date
+      WHERE "id" = ${id}::uuid RETURNING TO_CHAR("dueDate", 'YYYY-MM-DD') AS "dueDate"
+    `;
+    return dto({ ...stored, dueDate: updated.dueDate });
   }, { isolationLevel: "ReadCommitted", timeout: 15_000 });
 }
 
@@ -372,9 +423,7 @@ export async function attachMonthlyObligationSupport(idValue: string, payload: u
 
   try {
     return await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "MonthlyObligation" WHERE "id" = ${id}::uuid FOR UPDATE`;
-      const stored = await findObligation({ id }, tx);
-      if (!stored) throw new InvoicePaymentsError("No se encontró la obligación.", 404, "NOT_FOUND");
+      const stored = await lockObligation(id, tx);
 
       const [previous] = await tx.$queryRaw<{ requestHash: string }[]>`
         SELECT "requestHash" FROM "MonthlyObligationAdditionalReceipt"
