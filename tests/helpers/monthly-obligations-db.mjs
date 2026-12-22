@@ -21,13 +21,14 @@ export function monthlyObligationRoutes(db, { session, today } = {}) {
     "@/lib/credit-date-utils": { ...modules(db).load("lib/credit-date-utils.ts"), getDateKeyInColombia: () => today },
   } : {};
   const loader = modules(db, { session, mocks });
-  const { obligationCategories, obligationConceptLabel } = loader.load("lib/monthly-obligation-types.ts");
+  const { obligationCategories, obligationConceptLabel, registeredObligationConcepts } = loader.load("lib/monthly-obligation-types.ts");
   return {
     month: loader.load("app/api/obligaciones/route.ts"),
     catalogue: loader.load("app/api/obligaciones/conceptos/route.ts"),
     support: loader.load("app/api/obligaciones/[id]/support/route.ts"),
     categories: obligationCategories,
     obligationConceptLabel,
+    registeredObligationConcepts,
   };
 }
 

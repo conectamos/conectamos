@@ -47,3 +47,33 @@ export function obligationConceptLabel(
 ) {
   return categories.find((category) => category.id === item.category)?.label ?? item.concept;
 }
+
+function conceptKey(name: string) {
+  return name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim().replace(/\s+/g, " ");
+}
+
+export function registeredObligationConcepts(
+  items: readonly Pick<MonthlyObligation, "category" | "concept">[],
+  categories: readonly Pick<MonthlyObligationCategory, "id" | "label">[],
+) {
+  const labels = new Map(categories.map(({ id, label }) => [id, label]));
+  const registeredIds = new Set<string>();
+  const registeredNames = new Set<string>();
+  const customNames = new Set<string>();
+
+  for (const item of items) {
+    const key = conceptKey(item.concept);
+    registeredNames.add(key);
+    if (item.category === null) {
+      customNames.add(key);
+    } else {
+      registeredIds.add(item.category);
+      const label = labels.get(item.category);
+      if (label) registeredNames.add(conceptKey(label));
+    }
+  }
+
+  return (category: string | null, concept: string) => category === null
+    ? registeredNames.has(conceptKey(concept))
+    : registeredIds.has(category) || customNames.has(conceptKey(concept));
+}

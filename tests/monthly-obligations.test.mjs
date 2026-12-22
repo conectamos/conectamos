@@ -75,6 +75,11 @@ async function monthItems(x, month) {
   return (await monthView(x, month)).items;
 }
 
+async function assertDuplicateObligation(response) {
+  assert.equal(response.status, 409, await response.clone().text());
+  assert.equal((await response.json()).code, "DUPLICATE_OBLIGATION");
+}
+
 test("un soporte actualiza el mes de la obligación, se conserva byte a byte y no se filtra en el listado", async (t) => {
   const x = await setup(t);
   const selected = x.categories[0];
@@ -137,6 +142,61 @@ test("los reintentos simultáneos conservan un solo registro y un único soporte
   assert.equal((await attach(supportInput, "Nombre distinto.pdf")).status, 409);
   assert.equal((await attach({ ...supportInput, requestId: "soporte-qa-002" })).status, 409);
   assert.deepEqual(await monthItems(x), [paidItems[0]]);
+});
+
+test("una obligación manual equivalente queda ocupada por mes aunque cambien mayúsculas, tildes y espacios", async (t) => {
+  const x = await setup(t);
+  const original = await created(x, { ...createInput, concept: "Revisión nómina" });
+  const normalized = {
+    ...createInput, requestId: "obligacion-qa-manual-equivalente", concept: "  REVISION   NOMINA  ",
+  };
+  await assertDuplicateObligation(await x.month.POST(json(normalized)));
+  assert.deepEqual(await monthItems(x), [original]);
+
+  const later = await created(x, { ...normalized, month: "2026-12" });
+  assert.notEqual(later.id, original.id);
+  assert.deepEqual(await monthItems(x, "2026-12"), [later]);
+
+  const november = await monthView(x);
+  const registered = x.registeredObligationConcepts(november.items, november.categories);
+  assert.equal(registered(null, normalized.concept), true);
+  assert.equal(registered(null, "Revisión nómina extraordinaria"), false);
+});
+
+test("el texto manual y el concepto de catálogo coinciden por su nombre normalizado", async (t) => {
+  const x = await setup(t);
+  const category = x.categories.find(category => category.id === "nomina-1");
+  const manual = { ...createInput, concept: "NOMINA 1   DE 2" };
+  const catalogued = { ...createInput, requestId: "obligacion-qa-catalogada", category: category.id, concept: "" };
+
+  const november = await created(x, manual);
+  await assertDuplicateObligation(await x.month.POST(json(catalogued)));
+  const novemberView = await monthView(x);
+  assert.deepEqual(novemberView.items, [november]);
+  assert.equal(x.registeredObligationConcepts(novemberView.items, novemberView.categories)(category.id, category.label), true);
+
+  const december = await created(x, { ...catalogued, month: "2026-12" });
+  await assertDuplicateObligation(await x.month.POST(json({ ...manual, month: "2026-12", requestId: "obligacion-qa-manual-diciembre" })));
+  assert.deepEqual(await monthItems(x, "2026-12"), [december]);
+});
+
+test("dos altas simultáneas con identificadores distintos registran una sola obligación", async (t) => {
+  const x = await setup(t);
+  const category = x.categories[0];
+  const attempts = [
+    { ...createInput, category: category.id, concept: "" },
+    { ...createInput, requestId: "obligacion-qa-carrera", concept: "RETE   FUENTE" },
+  ];
+  const responses = await Promise.all(attempts.map(input => x.month.POST(json(input))));
+  assert.deepEqual(responses.map(response => response.status).sort(), [201, 409]);
+  const winner = responses.findIndex(response => response.status === 201);
+  const { item } = await responses[winner].json();
+  await assertDuplicateObligation(responses[1 - winner]);
+  assert.deepEqual(await monthItems(x), [item]);
+
+  const replay = await x.month.POST(json(attempts[winner]));
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { item });
 });
 
 test("un lote de varios PDF registra un solo pago y permite descargar cada comprobante", async (t) => {
@@ -280,6 +340,8 @@ test("la edición persiste entre meses y conserva el nombre y el soporte del reg
   const selected = x.categories.find(category => category.id === "nomina-1");
   const originalInput = { ...createInput, category: selected.id, concept: "" };
   const original = await created(x, originalInput);
+  const duplicateInput = { ...originalInput, requestId: "obligacion-qa-catalogo-duplicada" };
+  await assertDuplicateObligation(await x.month.POST(json(duplicateInput)));
   const support = await x.support.POST(multipart(original.id, supportInput), context(original.id));
   assert.equal(support.status, 201, await support.clone().text());
   const paid = (await support.json()).item;
@@ -298,6 +360,12 @@ test("la edición persiste entre meses y conserva el nombre y el soporte del reg
   assert.deepEqual(november.categories, x.categories.map(
     category => category.id === selected.id ? expected : { ...category, version: 0, active: true },
   ));
+  const registered = x.registeredObligationConcepts(november.items, november.categories);
+  assert.equal(registered(selected.id, change.label), true);
+  assert.equal(registered(null, "PRIMERA QUINCENA DE NOMINA"), true);
+  const available = november.categories.find(category => category.id === "nomina-2");
+  assert.equal(registered(available.id, available.label), false);
+  await assertDuplicateObligation(await x.month.POST(json(duplicateInput)));
   const newer = await created(x, { ...originalInput, requestId: "obligacion-qa-renombre", month: "2026-12" });
   assert.equal(newer.category, original.category);
   assert.equal(newer.concept, change.label);

@@ -7,7 +7,7 @@ import { obligationsNavigation } from "@/app/dashboard/_components/obligations-n
 import { DashboardSidebar, type NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
 import {
   MAX_OBLIGATION_RECEIPTS_PER_UPLOAD, MAX_OBLIGATION_RECEIPTS_TOTAL_BYTES,
-  obligationConceptLabel, type MonthlyObligation, type MonthlyObligationCategory,
+  obligationConceptLabel, registeredObligationConcepts, type MonthlyObligation, type MonthlyObligationCategory,
 } from "@/lib/monthly-obligation-types";
 import { formatoPesos } from "@/lib/monthly-reports-view";
 import styles from "./workspace.module.css";
@@ -189,7 +189,8 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
   const reportReady = current && "items" in current ? current : null;
   const items = reportReady?.items ?? [];
   const categories = reportReady?.categories ?? [];
-  const activeCategories = categories.filter((entry) => entry.active);
+  const isRegistered = registeredObligationConcepts(items, categories);
+  const availableCategories = categories.filter((entry) => entry.active && !isRegistered(entry.id, entry.label));
   const historicalCategories = new Set(items.map((item) => item.category));
   const filterCategories = categories.filter((entry) => entry.active || historicalCategories.has(entry.id));
   const selectedFilter = categoryFilter === "otro" || filterCategories.some((entry) => entry.id === categoryFilter) ? categoryFilter : "";
@@ -272,12 +273,16 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
     if (form.kind === "create") {
       const concept = String(values.get("concept") || "").trim();
       const amount = parseAmount(String(values.get("amount") || ""));
-      if (category !== "otro" && !activeCategories.some((entry) => entry.id === category)) {
+      if (category !== "otro" && !availableCategories.some((entry) => entry.id === category)) {
         setFormError("Selecciona un concepto.");
         return null;
       }
       if (category === "otro" && !concept) {
         setFormError("Escribe el nombre de la obligación.");
+        return null;
+      }
+      if (category === "otro" && isRegistered(null, concept)) {
+        setFormError("Este concepto ya está registrado en el mes seleccionado.");
         return null;
       }
       if (amount === null) {
@@ -320,12 +325,15 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
       response = await fetch(intent.endpoint, intent.request);
       if (response.status === 409) {
         const error = await response.clone().json().catch(() => null);
-        if (form.kind === "create" && error?.code === "CATEGORY_INACTIVE") {
+        const duplicate = error?.code === "DUPLICATE_OBLIGATION";
+        if (form.kind === "create" && (duplicate || error?.code === "CATEGORY_INACTIVE")) {
           const data = await readMonth(month).catch(() => null);
           if (data) setReport({ month, ...data });
-          setCategory("");
+          if (category !== "otro") setCategory("");
           setPendingIntent(null);
-          setFormError("Ese concepto fue retirado. Selecciona otro para registrar la obligación.");
+          setFormError(duplicate
+            ? "Este concepto ya está registrado en el mes seleccionado."
+            : "Ese concepto fue retirado. Selecciona otro para registrar la obligación.");
           return;
         }
         if (form.kind === "support" && error?.code === "RECEIPT_EXISTS") {
@@ -542,7 +550,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
               {form.kind === "create" ? <>
                 <label>Concepto<select name="category" value={category} onChange={(event) => setCategory(event.target.value)} required>
                   <option value="">Selecciona un concepto</option>
-                  {activeCategories.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+                  {availableCategories.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
                   <option value="otro">Otro concepto</option>
                 </select></label>
                 {category === "otro" && <label>Nombre de la obligación<input name="concept" maxLength={160} required /></label>}

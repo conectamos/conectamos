@@ -4,7 +4,9 @@ import { esAdministradorCentral } from "@/lib/access-control";
 import { getDateKeyInColombia } from "@/lib/credit-date-utils";
 import { InvoicePaymentsError } from "@/lib/invoice-payments";
 import { validateInvoiceReceiptFile } from "@/lib/invoice-receipt-files";
-import { obligationCategories, type MonthlyObligation, type MonthlyObligationCategory } from "@/lib/monthly-obligation-types";
+import {
+  obligationCategories, registeredObligationConcepts, type MonthlyObligation, type MonthlyObligationCategory,
+} from "@/lib/monthly-obligation-types";
 import { decimalProveedorACentavos } from "@/lib/proveedores-pagos";
 
 type Session = {
@@ -69,9 +71,9 @@ async function categoryById(id: string): Promise<MonthlyObligationCategory | und
   return entry && defaultCategory(entry);
 }
 
-export async function listMonthlyObligationCategories(session: Session | null) {
+export async function listMonthlyObligationCategories(session: Session | null, db: Pick<typeof prisma, "$queryRaw"> = prisma) {
   assertMonthlyObligationsAccess(session);
-  const names = await prisma.$queryRaw<MonthlyObligationCategory[]>`
+  const names = await db.$queryRaw<MonthlyObligationCategory[]>`
     SELECT "id", "label", "version", "active" FROM "MonthlyObligationCategoryName"
     ORDER BY "label", "id"
   `;
@@ -249,32 +251,51 @@ export async function createMonthlyObligation(value: unknown, session: Session |
   assertMonthlyObligationsAccess(session);
   const { requestId, ...data } = await parseCreation(value);
   const requestHash = digest(data);
-  const [created] = await prisma.$queryRaw<{ id: string }[]>`
-    INSERT INTO "MonthlyObligation" (
-      "id", "month", "category", "concept", "amountCents", "dueDate",
-      "createRequestId", "createRequestHash", "createdById", "createdByProfileId", "createdBy"
-    )
-    SELECT
-      ${randomUUID()}::uuid, ${data.month}, ${data.category}, ${data.concept}, ${BigInt(data.amountCents)}, ${data.dueDate}::date,
-      ${requestId}, ${requestHash}, ${session.id}, ${session.perfilId ?? null}, ${actorName(session)}
-    WHERE COALESCE((
-      SELECT "active" FROM "MonthlyObligationCategoryName" WHERE "id" = ${data.category}
-    ), TRUE)
-    ON CONFLICT ("createRequestId") DO NOTHING RETURNING "id"::text
-  `;
-  const stored = await findObligation({ requestId });
-  if (!stored) {
-    if (data.category) {
-      throw new InvoicePaymentsError("El concepto está retirado del catálogo. Selecciona otro concepto.", 409, "CATEGORY_INACTIVE");
+  return prisma.$transaction(async (tx) => {
+    // Different requests can refer to the same concept by ID or by name.
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${`conectamos:obligaciones:${data.month}`}, 0))`;
+    let stored = await findObligation({ requestId }, tx);
+    let created = false;
+    if (!stored) {
+      const items = await tx.$queryRaw<Pick<MonthlyObligation, "category" | "concept">[]>`
+        SELECT "category", "concept" FROM "MonthlyObligation" WHERE "month" = ${data.month}
+      `;
+      const categories = await listMonthlyObligationCategories(session, tx);
+      const isRegistered = registeredObligationConcepts(items, categories);
+      if (isRegistered(data.category, data.concept)) {
+        throw new InvoicePaymentsError("Este concepto ya está registrado en el mes seleccionado.", 409, "DUPLICATE_OBLIGATION");
+      }
+
+      const [inserted] = await tx.$queryRaw<{ id: string }[]>`
+        INSERT INTO "MonthlyObligation" (
+          "id", "month", "category", "concept", "amountCents", "dueDate",
+          "createRequestId", "createRequestHash", "createdById", "createdByProfileId", "createdBy"
+        )
+        SELECT
+          ${randomUUID()}::uuid, ${data.month}, ${data.category}, ${data.concept}, ${BigInt(data.amountCents)}, ${data.dueDate}::date,
+          ${requestId}, ${requestHash}, ${session.id}, ${session.perfilId ?? null}, ${actorName(session)}
+        WHERE COALESCE((
+          SELECT "active" FROM "MonthlyObligationCategoryName" WHERE "id" = ${data.category}
+        ), TRUE)
+        ON CONFLICT ("createRequestId") DO NOTHING RETURNING "id"::text
+      `;
+      created = Boolean(inserted);
+      stored = await findObligation({ requestId }, tx);
+      if (!stored) {
+        if (data.category) {
+          throw new InvoicePaymentsError("El concepto está retirado del catálogo. Selecciona otro concepto.", 409, "CATEGORY_INACTIVE");
+        }
+        throw new InvoicePaymentsError("No fue posible verificar el registro.", 503, "UNAVAILABLE");
+      }
     }
-    throw new InvoicePaymentsError("No fue posible verificar el registro.", 503, "UNAVAILABLE");
-  }
-  // A replay of an existing catalog obligation keeps the name it saved originally.
-  const replayHash = data.category ? digest({ ...data, concept: stored.concept }) : requestHash;
-  if (stored.createRequestHash !== replayHash) {
-    throw new InvoicePaymentsError("El intento ya se usó para guardar otra obligación.", 409, "IDEMPOTENCY_CONFLICT");
-  }
-  return { item: dto(stored), replayed: !created };
+
+    // A replay of an existing catalog obligation keeps the name it saved originally.
+    const replayHash = data.category ? digest({ ...data, concept: stored.concept }) : requestHash;
+    if (stored.createRequestHash !== replayHash) {
+      throw new InvoicePaymentsError("El intento ya se usó para guardar otra obligación.", 409, "IDEMPOTENCY_CONFLICT");
+    }
+    return { item: dto(stored), replayed: !created };
+  }, { isolationLevel: "ReadCommitted", timeout: 15_000 });
 }
 
 function uniqueConflict(error: unknown) {
