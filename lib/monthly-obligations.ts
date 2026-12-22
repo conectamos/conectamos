@@ -182,6 +182,14 @@ export function monthlyObligationId(value: string) {
   return value.toLowerCase();
 }
 
+function obligationAmountCents(value: unknown) {
+  const amountCents = typeof value === "number" ? decimalProveedorACentavos(value) : null;
+  if (!amountCents || amountCents <= 0) {
+    throw new InvoicePaymentsError("Ingresa un valor positivo de máximo 999.999.999.999,99 con hasta dos decimales.");
+  }
+  return amountCents;
+}
+
 async function parseCreation(value: unknown) {
   const input = record(value, ["requestId", "month", "category", "concept", "amount", "dueDate"]);
   const requestId = requestKey(input.requestId);
@@ -190,10 +198,7 @@ async function parseCreation(value: unknown) {
   if (category !== null && (typeof category !== "string" || !category || category.length > 160)) {
     throw new InvoicePaymentsError("Selecciona un concepto del catálogo.");
   }
-  const amountCents = typeof input.amount === "number" ? decimalProveedorACentavos(input.amount) : null;
-  if (!amountCents || amountCents <= 0) {
-    throw new InvoicePaymentsError("Ingresa un valor positivo de máximo 999.999.999.999,99 con hasta dos decimales.");
-  }
+  const amountCents = obligationAmountCents(input.amount);
   const dueDate = input.dueDate == null ? null : dateKey(input.dueDate, "La fecha de vencimiento");
   const entry = category === null ? null : await categoryById(category);
   if (category !== null && !entry) throw new InvoicePaymentsError("Selecciona un concepto del catálogo.");
@@ -295,6 +300,52 @@ export async function createMonthlyObligation(value: unknown, session: Session |
       throw new InvoicePaymentsError("El intento ya se usó para guardar otra obligación.", 409, "IDEMPOTENCY_CONFLICT");
     }
     return { item: dto(stored), replayed: !created };
+  }, { isolationLevel: "ReadCommitted", timeout: 15_000 });
+}
+
+export async function editMonthlyObligationAmount(idValue: string, payload: unknown, session: Session | null) {
+  assertMonthlyObligationsAccess(session);
+  const id = monthlyObligationId(idValue);
+  const input = record(payload, ["requestId", "amount", "expectedAmount"]);
+  const requestId = requestKey(input.requestId);
+  const amountCents = obligationAmountCents(input.amount);
+  const expectedAmountCents = obligationAmountCents(input.expectedAmount);
+  const requestHash = digest({ id, amountCents, expectedAmountCents });
+  const conflict = () => new InvoicePaymentsError("Este intento ya se usó para guardar otra corrección.", 409, "IDEMPOTENCY_CONFLICT");
+
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "MonthlyObligation" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    const stored = await findObligation({ id }, tx);
+    if (!stored) throw new InvoicePaymentsError("No se encontró la obligación.", 404, "NOT_FOUND");
+
+    const [previous] = await tx.$queryRaw<{ requestHash: string }[]>`
+      SELECT "requestHash" FROM "MonthlyObligationAmountEdit" WHERE "requestId" = ${requestId}
+    `;
+    if (previous) {
+      if (previous.requestHash !== requestHash) throw conflict();
+      return dto(stored);
+    }
+    if (Number(stored.amountCents) !== expectedAmountCents) {
+      throw new InvoicePaymentsError("El valor de la obligación cambió. Revisa el importe actual antes de guardar.", 409, "STALE_AMOUNT");
+    }
+
+    const [inserted] = await tx.$queryRaw<{ requestId: string }[]>`
+      INSERT INTO "MonthlyObligationAmountEdit" (
+        "requestId", "requestHash", "obligationId", "previousAmountCents", "amountCents",
+        "createdById", "createdByProfileId", "createdBy"
+      ) VALUES (
+        ${requestId}, ${requestHash}, ${id}::uuid, ${BigInt(expectedAmountCents)}, ${BigInt(amountCents)},
+        ${session.id}, ${session.perfilId ?? null}, ${actorName(session)}
+      )
+      ON CONFLICT ("requestId") DO NOTHING RETURNING "requestId"
+    `;
+    if (!inserted) throw conflict();
+
+    const [updated] = await tx.$queryRaw<{ amountCents: bigint }[]>`
+      UPDATE "MonthlyObligation" SET "amountCents" = ${BigInt(amountCents)}
+      WHERE "id" = ${id}::uuid RETURNING "amountCents"
+    `;
+    return dto({ ...stored, amountCents: updated.amountCents });
   }, { isolationLevel: "ReadCommitted", timeout: 15_000 });
 }
 

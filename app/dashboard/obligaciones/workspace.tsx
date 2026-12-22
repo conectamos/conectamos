@@ -33,10 +33,12 @@ const dateName = (date: string) => dateFormatter.format(new Date(`${date}T12:00:
 const maxReceiptSize = 5 * 1024 * 1024;
 const maxReceiptTotalMB = MAX_OBLIGATION_RECEIPTS_TOTAL_BYTES / (1024 * 1024);
 const newConceptOption = "nuevo";
+const invalidAmountError = "Escribe un valor positivo en COP, con hasta dos decimales. Por ejemplo, 125.000,50.";
 
 type View = "mensual" | "soportes";
-type PaymentForm = { kind: "create"; requestId: string } | { kind: "support"; requestId: string; item: MonthlyObligation };
-type OpenForm = PaymentForm | { kind: "catalogue"; requestId: string };
+type ObligationFormTarget = { kind: "create" } | { kind: "support" | "edit-amount"; item: MonthlyObligation };
+type ObligationForm = ObligationFormTarget & { requestId: string };
+type OpenForm = ObligationForm | { kind: "catalogue"; requestId: string };
 type MonthData = { items: MonthlyObligation[]; categories: MonthlyObligationCategory[] };
 type MonthlyReport = { month: string } & (MonthData | { error: string });
 type ConceptAction = "add" | "rename" | "retire" | "restore";
@@ -94,12 +96,12 @@ async function readMonth(month: string, signal?: AbortSignal): Promise<MonthData
   return data;
 }
 
-function ObligationRow({ item, concept, today, busy, onAttach }: {
+function ObligationRow({ item, concept, today, busy, onOpenForm }: {
   item: MonthlyObligation;
   concept: string;
   today: string;
   busy: boolean;
-  onAttach: (item: MonthlyObligation, opener: HTMLButtonElement) => void;
+  onOpenForm: (target: ObligationFormTarget, opener: HTMLButtonElement) => void;
 }) {
   const paid = isPaid(item);
   const overdue = isOverdue(item, today);
@@ -126,7 +128,11 @@ function ObligationRow({ item, concept, today, busy, onAttach }: {
             <DashboardIcon name="document" />{showReceipts ? "Ocultar soportes" : `Ver soportes (${receipts.length})`}
           </button>
         )}
-        <button type="button" className={styles.secondary} disabled={busy} onClick={(event) => onAttach(item, event.currentTarget)}
+        <button type="button" className={styles.secondary} disabled={busy} onClick={(event) => onOpenForm({ kind: "edit-amount", item }, event.currentTarget)}
+          aria-label={`Editar valor de ${concept}`}>
+          Editar valor
+        </button>
+        <button type="button" className={styles.secondary} disabled={busy} onClick={(event) => onOpenForm({ kind: "support", item }, event.currentTarget)}
           aria-label={`${paid ? "Agregar soportes" : "Adjuntar soportes"} para ${concept}`}>
           <DashboardIcon name="document-add" />{paid ? "Agregar soportes" : "Adjuntar soportes"}
         </button>
@@ -206,14 +212,13 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
   const pendingTotal = items.reduce((sum, item) => isPaid(item) ? sum : sum + Math.round(item.amount * 100), 0) / 100;
   const monthText = monthName(month);
 
-  function openForm(item: MonthlyObligation | null, trigger: HTMLButtonElement) {
+  function openForm(target: ObligationFormTarget, trigger: HTMLButtonElement) {
     if (form || writeLock.current) return;
     opener.current = trigger;
     setNotice("");
     setFormError("");
     setCategory("");
-    const requestId = crypto.randomUUID();
-    setForm(item ? { kind: "support", item, requestId } : { kind: "create", requestId });
+    setForm({ ...target, requestId: crypto.randomUUID() });
   }
 
   function openConceptEditor(trigger: HTMLButtonElement) {
@@ -268,7 +273,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
     if (!error) setSelectedReceipts(selected);
   }
 
-  function prepareWrite(form: PaymentForm, values: FormData): WriteIntent | null {
+  function prepareWrite(form: ObligationForm, values: FormData): WriteIntent | null {
     let request: RequestInit;
     let endpoint = "/api/obligaciones";
     if (form.kind === "create") {
@@ -287,7 +292,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
         return null;
       }
       if (amount === null) {
-        setFormError("Escribe un valor positivo en COP, con hasta dos decimales. Por ejemplo, 125.000,50.");
+        setFormError(invalidAmountError);
         return null;
       }
       request = {
@@ -297,6 +302,18 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
           requestId: form.requestId, month, category: category === "otro" ? null : category,
           concept: category === "otro" ? concept : "", amount, dueDate: values.get("dueDate") || null,
         }),
+      };
+    } else if (form.kind === "edit-amount") {
+      const amount = parseAmount(String(values.get("amount") || ""));
+      if (amount === null) {
+        setFormError(invalidAmountError);
+        return null;
+      }
+      endpoint = `/api/obligaciones/${encodeURIComponent(form.item.id)}`;
+      request = {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestId: form.requestId, amount, expectedAmount: form.item.amount }),
       };
     } else {
       const error = receiptSelectionError(selectedReceipts);
@@ -348,9 +365,22 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
             return;
           }
         }
+        if (form.kind === "edit-amount" && error?.code === "STALE_AMOUNT") {
+          setPendingIntent(null);
+          const data = await readMonth(month).catch(() => null);
+          const updated = data?.items.find((item) => item.id === form.item.id);
+          if (data && updated) {
+            setReport({ month, ...data });
+            setForm({ ...form, item: updated, requestId: crypto.randomUUID() });
+            setFormError("El valor cambió mientras editabas. Revisa el valor actual antes de volver a guardar.");
+          } else {
+            setFormError("El valor cambió. Cancela y consulta el mes para revisar el valor actual.");
+          }
+          return;
+        }
       }
       const { item } = await readResponse<{ item: MonthlyObligation }>(response, "No pudimos guardar el registro. Intenta de nuevo.");
-      if (!item || item.month !== month || (form.kind === "support" && (item.id !== form.item.id || !isPaid(item)))) {
+      if (!item || item.month !== month || (form.kind !== "create" && item.id !== form.item.id) || (form.kind === "support" && !isPaid(item))) {
         throw new Error("La respuesta no confirmó el registro.");
       }
       setReport((previous) => {
@@ -362,6 +392,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
         return { ...previous, items };
       });
       if (form.kind === "create") setNotice("Obligación registrada.");
+      else if (form.kind === "edit-amount") setNotice("Valor de la obligación actualizado.");
       else {
         const saved = selectedReceipts.length === 1 ? "Soporte guardado." : `${selectedReceipts.length} soportes guardados.`;
         setNotice(isPaid(form.item) ? saved : `${saved} La obligación quedó pagada.`);
@@ -488,7 +519,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
               <button type="button" className={styles.secondary} onClick={(event) => openConceptEditor(event.currentTarget)} disabled={!reportReady || !!form} aria-expanded={form?.kind === "catalogue"}>
                 Editar conceptos
               </button>
-              {!supports && <button type="button" className={styles.primary} onClick={(event) => openForm(null, event.currentTarget)} disabled={!reportReady || !!form}>
+              {!supports && <button type="button" className={styles.primary} onClick={(event) => openForm({ kind: "create" }, event.currentTarget)} disabled={!reportReady || !!form}>
                 <DashboardIcon name="plus" />Nueva obligación
               </button>}
             </div>
@@ -550,14 +581,21 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
           </form>}
 
           {form && form.kind !== "catalogue" && <form className={styles.editor} aria-labelledby="obligation-form-title" onSubmit={saveForm}>
-            <h3 id="obligation-form-title" ref={formHeading} tabIndex={-1}>{form.kind === "create" ? "Nueva obligación" : isPaid(form.item) ? "Agregar soportes de pago" : "Adjuntar soportes de pago"}</h3>
-            {form.kind === "create" ? <p>Registra el valor previsto para {monthText}.</p> : <p>
+            <h3 id="obligation-form-title" ref={formHeading} tabIndex={-1}>
+              {form.kind === "edit-amount" ? "Editar valor de la obligación" : form.kind === "create" ? "Nueva obligación" : isPaid(form.item) ? "Agregar soportes de pago" : "Adjuntar soportes de pago"}
+            </h3>
+            {form.kind === "edit-amount" ? <p>
+              {obligationConceptLabel(form.item, categories)} · Valor actual <strong>{formatoPesos(form.item.amount)}</strong>
+            </p> : form.kind === "create" ? <p>Registra el valor previsto para {monthText}.</p> : <p>
               {obligationConceptLabel(form.item, categories)} · {formatoPesos(form.item.amount)}. {form.item.paidOn
                 ? <>Pagada el <time dateTime={form.item.paidOn}>{dateName(form.item.paidOn)}</time>.</>
                 : "Al guardar los comprobantes, la obligación quedará pagada."}
             </p>}
             <fieldset disabled={locked}>
-              {form.kind === "create" ? <>
+              {form.kind === "edit-amount" ? <label className={styles.amountField}>
+                Nuevo valor en COP
+                <input name="amount" inputMode="decimal" defaultValue={form.item.amount.toLocaleString("es-CO", { maximumFractionDigits: 2 })} required />
+              </label> : form.kind === "create" ? <>
                 <label>Concepto<select name="category" value={category} onChange={(event) => setCategory(event.target.value)} required>
                   <option value="">Selecciona un concepto</option>
                   {availableCategories.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
@@ -591,7 +629,9 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
             {formError && <p className={styles.error} role="alert">{formError}</p>}
             <div className={styles.formActions}>
               <button type="button" className={styles.secondary} onClick={closeForm} disabled={locked}>Cancelar</button>
-              <button type="submit" className={styles.primary} disabled={saving || (form.kind === "support" && !selectedReceipts.length)}>{saving ? "Guardando…" : pendingIntent ? "Reintentar guardado" : form.kind === "create" ? "Registrar obligación" : "Guardar soportes"}</button>
+              <button type="submit" className={styles.primary} disabled={saving || (form.kind === "support" && !selectedReceipts.length)}>
+                {saving ? "Guardando…" : pendingIntent ? "Reintentar guardado" : form.kind === "edit-amount" ? "Guardar valor" : form.kind === "create" ? "Registrar obligación" : "Guardar soportes"}
+              </button>
             </div>
           </form>}
 
@@ -600,7 +640,7 @@ export default function ObligationsWorkspace({ today, view, initialMonth }: { to
           {current && "error" in current && <div className={styles.error} role="alert"><p>{current.error}</p><button type="button" className={styles.secondary} onClick={() => { setReport(null); setRefresh((value) => value + 1); }}>Reintentar</button></div>}
           {reportReady && (visible.length ? (
             <ul className={styles.entries}>
-              {visible.map((item) => <ObligationRow key={item.id} item={item} concept={obligationConceptLabel(item, categories)} today={today} busy={!!form} onAttach={openForm} />)}
+              {visible.map((item) => <ObligationRow key={item.id} item={item} concept={obligationConceptLabel(item, categories)} today={today} busy={!!form} onOpenForm={openForm} />)}
             </ul>
           ) : <div className={styles.empty}><DashboardIcon name={supports ? "document-search" : "calendar"} />
             <p>{supports && selectedFilter ? "No hay obligaciones para este concepto en el mes seleccionado." : "Todavía no hay obligaciones registradas para este mes."}</p>

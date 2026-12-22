@@ -134,6 +134,7 @@
   padding: 0;
 }
 .editor small { color: #475569; font-size: 12px; font-weight: 400; }
+.amountField { max-width: 320px; }
 .uploadField .secondary { justify-self: start; }
 .formActions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .error, .editor .error, .success { margin: 12px 22px; border: 1px solid; border-radius: 9px; padding: 10px 12px; font-size: 14px; }

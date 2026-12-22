@@ -75,4 +75,19 @@ ALTER TABLE "MonthlyObligationCategoryName"
 CREATE UNIQUE INDEX IF NOT EXISTS "MonthlyObligationCategoryName_createRequestId_key"
   ON "MonthlyObligationCategoryName" ("createRequestId");
 
+CREATE TABLE IF NOT EXISTS "MonthlyObligationAmountEdit" (
+  "requestId" VARCHAR(160) PRIMARY KEY,
+  "requestHash" VARCHAR(64) NOT NULL,
+  "obligationId" UUID NOT NULL REFERENCES "MonthlyObligation" ("id") ON DELETE RESTRICT,
+  "previousAmountCents" BIGINT NOT NULL CHECK ("previousAmountCents" BETWEEN 1 AND 99999999999999),
+  "amountCents" BIGINT NOT NULL CHECK ("amountCents" BETWEEN 1 AND 99999999999999),
+  "createdById" INTEGER NOT NULL,
+  "createdByProfileId" INTEGER,
+  "createdBy" TEXT NOT NULL,
+  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS "MonthlyObligationAmountEdit_obligationId_createdAt_idx"
+  ON "MonthlyObligationAmountEdit" ("obligationId", "createdAt" DESC);
+
 COMMIT;

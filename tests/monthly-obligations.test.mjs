@@ -18,6 +18,7 @@ const createInput = {
   dueDate: "2026-11-28",
 };
 const supportInput = { requestId: "soporte-qa-001", paidOn: "2026-12-01" };
+const amountInput = { requestId: "editar-obligacion-qa-001", amount: 345_678.09, expectedAmount: createInput.amount };
 
 async function setup(t, beforeMigration) {
   const fixture = await monthlyObligationFixture({ today: "2026-12-02" }, beforeMigration);
@@ -33,6 +34,9 @@ const postCategory = (payload, requestOrigin = origin) => new Request(`${base}/c
   method: "POST", headers: { Origin: requestOrigin, "Content-Type": "application/json" }, body: JSON.stringify(payload),
 });
 const patchName = (payload, requestOrigin = origin) => new Request(`${base}/conceptos`, {
+  method: "PATCH", headers: { Origin: requestOrigin, "Content-Type": "application/json" }, body: JSON.stringify(payload),
+});
+const patchAmount = (id, payload, requestOrigin = origin) => new Request(`${base}/${id}`, {
   method: "PATCH", headers: { Origin: requestOrigin, "Content-Type": "application/json" }, body: JSON.stringify(payload),
 });
 function uploadSupports(id, payload, files, requestOrigin = origin) {
@@ -119,6 +123,24 @@ async function monthView(x, month) {
 
 async function monthItems(x, month) {
   return (await monthView(x, month)).items;
+}
+
+async function amountEdits(x, id) {
+  const { rows } = await x.pg.query(`
+    SELECT "requestId", "previousAmountCents"::text, "amountCents"::text,
+      "createdById", "createdByProfileId", "createdBy"
+    FROM "MonthlyObligationAmountEdit"
+    WHERE "obligationId" = $1::uuid
+    ORDER BY "requestId"
+  `, [id]);
+  return rows;
+}
+
+function amountEditAudit(requestId, previousAmountCents, amountCents) {
+  return {
+    requestId, previousAmountCents, amountCents,
+    createdById: admin.id, createdByProfileId: admin.perfilId, createdBy: admin.perfilNombre,
+  };
 }
 
 async function assertDuplicateObligation(response) {
@@ -430,6 +452,109 @@ test("fechas, montos y PDF inválidos no modifican las obligaciones", async (t) 
   assert.equal((await x.support.GET(download(item.id), context(item.id))).status, 404);
 });
 
+test("editar el valor de una obligación pagada conserva la fecha y todos sus PDF", async (t) => {
+  const x = await setup(t);
+  const item = await created(x);
+  const files = [supportFile(1), supportFile(2), supportFile(3)];
+  const uploaded = await x.support.POST(uploadSupports(item.id, supportInput, files), context(item.id));
+  assert.equal(uploaded.status, 201, await uploaded.clone().text());
+  const { item: paid } = await uploaded.json();
+  assert.equal(paid.paidOn, supportInput.paidOn);
+  assert.equal(paid.additionalReceipts.length, 2);
+
+  const response = await x.item.PATCH(patchAmount(item.id, amountInput), context(item.id));
+  assert.equal(response.status, 200, await response.clone().text());
+  const corrected = { ...paid, amount: amountInput.amount };
+  assert.deepEqual(await response.json(), { item: corrected });
+  assert.deepEqual(await monthItems(x), [corrected]);
+  assert.deepEqual(await amountEdits(x, item.id), [
+    amountEditAudit(amountInput.requestId, "24780029", "34567809"),
+  ]);
+
+  const receiptIds = [undefined, ...paid.additionalReceipts.map(({ id }) => id)];
+  for (const [index, receiptId] of receiptIds.entries()) {
+    const downloaded = await x.support.GET(download(item.id, receiptId), context(item.id));
+    assert.equal(downloaded.status, 200);
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), files[index].bytes);
+  }
+
+  const replay = await x.support.POST(uploadSupports(item.id, supportInput, files), context(item.id));
+  assert.equal(replay.status, 200, await replay.clone().text());
+  assert.deepEqual(await replay.json(), { item: corrected });
+});
+
+test("editar el valor valida los centavos y mantiene pendiente la obligación sin pago", async (t) => {
+  const x = await setup(t);
+  const item = await created(x);
+  const edit = (data, id = item.id) => x.item.PATCH(patchAmount(id, data), context(id));
+
+  for (const fields of [
+    { amount: 0 }, { amount: -1 }, { amount: 1.001 }, { amount: 1_000_000_000_000 },
+    { amount: "1.01" }, { amount: null }, { expectedAmount: undefined },
+    { expectedAmount: 1.001 }, { expectedAmount: String(item.amount) }, { requestId: "" },
+    { paidOn: supportInput.paidOn }, { concept: "Cambio ajeno al valor" },
+  ]) {
+    const response = await edit({ ...amountInput, ...fields });
+    assert.equal(response.status, 400, await response.clone().text());
+  }
+  assert.equal((await edit(amountInput, "id-invalido")).status, 400);
+  const missing = await edit(amountInput, "c0363524-d6e4-425e-a529-43c3d787bd69");
+  assert.equal(missing.status, 404, await missing.clone().text());
+  assert.equal((await missing.json()).code, "NOT_FOUND");
+  assert.deepEqual(await monthItems(x), [item]);
+  assert.deepEqual(await amountEdits(x, item.id), []);
+
+  const lowestAmount = 0.01;
+  const response = await edit({ ...amountInput, amount: lowestAmount });
+  assert.equal(response.status, 200, await response.clone().text());
+  const corrected = { ...item, amount: lowestAmount, paidOn: null, receipt: null };
+  assert.deepEqual(await response.json(), { item: corrected });
+  assert.deepEqual(await monthItems(x), [corrected]);
+  assert.deepEqual(await amountEdits(x, item.id), [
+    amountEditAudit(amountInput.requestId, "24780029", "1"),
+  ]);
+});
+
+test("editar el valor evita sobreescrituras simultáneas y registra una vez cada solicitud", async (t) => {
+  const x = await setup(t);
+  const item = await created(x);
+  const edit = (data) => x.item.PATCH(patchAmount(item.id, data), context(item.id));
+  const attempts = [
+    { ...amountInput, requestId: "editar-obligacion-qa-a", amount: 100.01 },
+    { ...amountInput, requestId: "editar-obligacion-qa-b", amount: 100.02 },
+  ];
+  const responses = await Promise.all(attempts.map(edit));
+  assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 409]);
+  const winnerIndex = responses.findIndex(({ status }) => status === 200);
+  const winner = attempts[winnerIndex];
+  const winnerCents = winnerIndex === 0 ? "10001" : "10002";
+  const corrected = { ...item, amount: winner.amount };
+  assert.deepEqual(await responses[winnerIndex].json(), { item: corrected });
+  assert.equal((await responses[1 - winnerIndex].json()).code, "STALE_AMOUNT");
+  assert.deepEqual(await monthItems(x), [corrected]);
+
+  const replay = await edit(winner);
+  assert.equal(replay.status, 200, await replay.clone().text());
+  assert.deepEqual(await replay.json(), { item: corrected });
+  const conflict = await edit({ ...winner, amount: 100.03 });
+  assert.equal(conflict.status, 409, await conflict.clone().text());
+  assert.equal((await conflict.json()).code, "IDEMPOTENCY_CONFLICT");
+  const firstAudit = amountEditAudit(winner.requestId, "24780029", winnerCents);
+  assert.deepEqual(await amountEdits(x, item.id), [firstAudit]);
+
+  const next = { requestId: "editar-obligacion-qa-c", amount: item.amount, expectedAmount: corrected.amount };
+  const restored = await edit(next);
+  assert.equal(restored.status, 200, await restored.clone().text());
+  assert.deepEqual(await restored.json(), { item });
+  const earlyReplay = await edit(winner);
+  assert.equal(earlyReplay.status, 200, await earlyReplay.clone().text());
+  assert.deepEqual(await earlyReplay.json(), { item });
+  assert.deepEqual(await monthItems(x), [item]);
+  assert.deepEqual(await amountEdits(x, item.id), [
+    firstAudit, amountEditAudit(next.requestId, winnerCents, "24780029"),
+  ]);
+});
+
 test("API y soporte exigen administrador central, y las escrituras verifican el origen", async () => {
   const unexpectedQuery = { $queryRaw: async () => assert.fail("No debe consultar almacenamiento antes de autorizar") };
   const id = "c0363524-d6e4-425e-a529-43c3d787bd69";
@@ -440,6 +565,7 @@ test("API y soporte exigen administrador central, y las escrituras verifican el 
     const x = monthlyObligationRoutes(unexpectedQuery, { session });
     assert.equal((await x.month.GET(getMonth())).status, expected);
     assert.equal((await x.month.POST(json(createInput))).status, expected);
+    assert.equal((await x.item.PATCH(patchAmount(id, amountInput), context(id))).status, expected);
     assert.equal((await x.catalogue.POST(postCategory({ requestId: "concepto-qa-001", label: "Servicio QA" }))).status, expected);
     assert.equal((await x.catalogue.PATCH(patchName(change))).status, expected);
     assert.equal((await x.catalogue.PATCH(patchName({ id: change.id, version: 0, active: false }))).status, expected);
@@ -450,6 +576,9 @@ test("API y soporte exigen administrador central, y las escrituras verifican el 
   }
   const x = monthlyObligationRoutes(unexpectedQuery);
   assert.equal((await x.month.POST(json(createInput, "https://otro.test"))).status, 403);
+  const amountOrigin = await x.item.PATCH(patchAmount(id, amountInput, "https://otro.test"), context(id));
+  assert.equal(amountOrigin.status, 403);
+  assert.equal((await amountOrigin.json()).code, "FORBIDDEN_ORIGIN");
   assert.equal((await x.catalogue.POST(postCategory({ requestId: "concepto-qa-001", label: "Servicio QA" }, "https://otro.test"))).status, 403);
   assert.equal((await x.catalogue.PATCH(patchName(change, "https://otro.test"))).status, 403);
   assert.equal((await x.support.POST(multipart(id, supportInput, pdf, "https://otro.test"), context(id))).status, 403);

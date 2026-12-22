@@ -28,6 +28,7 @@ export function monthlyObligationRoutes(db, { session, today } = {}) {
   const { obligationCategories, obligationConceptLabel, registeredObligationConcepts } = loader.load("lib/monthly-obligation-types.ts");
   return {
     month: loader.load("app/api/obligaciones/route.ts"),
+    item: loader.load("app/api/obligaciones/[id]/route.ts"),
     catalogue: loader.load("app/api/obligaciones/conceptos/route.ts"),
     support: loader.load("app/api/obligaciones/[id]/support/route.ts"),
     supports: loader.load("app/api/obligaciones/supports/route.ts"),
