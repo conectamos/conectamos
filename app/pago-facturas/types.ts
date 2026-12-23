@@ -39,6 +39,7 @@ export type InvoiceCreditNote = {
   reason: string | null;
   createdBy: string;
   createdAt: string;
+  receipt?: { id: string; filename: string; size: number } | null;
 };
 
 export type InvoiceDetail = InvoiceItem & { payments: InvoicePayment[]; creditNotes?: InvoiceCreditNote[] };

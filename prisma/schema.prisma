@@ -401,6 +401,7 @@ model NotaCreditoFacturaAdministrativa {
   createdBy          String
   createdAt          DateTime @default(now())
   invoice            FacturaAdministrativa @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  receipt            InvoiceCreditNoteReceipt?
 
   @@unique([invoiceId, numberNormalized])
   @@index([invoiceId, date, id])
@@ -421,6 +422,21 @@ model InvoicePaymentReceipt {
   createdBy          String
   createdAt          DateTime @default(now())
   payment            PagoFacturaAdministrativa @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+}
+
+// Private PDF bytes are read only by the authorized credit note attachment route.
+model InvoiceCreditNoteReceipt {
+  id                 String   @id
+  creditNoteId       Int      @unique
+  filename           String
+  size               Int
+  sha256             String
+  bytes              Bytes
+  createdById        Int
+  createdByProfileId Int?
+  createdBy          String
+  createdAt          DateTime @default(now())
+  creditNote         NotaCreditoFacturaAdministrativa @relation(fields: [creditNoteId], references: [id], onDelete: Restrict)
 }
 
 model FacturaProveedor {

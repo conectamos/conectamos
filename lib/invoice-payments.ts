@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@/app/generated/prisma/client";
 import prisma from "@/lib/prisma";
 import { esAdministradorCentral } from "@/lib/access-control";
@@ -324,7 +324,8 @@ export async function readAdministrativeInvoice(id: number, session: InvoiceSess
       include: { payments: { orderBy: [{ date: "desc" }, { id: "desc" }],
         include: { receipt: { select: { id: true, filename: true, size: true } } } },
       creditNotes: { orderBy: [{ date: "desc" }, { id: "desc" }],
-        select: { id: true, number: true, date: true, amount: true, reason: true, createdBy: true, createdAt: true } },
+        select: { id: true, number: true, date: true, amount: true, reason: true, createdBy: true, createdAt: true,
+          receipt: { select: { id: true, filename: true, size: true } } } },
       events: { orderBy: [{ createdAt: "desc" }, { id: "desc" }] } } });
     if (!row) throw new InvoicePaymentsError("Factura no encontrada.", 404, "NOT_FOUND");
     return { invoice: { ...invoiceDto(row, row.payments.length), payments: row.payments.map((payment) => ({
@@ -333,7 +334,7 @@ export async function readAdministrativeInvoice(id: number, session: InvoiceSess
       receipt: payment.receipt ? { id: payment.receipt.id, filename: payment.receipt.filename, size: payment.receipt.size } : null,
     })), creditNotes: row.creditNotes.map((note) => ({
       id: note.id, number: note.number, date: note.date.toISOString().slice(0, 10), amount: storedCents(note.amount) / 100,
-      reason: note.reason, createdBy: note.createdBy, createdAt: note.createdAt.toISOString(),
+      reason: note.reason, createdBy: note.createdBy, createdAt: note.createdAt.toISOString(), receipt: note.receipt ?? null,
     })), events: row.events.map((event) => ({ id: event.id, action: event.action, createdBy: event.createdBy,
       createdAt: event.createdAt.toISOString(), snapshot: event.snapshot })) } };
   }, { isolationLevel: "RepeatableRead", timeout: 15_000 });
@@ -598,7 +599,7 @@ export async function recordAdministrativeInvoicePayment(id: number, value: unkn
   }
 }
 
-export async function recordAdministrativeInvoiceCreditNote(id: number, value: unknown, session: InvoiceSession | null) {
+export async function recordAdministrativeInvoiceCreditNote(id: number, value: unknown, session: InvoiceSession | null, receiptFile?: InvoiceReceiptFile) {
   assertInvoicePaymentsAccess(session);
   const body = record(value, ["requestId", "version", "date", "number", "amount", "reason"]);
   if (typeof body.version !== "number" || !Number.isSafeInteger(body.version) || body.version < 1) {
@@ -611,7 +612,10 @@ export async function recordAdministrativeInvoiceCreditNote(id: number, value: u
   if (!numberNormalized) throw new InvoicePaymentsError("Ingresa un número válido para la nota crédito.");
   const cents = moneyCents(body.amount, "El valor de la nota crédito");
   const reason = inputText(body.reason, "El motivo", 500, true) || null;
-  const requestHash = digest({ id, version: body.version, date: body.date, number, cents, reason });
+  const creditNoteHash = digest({ id, version: body.version, date: body.date, number, cents, reason });
+  const checked = receiptFile === undefined ? undefined : validateInvoiceReceiptFile(receiptFile);
+  const receipt = checked ? { ...checked, bytes: new Uint8Array(checked.bytes) } : undefined;
+  const requestHash = receipt ? digest({ creditNoteHash, receipt: { sha256: receipt.sha256, filename: receipt.name } }) : creditNoteHash;
   const creator = actor(session);
 
   try {
@@ -633,6 +637,12 @@ export async function recordAdministrativeInvoiceCreditNote(id: number, value: u
       const note = await tx.notaCreditoFacturaAdministrativa.create({ data: {
         invoiceId: id, number, numberNormalized, date, amount: decimal(cents), reason, requestId: key, requestHash, ...creator,
       } });
+      if (receipt) {
+        await tx.invoiceCreditNoteReceipt.create({ data: {
+          id: randomUUID(), creditNoteId: note.id, filename: receipt.name, size: receipt.size,
+          sha256: receipt.sha256, bytes: receipt.bytes, ...creator,
+        }, select: { id: true } });
+      }
       const creditTotal = credited + cents;
       const settled = cents === balance;
       const paidDate = settled ? await completedInvoicePaidDate(tx, id, paid, creditTotal) : null;
@@ -649,6 +659,15 @@ export async function recordAdministrativeInvoiceCreditNote(id: number, value: u
     if (previous) return replayResult(previous.requestHash, requestHash, previous.responseSnapshot);
     throw new InvoicePaymentsError("Ya existe una nota crédito con ese número en la factura.", 409, "DUPLICATE_CREDIT_NOTE");
   }
+}
+
+export async function readInvoiceCreditNoteReceipt(invoiceId: number, noteId: number, session: InvoiceSession | null) {
+  assertInvoicePaymentsAccess(session);
+  const note = await prisma.notaCreditoFacturaAdministrativa.findFirst({ where: { id: noteId, invoiceId },
+    select: { receipt: { select: { filename: true, size: true, sha256: true, bytes: true } } } });
+  if (!note) throw new InvoicePaymentsError("No se encontró la nota crédito en esta factura.", 404, "CREDIT_NOTE_NOT_FOUND");
+  if (!note.receipt) throw new InvoicePaymentsError("Esta nota crédito no tiene un PDF adjunto.", 404, "RECEIPT_NOT_FOUND");
+  return validateInvoiceReceiptFile({ name: note.receipt.filename, ...note.receipt });
 }
 
 export async function attachInvoicePaymentReceipt(invoiceId: number, paymentId: number,

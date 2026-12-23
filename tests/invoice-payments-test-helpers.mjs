@@ -82,7 +82,8 @@ const conflict = () => Object.assign(new Error("Unique constraint"), { code: "P2
 export function database(seed = {}, options = {}) {
   const tables = { facturaAdministrativa: clone(seed.facturaAdministrativa || []), pagoFacturaAdministrativa: clone(seed.pagoFacturaAdministrativa || []), invoiceAdminEvent: clone(seed.invoiceAdminEvent || []),
     proveedorAdministrativo: clone(seed.proveedorAdministrativo || []), proveedorAdministrativoAlias: clone(seed.proveedorAdministrativoAlias || []), proveedorAdministrativoEvento: clone(seed.proveedorAdministrativoEvento || []),
-    invoicePaymentReceipt: clone(seed.invoicePaymentReceipt || []), notaCreditoFacturaAdministrativa: clone(seed.notaCreditoFacturaAdministrativa || []) };
+    invoicePaymentReceipt: clone(seed.invoicePaymentReceipt || []), notaCreditoFacturaAdministrativa: clone(seed.notaCreditoFacturaAdministrativa || []),
+    invoiceCreditNoteReceipt: clone(seed.invoiceCreditNoteReceipt || []) };
   // Mirror the additive migration backfill so seeded historical invoices have
   // stable provider identities. Tests still exercise the real catalog resolver.
   for (const row of tables.facturaAdministrativa) {
@@ -126,16 +127,25 @@ export function database(seed = {}, options = {}) {
         return value;
       });
       if (args.include?.creditNotes) result.creditNotes = ordered(source.notaCreditoFacturaAdministrativa.filter((note) => note.invoiceId === row.id), args.include.creditNotes.orderBy)
-        .map((note) => decorate(note, { select: args.include.creditNotes.select }));
+        .map((note) => decorateCreditNote(note, args.include.creditNotes));
       if (args.include?.events) result.events = clone(ordered(source.invoiceAdminEvent.filter((event) => event.invoiceId === row.id), args.include.events.orderBy));
       return args.select ? Object.fromEntries(Object.entries(args.select).filter(([, allowed]) => allowed === true).map(([key]) => [key, result[key]])) : result;
+    }
+    function decorateCreditNote(row, args = {}) {
+      const result = decorate(row, args);
+      const receiptArgs = args.select?.receipt ?? args.include?.receipt;
+      if (result && receiptArgs) {
+        result.receipt = decorate(source.invoiceCreditNoteReceipt.find((receipt) => receipt.creditNoteId === row.id), receiptArgs);
+      }
+      return result;
     }
     const api = {};
     for (const table of Object.keys(tables)) {
       const rows = source[table];
+      const selectRow = table === "notaCreditoFacturaAdministrativa" ? decorateCreditNote : decorate;
       const methods = {
-        findUnique: async (args) => decorate(rows.find((row) => matches(row, args.where)), args),
-        findFirst: async (args) => decorate(rows.find((row) => matches(row, args.where)), args),
+        findUnique: async (args) => selectRow(rows.find((row) => matches(row, args.where)), args),
+        findFirst: async (args) => selectRow(rows.find((row) => matches(row, args.where)), args),
         findUniqueOrThrow: async (args) => { const row = decorate(rows.find((row) => matches(row, args.where)), args); if (!row) throw Error("Missing row"); return row; },
         findMany: async (args = {}) => ordered(rows.filter((row) => matches(row, args.where)), args.orderBy)
           .slice(args.skip || 0, args.take === undefined ? undefined : (args.skip || 0) + args.take).map((row) => decorate(row, args)),
@@ -156,6 +166,10 @@ export function database(seed = {}, options = {}) {
           } else if (table === "proveedorAdministrativo" || table === "proveedorAdministrativoAlias") {
             await acquire(`${table}:${data.nameNormalized}`, ctx);
             if (tables[table].some((row) => row.nameNormalized === data.nameNormalized)) throw conflict();
+          } else if (table === "invoiceCreditNoteReceipt") {
+            await acquire(`receipt-credit-note:${data.creditNoteId}`, ctx);
+            if (tables[table].some((row) => row.creditNoteId === data.creditNoteId)) throw conflict();
+            if (options.failCreditNoteReceiptWrite) throw Error("Synthetic credit note receipt storage failure");
           } else {
             await acquire(`${table}:${data.requestId}`, ctx);
             if (tables[table].some((row) => row.requestId === data.requestId)) throw conflict();

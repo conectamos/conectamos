@@ -7,7 +7,7 @@ import { DashboardSidebar, type NavigationItem } from "@/app/dashboard/_componen
 import { obligationsNavigation } from "@/app/dashboard/_components/obligations-navigation";
 import { formatoPesos } from "@/lib/monthly-reports-view";
 import { triggerLiveRefresh } from "@/lib/use-live-refresh";
-import type { InvoiceCreditNote, InvoiceDetail, InvoiceItem, InvoicePage, InvoicePageSize, InvoicePayment, InvoiceProvider, InvoiceProviderOption, InvoiceReport } from "./types";
+import type { InvoiceDetail, InvoiceItem, InvoicePage, InvoicePageSize, InvoicePayment, InvoiceProvider, InvoiceProviderOption, InvoiceReport } from "./types";
 import InvoiceReminderStatus from "./reminder-status";
 import styles from "./pago-facturas.module.css";
 
@@ -82,14 +82,19 @@ function InvoiceDue({ invoice }: { invoice: InvoiceItem }) {
   return <div className={styles.dueLine}><span>{invoice.dueDate ? `Vencimiento: ${dateLabel(invoice.dueDate)}` : "Vencimiento sin registrar"}</span>{label && <span className={`${styles.dueBadge} ${status === "VENCIDA" ? styles.overdueBadge : styles.upcomingBadge}`}>{label}</span>}</div>;
 }
 
-function SavedPaymentReceipt({ invoiceId, payment }: { invoiceId: number; payment: InvoicePayment }) {
-  if (!payment.receipt) return null;
+function SavedReceipt({ filename, href, label }: { filename: string; href: string; label: string }) {
   return <div className={styles.savedReceipt}>
-    <span>{payment.receipt.filename}</span>
-    <a href={`/api/pago-facturas/${invoiceId}/payments/${payment.id}/receipt`} target="_blank" rel="noopener noreferrer" aria-label={`Descargar comprobante PDF del pago ${payment.id}`}>
+    <span>{filename}</span>
+    <a href={href} target="_blank" rel="noopener noreferrer" aria-label={label}>
       Descargar PDF<DashboardIcon name="arrow" className="h-4 w-4" />
     </a>
   </div>;
+}
+
+function SavedPaymentReceipt({ invoiceId, payment }: { invoiceId: number; payment: InvoicePayment }) {
+  if (!payment.receipt) return null;
+  return <SavedReceipt filename={payment.receipt.filename} href={`/api/pago-facturas/${invoiceId}/payments/${payment.id}/receipt`}
+    label={`Descargar comprobante PDF del pago ${payment.id}`} />;
 }
 
 function InvoicePaymentHistory({ invoice, onAttach, onEdit }: {
@@ -113,11 +118,34 @@ function InvoicePaymentHistory({ invoice, onAttach, onEdit }: {
   </section>;
 }
 
-function ReceiptInput({ file, error, disabled, required = false, onChange }: { file: File | null; error: string; disabled: boolean; required?: boolean; onChange: (file: File | null) => void }) {
-  return <div className={styles.receiptInput}><label>{required ? "Comprobante PDF" : "Comprobante PDF (opcional)"}<input type="file" accept=".pdf,application/pdf" disabled={disabled} autoFocus={required} onChange={(event) => { const selected = event.currentTarget.files?.[0]; if (selected) onChange(selected); event.currentTarget.value = ""; }} aria-describedby="receipt-help" aria-invalid={Boolean(error)} /></label><p id="receipt-help">Solo PDF, máximo 5 MB. Queda asociado a este pago.</p>{file && <div className={styles.selectedReceipt}><strong>{file.name}</strong><span>{(file.size / 1024).toLocaleString("es-CO", { maximumFractionDigits: 1 })} KB</span></div>}{(file || error) && <button type="button" className={styles.attachReceiptButton} disabled={disabled} onClick={() => onChange(null)}>Quitar archivo</button>}{error && <p className={styles.receiptError} role="alert">{error}</p>}</div>;
+function ReceiptInput({ file, error, disabled, required = false, forCreditNote = false, onChange }: {
+  file: File | null; error: string; disabled: boolean; required?: boolean; forCreditNote?: boolean; onChange: (file: File | null) => void;
+}) {
+  const label = forCreditNote ? "PDF de la nota crédito (opcional)" : required ? "Comprobante PDF" : "Comprobante PDF (opcional)";
+  const association = forCreditNote ? "esta nota crédito" : "este pago";
+  return <div className={styles.receiptInput}>
+    <label>
+      {label}
+      <input type="file" accept=".pdf,application/pdf" disabled={disabled} autoFocus={required}
+        onChange={(event) => {
+          const selected = event.currentTarget.files?.[0];
+          if (selected) onChange(selected);
+          event.currentTarget.value = "";
+        }}
+        aria-describedby={error ? "receipt-help receipt-error" : "receipt-help"} aria-invalid={Boolean(error)} />
+    </label>
+    <p id="receipt-help">{`Solo PDF, máximo 5 MB. Queda asociado a ${association}.`}</p>
+    {file && <div className={styles.selectedReceipt}>
+      <strong>{file.name}</strong>
+      <span>{(file.size / 1024).toLocaleString("es-CO", { maximumFractionDigits: 1 })} KB</span>
+    </div>}
+    {(file || error) && <button type="button" className={styles.attachReceiptButton} disabled={disabled} onClick={() => onChange(null)}>Quitar archivo</button>}
+    {error && <p id="receipt-error" className={styles.receiptError} role="alert">{error}</p>}
+  </div>;
 }
 
-function InvoiceCreditNoteHistory({ notes }: { notes: InvoiceCreditNote[] }) {
+function InvoiceCreditNoteHistory({ invoice }: { invoice: InvoiceDetail }) {
+  const notes = invoice.creditNotes ?? [];
   if (!notes.length) return null;
   return <section aria-label="Historial de notas crédito">
     <h3 className={styles.historyTitle}>Notas crédito ({count(notes.length)})</h3>
@@ -126,6 +154,9 @@ function InvoiceCreditNoteHistory({ notes }: { notes: InvoiceCreditNote[] }) {
         <div><span>Nota crédito {note.number} · <time dateTime={note.date}>{dateLabel(note.date)}</time></span><strong>{formatoPesos(note.amount)}</strong></div>
         {note.reason && <p>{note.reason}</p>}
         <small>Registrada por {note.createdBy} · {timeLabel(note.createdAt)}</small>
+        {note.receipt && <SavedReceipt filename={note.receipt.filename}
+          href={`/api/pago-facturas/${invoice.id}/credit-notes/${note.id}/receipt`}
+          label={`Descargar PDF de la nota crédito ${note.number}`} />}
       </li>)}</ol>
     </div>
   </section>;
@@ -476,7 +507,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
         const providerBody = invoiceDraft.providerId === "legacy" ? { provider: detail?.provider } : { providerId: Number(invoiceDraft.providerId) };
         intent = { url: modal.kind === "edit" ? `/api/pago-facturas/${detail!.id}` : "/api/pago-facturas", method: modal.kind === "edit" ? "PATCH" : "POST", body: { requestId: requestId.current, ...(modal.kind === "edit" ? { version: detail!.version } : {}), number: invoiceDraft.number.trim(), ...providerBody, date: invoiceDraft.date, dueDate: invoiceDraft.dueDate || null, amount } };
       } else if (modal.kind === "credit") {
-        if (creditFieldsUnavailable || !detail) return;
+        if (creditFieldsUnavailable || !detail || receiptError) return;
         const number = creditDraft.number.trim();
         const amount = moneyInput(creditDraft.amount);
         if (!number) { setFormError("Indica el número de la nota crédito."); return; }
@@ -488,7 +519,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
         const reason = creditDraft.reason.trim();
         intent = { url: `/api/pago-facturas/${detail.id}/credit-notes`, method: "POST", body: {
           requestId: requestId.current, version: detail.version, date: creditDraft.date, number, amount, ...(reason ? { reason } : {}),
-        } };
+        }, ...(receiptFile ? { receipt: receiptFile } : {}) };
       } else if (modal.kind === "payment") {
         if (!detail || detailLoading || detailError || detail.balance <= 0 || detail.deletedAt) return;
         if (receiptError) return;
@@ -707,7 +738,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
           <h3 className={styles.historyTitle}>Historial de pagos ({count(detail.paymentCount)})</h3>
           {historyNotice && <p className={styles.catalogNotice} role="status">{historyNotice}</p>}
           <InvoicePaymentHistory invoice={detail} onAttach={beginAttachment} onEdit={detail.deletedAt ? undefined : beginPaymentEdit} />
-          <InvoiceCreditNoteHistory notes={detail.creditNotes ?? []} />
+          <InvoiceCreditNoteHistory invoice={detail} />
         </>}
         <footer className={styles.dialogFooter}><button type="button" className={styles.secondaryButton} onClick={closeModal}>Cerrar</button></footer>
       </> : <form onSubmit={submitForm} noValidate>
@@ -740,7 +771,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
           {providerDraft.mode !== "create" && <div className={styles.catalogReset}><button type="button" className={styles.secondaryButton} disabled={locked} onClick={() => selectProviderAction("create")}>Cancelar selección / nuevo proveedor</button></div>}
         </> : modal.kind === "delete" || modal.kind === "restore" ? <>
           <div className={styles.confirmation}><h3>{modal.kind === "delete" ? "Retirar esta factura del reporte" : "Volver a incluir esta factura"}</h3><p>{modal.kind === "delete" ? "Se retirará de los totales y de las columnas del mes. Sus pagos se conservan y podrás restaurarla en Facturas eliminadas." : "La factura volverá a pendientes o al mes de su pago completo, con todos sus pagos y el saldo actual."}</p>{detail && !freshDetailUnavailable && <p><strong>{count(detail.paymentCount)} pagos registrados</strong> · {formatoPesos(detail.paidAmount)} abonados.</p>}{modal.kind === "delete" && <label><input type="checkbox" checked={confirmedDelete} disabled={locked || freshDetailUnavailable} onChange={(event) => { resetIntent(); setConfirmedDelete(event.target.checked); }} />Confirmo eliminar esta factura del reporte</label>}</div>
-          {!freshDetailUnavailable && detail && <><InvoicePaymentHistory invoice={detail} /><InvoiceCreditNoteHistory notes={detail.creditNotes ?? []} /></>}
+          {!freshDetailUnavailable && detail && <><InvoicePaymentHistory invoice={detail} /><InvoiceCreditNoteHistory invoice={detail} /></>}
         </> : modal.kind === "credit" ? <>
           <div className={styles.formGrid}>
             <label>Número de nota crédito<input value={creditDraft.number} maxLength={160} disabled={locked || creditFieldsUnavailable} onChange={(event) => updateCredit({ number: event.target.value })} autoFocus /></label>
@@ -748,6 +779,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
             <label>Valor de la nota crédito (COP)<input type="text" inputMode="decimal" value={creditDraft.amount} disabled={locked || creditFieldsUnavailable} onChange={(event) => updateCredit({ amount: event.target.value })} /></label>
             <label className={styles.fullField}>Motivo (opcional)<input value={creditDraft.reason} maxLength={500} disabled={locked || creditFieldsUnavailable} onChange={(event) => updateCredit({ reason: event.target.value })} /></label>
           </div>
+          <ReceiptInput file={receiptFile} error={receiptError} disabled={locked || creditFieldsUnavailable} forCreditNote onChange={updateReceipt} />
           <div className={styles.balancePreview}><span>Saldo después de la nota crédito</span><strong>{creditFieldsUnavailable || balanceAfterCredit === null || balanceAfterCredit < 0 ? "—" : formatoPesos(balanceAfterCredit)}</strong></div>
           {!freshDetailUnavailable && detail?.balance === 0 && <p className={styles.help}>Esta factura ya está en Pagadas.</p>}
         </> : <div className={styles.paymentForm}>

@@ -2,7 +2,7 @@ import { getSessionUser } from "@/lib/auth";
 import { administrativeInvoiceId, assertInvoicePaymentsAccess, assertInvoiceWriteRequest,
   attachInvoicePaymentReceipt, invoiceErrorResponse, invoiceJson } from "@/lib/invoice-payments";
 import { readInvoicePaymentReceipt } from "@/lib/invoice-payment-receipts";
-import { InvoiceReceiptFileError, readInvoicePaymentRequest } from "@/lib/invoice-receipt-files";
+import { InvoiceReceiptFileError, invoiceReceiptDownloadResponse, readInvoicePaymentRequest } from "@/lib/invoice-receipt-files";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,18 +34,6 @@ export async function GET(_request: Request, context: Context) {
     assertInvoicePaymentsAccess(session);
     const params = await context.params;
     const file = await readInvoicePaymentReceipt(administrativeInvoiceId(params.id), administrativeInvoiceId(params.paymentId), session);
-    const asciiName = file.filename.replace(/[^\x20-\x7e]|["\\]/g, "_");
-    const encodedName = encodeURIComponent(file.filename).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-    return new Response(Uint8Array.from(file.bytes), { headers: {
-      "Content-Type": "application/pdf",
-      "Content-Length": String(file.bytes.byteLength),
-      "Content-Disposition": `attachment; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
-      "Cache-Control": "private, no-store",
-      "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'none'",
-      "Cross-Origin-Resource-Policy": "same-origin",
-      "Referrer-Policy": "no-referrer",
-      "X-Robots-Tag": "noindex, nofollow, noarchive",
-    } });
+    return invoiceReceiptDownloadResponse(file.filename, file.bytes);
   } catch (error) { return invoiceErrorResponse(error); }
 }

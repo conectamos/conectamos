@@ -39,6 +39,22 @@ export function validateInvoiceReceiptFile(value: unknown): InvoiceReceiptFile {
   return valid;
 }
 
+export function invoiceReceiptDownloadResponse(filename: string, bytes: Uint8Array) {
+  const asciiName = filename.replace(/[^\x20-\x7e]|["\\]/g, "_");
+  const encodedName = encodeURIComponent(filename).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  return new Response(Uint8Array.from(bytes), { headers: {
+    "Content-Type": "application/pdf",
+    "Content-Length": String(bytes.byteLength),
+    "Content-Disposition": `attachment; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'none'",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex, nofollow, noarchive",
+  } });
+}
+
 async function limitedBody(request: Request, maximum: number) {
   const declared = request.headers.get("content-length");
   if (declared && (!/^\d+$/.test(declared) || !Number.isSafeInteger(Number(declared)))) throw new InvoiceReceiptFileError("El tamaño de la solicitud no es válido.");

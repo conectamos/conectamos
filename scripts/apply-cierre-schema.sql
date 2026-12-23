@@ -184,6 +184,22 @@ CREATE TABLE IF NOT EXISTS "InvoicePaymentReceipt" (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS "InvoicePaymentReceipt_paymentId_key" ON "InvoicePaymentReceipt" ("paymentId");
 CREATE UNIQUE INDEX IF NOT EXISTS "InvoicePaymentReceipt_requestId_key" ON "InvoicePaymentReceipt" ("requestId");
+-- One private PDF per administrative credit note.
+CREATE TABLE IF NOT EXISTS "InvoiceCreditNoteReceipt" (
+ "id" TEXT PRIMARY KEY, "creditNoteId" INTEGER NOT NULL REFERENCES "NotaCreditoFacturaAdministrativa" ("id") ON DELETE RESTRICT,
+ "filename" TEXT NOT NULL, "size" INTEGER NOT NULL, "sha256" TEXT NOT NULL, "bytes" BYTEA NOT NULL,
+ "createdById" INTEGER NOT NULL, "createdByProfileId" INTEGER, "createdBy" TEXT NOT NULL,
+ "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CHECK ("size" > 0 AND "size" <= 5242880 AND octet_length("bytes") = "size"),
+ CHECK ("sha256" ~ '^[0-9a-f]{64}$'),
+ CHECK (
+  length("filename") BETWEEN 1 AND 160 AND "filename" ~* '[.]pdf$'
+  AND strpos("filename", '/') = 0 AND strpos("filename", chr(92)) = 0
+  AND "filename" !~ '[\x01-\x1f\x7f]'
+ )
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "InvoiceCreditNoteReceipt_creditNoteId_key" ON "InvoiceCreditNoteReceipt" ("creditNoteId");
+
 -- Administrative accounting overlays, separate from all provider evidence.
 CREATE TABLE IF NOT EXISTS "CierreAjuste" (
  "key" TEXT PRIMARY KEY, "financial" TEXT NOT NULL,
