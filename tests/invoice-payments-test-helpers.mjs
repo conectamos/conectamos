@@ -82,7 +82,8 @@ const conflict = () => Object.assign(new Error("Unique constraint"), { code: "P2
 export function database(seed = {}, options = {}) {
   const tables = { facturaAdministrativa: clone(seed.facturaAdministrativa || []), pagoFacturaAdministrativa: clone(seed.pagoFacturaAdministrativa || []), invoiceAdminEvent: clone(seed.invoiceAdminEvent || []),
     proveedorAdministrativo: clone(seed.proveedorAdministrativo || []), proveedorAdministrativoAlias: clone(seed.proveedorAdministrativoAlias || []), proveedorAdministrativoEvento: clone(seed.proveedorAdministrativoEvento || []),
-    invoicePaymentReceipt: clone(seed.invoicePaymentReceipt || []), notaCreditoFacturaAdministrativa: clone(seed.notaCreditoFacturaAdministrativa || []),
+    invoicePaymentReceipt: clone(seed.invoicePaymentReceipt || []), invoicePaymentReceiptLink: clone(seed.invoicePaymentReceiptLink || []),
+    notaCreditoFacturaAdministrativa: clone(seed.notaCreditoFacturaAdministrativa || []),
     invoiceCreditNoteReceipt: clone(seed.invoiceCreditNoteReceipt || []) };
   // Mirror the additive migration backfill so seeded historical invoices have
   // stable provider identities. Tests still exercise the real catalog resolver.
@@ -121,15 +122,33 @@ export function database(seed = {}, options = {}) {
       const result = clone(row);
       const payments = source.pagoFacturaAdministrativa.filter((item) => item.invoiceId === row.id);
       if (args.include?._count) result._count = { payments: payments.length };
-      if (args.include?.payments) result.payments = ordered(payments, args.include.payments.orderBy).map((payment) => {
-        const value = clone(payment);
-        if (args.include.payments.include?.receipt) value.receipt = decorate(source.invoicePaymentReceipt.find((receipt) => receipt.paymentId === payment.id), args.include.payments.include.receipt);
-        return value;
-      });
+      if (args.include?.payments) result.payments = ordered(payments, args.include.payments.orderBy)
+        .map((payment) => decoratePayment(payment, args.include.payments));
       if (args.include?.creditNotes) result.creditNotes = ordered(source.notaCreditoFacturaAdministrativa.filter((note) => note.invoiceId === row.id), args.include.creditNotes.orderBy)
         .map((note) => decorateCreditNote(note, args.include.creditNotes));
       if (args.include?.events) result.events = clone(ordered(source.invoiceAdminEvent.filter((event) => event.invoiceId === row.id), args.include.events.orderBy));
       return args.select ? Object.fromEntries(Object.entries(args.select).filter(([, allowed]) => allowed === true).map(([key]) => [key, result[key]])) : result;
+    }
+    function decoratePayment(row, args = {}) {
+      const result = decorate(row, args);
+      if (!result) return null;
+      const receiptArgs = args.select?.receipt ?? args.include?.receipt;
+      if (receiptArgs) {
+        result.receipt = decorate(source.invoicePaymentReceipt.find((receipt) => receipt.paymentId === row.id), receiptArgs);
+      }
+      const linkArgs = args.select?.receiptLink ?? args.include?.receiptLink;
+      if (linkArgs) {
+        result.receiptLink = decorateReceiptLink(source.invoicePaymentReceiptLink.find((link) => link.paymentId === row.id), linkArgs);
+      }
+      return result;
+    }
+    function decorateReceiptLink(row, args = {}) {
+      const result = decorate(row, args);
+      const receiptArgs = args.select?.receipt ?? args.include?.receipt;
+      if (result && receiptArgs) {
+        result.receipt = decorate(source.invoicePaymentReceipt.find((receipt) => receipt.id === row.receiptId), receiptArgs);
+      }
+      return result;
     }
     function decorateCreditNote(row, args = {}) {
       const result = decorate(row, args);
@@ -142,7 +161,11 @@ export function database(seed = {}, options = {}) {
     const api = {};
     for (const table of Object.keys(tables)) {
       const rows = source[table];
-      const selectRow = table === "notaCreditoFacturaAdministrativa" ? decorateCreditNote : decorate;
+      const selectRow = {
+        notaCreditoFacturaAdministrativa: decorateCreditNote,
+        pagoFacturaAdministrativa: decoratePayment,
+        invoicePaymentReceiptLink: decorateReceiptLink,
+      }[table] ?? decorate;
       const methods = {
         findUnique: async (args) => selectRow(rows.find((row) => matches(row, args.where)), args),
         findFirst: async (args) => selectRow(rows.find((row) => matches(row, args.where)), args),
@@ -166,6 +189,10 @@ export function database(seed = {}, options = {}) {
           } else if (table === "proveedorAdministrativo" || table === "proveedorAdministrativoAlias") {
             await acquire(`${table}:${data.nameNormalized}`, ctx);
             if (tables[table].some((row) => row.nameNormalized === data.nameNormalized)) throw conflict();
+          } else if (table === "invoicePaymentReceiptLink") {
+            await acquire(`receipt-link-payment:${data.paymentId}`, ctx);
+            if (tables[table].some((row) => row.paymentId === data.paymentId)) throw conflict();
+            if (options.failReceiptLinkWrite) throw Error("Synthetic receipt link storage failure");
           } else if (table === "invoiceCreditNoteReceipt") {
             await acquire(`receipt-credit-note:${data.creditNoteId}`, ctx);
             if (tables[table].some((row) => row.creditNoteId === data.creditNoteId)) throw conflict();
@@ -182,12 +209,17 @@ export function database(seed = {}, options = {}) {
               if (options.failReceiptWrite) throw Error("Synthetic receipt storage failure");
             }
           }
-          const row = table === "facturaAdministrativa" ? invoice(++invoiceSequence, clone(data)) : table === "pagoFacturaAdministrativa"
+          const row = table === "invoicePaymentReceiptLink" ? clone(data)
+            : table === "facturaAdministrativa" ? invoice(++invoiceSequence, clone(data)) : table === "pagoFacturaAdministrativa"
             ? payment(++paymentSequence, data.invoiceId, clone(data)) : { id: table === "invoiceAdminEvent" ? ++eventSequence : ++otherSequences[table],
               createdAt: new Date(), ...(table === "proveedorAdministrativo" ? { active: true, version: 1 } : {}), ...clone(data) };
           tables[table].push(row);
-          ctx.undo.push(() => { const index = tables[table].findIndex((item) => item.id === row.id); if (index >= 0) tables[table].splice(index, 1); });
+          ctx.undo.push(() => { const index = tables[table].indexOf(row); if (index >= 0) tables[table].splice(index, 1); });
           return decorate(row, { select });
+        },
+        createMany: async ({ data }) => {
+          for (const row of data) await methods.create({ data: row });
+          return { count: data.length };
         },
         update: async ({ where, data }) => {
           if (!ctx) throw Error("Write outside transaction");

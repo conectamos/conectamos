@@ -381,6 +381,7 @@ model PagoFacturaAdministrativa {
   createdAt             DateTime @default(now())
   invoice               FacturaAdministrativa @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   receipt               InvoicePaymentReceipt?
+  receiptLink           InvoicePaymentReceiptLink?
 
   @@index([invoiceId, createdAt, id])
 }
@@ -422,6 +423,17 @@ model InvoicePaymentReceipt {
   createdBy          String
   createdAt          DateTime @default(now())
   payment            PagoFacturaAdministrativa @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  paymentLinks       InvoicePaymentReceiptLink[]
+}
+
+// Secondary payments can point to the primary payment's private PDF.
+model InvoicePaymentReceiptLink {
+  paymentId Int    @id
+  receiptId String
+  payment   PagoFacturaAdministrativa @relation(fields: [paymentId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  receipt   InvoicePaymentReceipt     @relation(fields: [receiptId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([receiptId])
 }
 
 // Private PDF bytes are read only by the authorized credit note attachment route.

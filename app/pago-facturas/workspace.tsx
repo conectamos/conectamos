@@ -7,7 +7,7 @@ import { DashboardSidebar, type NavigationItem } from "@/app/dashboard/_componen
 import { obligationsNavigation } from "@/app/dashboard/_components/obligations-navigation";
 import { formatoPesos } from "@/lib/monthly-reports-view";
 import { triggerLiveRefresh } from "@/lib/use-live-refresh";
-import type { InvoiceDetail, InvoiceItem, InvoicePage, InvoicePageSize, InvoicePayment, InvoiceProvider, InvoiceProviderOption, InvoiceReport } from "./types";
+import type { InvoiceDetail, InvoiceItem, InvoicePage, InvoicePageSize, InvoicePayment, InvoicePaymentAllocation, InvoiceProvider, InvoiceProviderOption, InvoiceReport } from "./types";
 import InvoiceReminderStatus from "./reminder-status";
 import styles from "./pago-facturas.module.css";
 
@@ -234,9 +234,27 @@ function InvoiceTable({ tab, page, loading, failed, onPage, onDetail, onRestore 
 
 type InvoiceDraft = { number: string; providerId: string; date: string; dueDate: string; amount: string };
 type PaymentDraft = { date: string; mode: "partial" | "full"; amount: string; reference: string };
+type PaymentAllocationDraft = { invoice: InvoiceItem; amount: string; unavailable?: boolean };
+type AllocationQuery = { search: string; page: number };
+type AllocationSearchResult = { query: AllocationQuery; page: InvoicePage; error?: never } | { query: AllocationQuery; page?: never; error: string };
 type CreditNoteDraft = { number: string; date: string; amount: string; reason: string };
 type InvoiceModalKind = "payment" | "credit" | "history" | "edit" | "delete" | "restore";
 type Modal = { kind: "create" | "providers" } | { kind: InvoiceModalKind; invoice: InvoiceItem };
+
+function allocationError({ invoice, amount, unavailable }: PaymentAllocationDraft) {
+  if (unavailable) return "No se pudo confirmar el saldo. Actualiza las facturas o quita esta factura del pago.";
+  if (invoice.deletedAt || invoice.status !== "PENDIENTE" || invoice.balance <= 0) return "La factura ya no está pendiente. Quítala del pago.";
+  const parsed = moneyInput(amount);
+  if (parsed === null || Math.round(parsed * 100) > Math.round(invoice.balance * 100)) return "Ingresa un importe mayor que cero y hasta el saldo pendiente.";
+  return "";
+}
+
+function formattedPaymentTotal(amounts: number[]) {
+  const hundred = BigInt(100);
+  const cents = amounts.reduce((total, amount) => total + BigInt(Math.round(amount * 100)), BigInt(0));
+  const remainder = cents % hundred;
+  return `$ ${(cents / hundred).toLocaleString("es-CO")}${remainder ? `,${String(remainder).padStart(2, "0")}` : ""}`;
+}
 
 export default function InvoicePaymentsWorkspace({ today, userName }: { today: string; userName: string }) {
   const [activeTab, setActiveTab] = useState<InvoiceTab>("pending");
@@ -264,6 +282,12 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   const [providerReload, setProviderReload] = useState(0);
   const [providerDraft, setProviderDraft] = useState({ name: "", mode: "create" as "create" | "edit" | "delete", provider: null as InvoiceProvider | null });
   const [paymentDraft, setPaymentDraft] = useState<PaymentDraft>({ date: today, mode: "full", amount: "", reference: "" });
+  const [paymentAllocations, setPaymentAllocations] = useState<PaymentAllocationDraft[]>([]);
+  const [allocationSearch, setAllocationSearch] = useState("");
+  const [allocationQuery, setAllocationQuery] = useState<AllocationQuery | null>(null);
+  const [allocationResult, setAllocationResult] = useState<AllocationSearchResult | null>(null);
+  const [allocationsRefreshing, setAllocationsRefreshing] = useState(false);
+  const [allocationNeedsReview, setAllocationNeedsReview] = useState(false);
   const [creditDraft, setCreditDraft] = useState<CreditNoteDraft>({ date: today, number: "", amount: "", reason: "" });
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [receiptError, setReceiptError] = useState("");
@@ -296,7 +320,15 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   const editablePaymentMaxCents = detail && paymentToEdit
     ? Math.round(detail.balance * 100) + Math.round(paymentToEdit.amount * 100)
     : 0;
-  const locked = saving || uncertain;
+  const locked = saving || uncertain || allocationsRefreshing;
+  const reviewingAllocations = modalKind === "payment" && paymentAllocations.length > 0;
+  const allocationSearchActive = modalKind === "payment" && Boolean(receiptFile) && allocationQuery !== null;
+  const pendingAllocationResult = allocationResult?.query === allocationQuery ? allocationResult : null;
+  const allocationPage = pendingAllocationResult?.page;
+  const availableAllocationInvoices = allocationPage?.items.filter((invoice) =>
+    invoice.id !== modalInvoiceId && invoice.status === "PENDIENTE" && invoice.balance > 0 && !invoice.deletedAt,
+  ) ?? [];
+  const allocationMonth = today.slice(0, 7);
   const paymentEditConflict = formCode === "STALE_VERSION" || formCode === "INVOICE_DELETED";
   const query = new URLSearchParams({
     month: applied.month, search: applied.search, pendingPage: String(pendingPage), paidPage: String(paidPage),
@@ -318,6 +350,23 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [query, reload]);
+
+  useEffect(() => {
+    if (!allocationSearchActive || !allocationQuery) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      month: allocationMonth, search: allocationQuery.search, pendingPage: String(allocationQuery.page), pageSize: "20",
+    });
+    fetch(`/api/pago-facturas?${params}`, { cache: "no-store", signal: controller.signal })
+      .then(readJson<InvoiceReport>)
+      .then(({ pending }) => {
+        if (!controller.signal.aborted) setAllocationResult({ query: allocationQuery, page: pending });
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setAllocationResult({ query: allocationQuery, error: error instanceof Error ? error.message : "No fue posible buscar las facturas." });
+      });
+    return () => controller.abort();
+  }, [allocationSearchActive, allocationMonth, allocationQuery]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -416,6 +465,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
     if (trigger) triggerRef.current = trigger;
     resetIntent(); setUncertain(false); setDetail(null); setDetailError(""); setDetailLoading(true);
     setReceiptFile(null); setReceiptError(""); setAttachmentPaymentId(null); setEditingPaymentId(null); setHistoryNotice("");
+    setPaymentAllocations([]); setAllocationSearch(""); setAllocationQuery(null); setAllocationResult(null); setAllocationNeedsReview(false);
     setConfirmedDelete(false); if (kind === "edit") { setProviderLoading(true); setProviderError(""); }
     if (kind === "credit") setCreditDraft({ date: today, number: "", amount: "", reason: "" });
     setPaymentDraft({ date: today, mode: "full", amount: "", reference: "" }); setModal({ kind, invoice });
@@ -431,6 +481,21 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   function refreshInvoice() {
     if (locked) return;
     resetIntent(); setConfirmedDelete(false); setDetailLoading(true); setDetailError(""); setDetail(null); setDetailReload((value) => value + 1);
+    if (reviewingAllocations) {
+      setAllocationsRefreshing(true);
+      if (allocationQuery) setAllocationQuery({ ...allocationQuery });
+      void Promise.allSettled(paymentAllocations.map(({ invoice }) =>
+        fetch(`/api/pago-facturas/${invoice.id}`, { cache: "no-store" }).then(readJson<{ invoice: InvoiceDetail }>),
+      )).then((results) => {
+        setPaymentAllocations(paymentAllocations.map((draft, index) => {
+          const result = results[index];
+          return result.status === "fulfilled" && result.value.invoice?.id === draft.invoice.id
+            ? { invoice: result.value.invoice, amount: draft.amount }
+            : { ...draft, unavailable: true };
+        }));
+        setAllocationNeedsReview(false);
+      }).finally(() => setAllocationsRefreshing(false));
+    }
   }
   function updateInvoice(patch: Partial<InvoiceDraft>) { if (!locked) { resetIntent(); setInvoiceDraft((value) => ({ ...value, ...patch })); } }
   function updatePayment(patch: Partial<PaymentDraft>) { if (!locked) { resetIntent(); setPaymentDraft((value) => ({ ...value, ...patch })); } }
@@ -441,6 +506,20 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
     if (file && (!/\.pdf$/i.test(file.name) || (file.type && file.type !== "application/pdf"))) { setReceiptError("Selecciona un archivo PDF."); return; }
     if (file && (file.size === 0 || file.size > 5 * 1024 * 1024)) { setReceiptError("El PDF debe tener contenido y no superar 5 MB."); return; }
     setReceiptFile(file);
+    if (!file) setAllocationQuery(null);
+  }
+  function addPaymentAllocation(invoice: InvoiceItem) {
+    if (locked || !receiptFile || invoice.id === modalInvoiceId || invoice.status !== "PENDIENTE" || invoice.balance <= 0 || invoice.deletedAt) return;
+    resetIntent();
+    setPaymentAllocations((items) => items.some((item) => item.invoice.id === invoice.id) ? items
+      : [...items, { invoice, amount: invoice.balance.toLocaleString("es-CO", { maximumFractionDigits: 2 }) }]);
+  }
+  function updatePaymentAllocation(invoiceId: number, amount: string | null) {
+    if (locked) return;
+    resetIntent();
+    setPaymentAllocations((items) => amount === null
+      ? items.filter((item) => item.invoice.id !== invoiceId)
+      : items.map((item) => item.invoice.id === invoiceId ? { ...item, amount } : item));
   }
   function beginAttachment(payment: InvoicePayment) { if (locked || payment.receipt) return; resetIntent(); setAttachmentPaymentId(payment.id); setReceiptFile(null); setReceiptError(""); setHistoryNotice(""); }
   function beginPaymentEdit(payment: InvoicePayment) {
@@ -459,7 +538,7 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
 
   async function submitForm(event: FormEvent) {
     event.preventDefault();
-    if (!modal || (modal.kind === "history" && !attachingReceipt && !editingPayment) || saving || submitLock.current) return;
+    if (!modal || (modal.kind === "history" && !attachingReceipt && !editingPayment) || saving || allocationsRefreshing || submitLock.current) return;
     let intent = uncertain ? savedIntent.current : null;
     if (!intent) {
       if (editingPayment) {
@@ -526,7 +605,21 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
         if (!validDate(paymentDraft.date)) { setFormError("Selecciona una fecha de pago válida."); return; }
         const amount = moneyInput(paymentDraft.amount);
         if (paymentDraft.mode === "partial" && (amount === null || Math.round(amount * 100) > Math.round(detail.balance * 100))) { setFormError(`El abono debe ser mayor que cero y no superar el saldo de ${formatoPesos(detail.balance)}.`); return; }
-        intent = { url: `/api/pago-facturas/${detail.id}/payments`, method: "POST", body: { requestId: requestId.current, version: detail.version, date: paymentDraft.date, mode: paymentDraft.mode, ...(paymentDraft.mode === "partial" ? { amount } : {}), reference: paymentDraft.reference.trim() || null }, ...(receiptFile ? { receipt: receiptFile } : {}) };
+        const allocations: InvoicePaymentAllocation[] = [];
+        if (paymentAllocations.length) {
+          if (!receiptFile) { setFormError("Adjunta el PDF del pago para aplicar el mismo comprobante a varias facturas."); return; }
+          if (allocationNeedsReview) { setFormError("Actualiza las facturas y revisa los saldos antes de registrar el pago."); return; }
+          for (const draft of paymentAllocations) {
+            const error = allocationError(draft);
+            if (error) { setFormError(`Factura ${draft.invoice.number} · ${error}`); return; }
+            allocations.push({ invoiceId: draft.invoice.id, version: draft.invoice.version, amount: moneyInput(draft.amount)! });
+          }
+        }
+        intent = { url: `/api/pago-facturas/${detail.id}/payments`, method: "POST", body: {
+          requestId: requestId.current, version: detail.version, date: paymentDraft.date, mode: paymentDraft.mode,
+          ...(paymentDraft.mode === "partial" ? { amount } : {}), reference: paymentDraft.reference.trim() || null,
+          ...(allocations.length ? { allocations } : {}),
+        }, ...(receiptFile ? { receipt: receiptFile } : {}) };
       } else {
         if (!detail || detailLoading || detailError) return;
         if (modal.kind === "delete" && !confirmedDelete) { setFormError("Confirma la eliminación de la factura."); return; }
@@ -569,6 +662,10 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
         }
         dialogRef.current?.close(); setModal(null); pageTitleRef.current?.focus({ preventScroll: true }); refreshReport(); return;
       }
+      if (modal.kind === "payment" && Array.isArray(intent.body.allocations)) {
+        setNotice(`Pago registrado en ${count(intent.body.allocations.length + 1)} facturas con el mismo comprobante.`);
+        dialogRef.current?.close(); setModal(null); pageTitleRef.current?.focus({ preventScroll: true }); refreshReport(); return;
+      }
       const legacyPaymentDates = [...(detail?.payments.map(payment => payment.date) || []), ...(modal.kind === "payment" && typeof intent.body.date === "string" ? [intent.body.date] : [])].filter(validDate).sort();
       const paidDate = invoice.paidDate === undefined ? detail?.paidDate || legacyPaymentDates.at(-1) || null : invoice.paidDate;
       const paidLocation = paidDate ? `Disponible en pagadas de ${monthLabel(paidDate.slice(0, 7))}.` : "La fecha de pago está pendiente de confirmar.";
@@ -578,6 +675,8 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
       setUncertain(error instanceof SaveError && error.uncertain);
       setFormCode(error instanceof SaveError ? error.code : "");
       setFormError(error instanceof Error ? error.message : "No fue posible guardar el registro.");
+      if (reviewingAllocations && error instanceof SaveError
+        && ["STALE_VERSION", "INVOICE_DELETED", "ALREADY_PAID", "OVERPAYMENT", "NOT_FOUND"].includes(error.code)) setAllocationNeedsReview(true);
     } finally { submitLock.current = false; setSaving(false); }
   }
 
@@ -586,6 +685,13 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
   const partialAmount = moneyInput(paymentDraft.amount);
   const creditAmount = moneyInput(creditDraft.amount);
   const projectedBalance = detail ? paymentDraft.mode === "full" ? 0 : partialAmount === null ? null : (Math.round(detail.balance * 100) - Math.round(partialAmount * 100)) / 100 : null;
+  const primaryPaymentAmount = detail && projectedBalance !== null && projectedBalance >= 0
+    ? paymentDraft.mode === "full" ? detail.balance : partialAmount
+    : null;
+  const groupPaymentTotal = reviewingAllocations && !allocationNeedsReview && primaryPaymentAmount !== null
+    && primaryPaymentAmount > 0 && paymentAllocations.every((draft) => !allocationError(draft))
+    ? formattedPaymentTotal([primaryPaymentAmount, ...paymentAllocations.map((draft) => moneyInput(draft.amount)!)])
+    : "—";
   const balanceAfterCredit = detail && creditAmount !== null ? (Math.round(detail.balance * 100) - Math.round(creditAmount * 100)) / 100 : null;
   const heading = editingPayment ? "Editar abono" : attachingReceipt ? "Adjuntar comprobante PDF" : modal?.kind === "create" ? "Nueva factura" : modal?.kind === "payment" ? "Registrar pago" : modal?.kind === "credit" ? "Registrar nota crédito" : modal?.kind === "edit" ? "Editar factura" : modal?.kind === "delete" ? "Eliminar factura" : modal?.kind === "restore" ? "Restaurar factura" : modal?.kind === "providers" ? "Gestionar proveedores" : "Detalle de factura";
   const invoiceFieldsLocked = locked || providerLoading || Boolean(providerError) || (modal?.kind === "edit" && (detailLoading || Boolean(detailError) || !detail));
@@ -786,13 +892,91 @@ export default function InvoicePaymentsWorkspace({ today, userName }: { today: s
           <fieldset className={styles.paymentMode} disabled={locked || freshDetailUnavailable || Boolean(detail?.deletedAt)}><legend>Tipo de pago</legend><label><input type="radio" name="payment-mode" checked={paymentDraft.mode === "full"} onChange={() => updatePayment({ mode: "full" })} />Pagar saldo completo</label><label><input type="radio" name="payment-mode" checked={paymentDraft.mode === "partial"} onChange={() => updatePayment({ mode: "partial" })} />Abono parcial</label></fieldset>
           <div className={styles.formGrid}><label>Fecha del pago<input type="date" value={paymentDraft.date} min="1900-01-01" max="2100-12-31" disabled={locked || freshDetailUnavailable || Boolean(detail?.deletedAt)} onChange={(event) => updatePayment({ date: event.target.value })} autoFocus /></label>{paymentDraft.mode === "partial" ? <label>Valor del abono (COP)<input type="text" inputMode="decimal" value={paymentDraft.amount} placeholder="Valor a registrar" disabled={locked || freshDetailUnavailable || Boolean(detail?.deletedAt)} onChange={(event) => updatePayment({ amount: event.target.value })} /></label> : <div className={styles.fullPayment}><span>Valor del pago</span><strong>{detailLoading || !detail ? "—" : formatoPesos(detail.balance)}</strong></div>}<label className={styles.fullField}>Referencia o comprobante (opcional)<input value={paymentDraft.reference} maxLength={200} disabled={locked || freshDetailUnavailable || Boolean(detail?.deletedAt)} onChange={(event) => updatePayment({ reference: event.target.value })} placeholder="Número de transferencia o comprobante" /></label></div>
           <ReceiptInput file={receiptFile} error={receiptError} disabled={locked || freshDetailUnavailable || Boolean(detail?.deletedAt)} onChange={updateReceipt} />
-          <div className={styles.balancePreview}><span>Saldo después del pago</span><strong>{detailLoading || projectedBalance === null || projectedBalance < 0 ? "—" : formatoPesos(projectedBalance)}</strong></div><p className={styles.help}>Este registro no realiza una transferencia bancaria.</p>{!detailLoading && detail?.balance === 0 && <p className={styles.help}>La factura ya está pagada.</p>}
+          {(receiptFile || reviewingAllocations) && <section className={styles.paymentAllocations} aria-label="Otras facturas del pago">
+            <div className={styles.allocationHeader}>
+              <h3>Otras facturas del pago</h3>
+              <button type="button" className={styles.secondaryButton} aria-expanded={allocationSearchActive}
+                aria-controls={allocationSearchActive ? "invoice-allocation-search" : undefined}
+                disabled={locked || freshDetailUnavailable || !receiptFile || Boolean(detail?.deletedAt)}
+                onClick={() => setAllocationQuery(allocationSearchActive ? null : { search: allocationSearch.trim(), page: 1 })}>
+                {allocationSearchActive ? "Ocultar búsqueda" : "Añadir otras facturas"}
+              </button>
+            </div>
+            {reviewingAllocations && !receiptFile && <p className={styles.allocationError} role="status">Adjunta un PDF para pagar las facturas seleccionadas con el mismo comprobante.</p>}
+            {allocationSearchActive && allocationQuery && <div id="invoice-allocation-search" className={styles.allocationSearchPanel}>
+              <div className={styles.allocationSearch}>
+                <label>Buscar otra factura
+                  <input type="search" value={allocationSearch} maxLength={160} placeholder="Número de factura o proveedor" disabled={locked}
+                    onChange={(event) => setAllocationSearch(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        setAllocationQuery({ search: allocationSearch.trim(), page: 1 });
+                      }
+                    }} />
+                </label>
+                <button type="button" className={styles.secondaryButton} disabled={locked}
+                  onClick={() => setAllocationQuery({ search: allocationSearch.trim(), page: 1 })}>Buscar</button>
+              </div>
+              {!pendingAllocationResult && <p role="status">Buscando facturas pendientes…</p>}
+              {pendingAllocationResult?.error && <p className={styles.allocationError} role="alert">{pendingAllocationResult.error}</p>}
+              {allocationPage && <>
+                <ul className={styles.allocationList} aria-label="Facturas encontradas">
+                  {availableAllocationInvoices.map((invoice) => {
+                    const included = paymentAllocations.some((entry) => entry.invoice.id === invoice.id);
+                    return <li key={invoice.id}>
+                      <div className={styles.allocationInvoice}><strong>Factura {invoice.number}</strong><span>{invoice.provider}</span></div>
+                      <span className={styles.allocationBalance}>Saldo {formatoPesos(invoice.balance)}</span>
+                      <button type="button" className={styles.secondaryButton} disabled={locked || included}
+                        aria-label={included ? undefined : `Añadir factura ${invoice.number} de ${invoice.provider}`}
+                        onClick={() => addPaymentAllocation(invoice)}>{included ? "Incluida" : "Añadir"}</button>
+                    </li>;
+                  })}
+                </ul>
+                {!availableAllocationInvoices.length && <p role="status">No hay otras facturas pendientes en esta página.</p>}
+                {allocationPage.pages > 1 && <nav className={styles.allocationPages} aria-label="Páginas de facturas para el pago">
+                  <button type="button" className={styles.secondaryButton} disabled={locked || allocationPage.page <= 1}
+                    onClick={() => setAllocationQuery({ ...allocationQuery, page: allocationPage.page - 1 })}>Anterior</button>
+                  <span>Página {allocationPage.page} de {allocationPage.pages}</span>
+                  <button type="button" className={styles.secondaryButton} disabled={locked || allocationPage.page >= allocationPage.pages}
+                    onClick={() => setAllocationQuery({ ...allocationQuery, page: allocationPage.page + 1 })}>Siguiente</button>
+                </nav>}
+              </>}
+            </div>}
+            {reviewingAllocations && <>
+              <ul className={styles.allocationList} aria-label="Otras facturas seleccionadas">
+                {paymentAllocations.map((draft) => {
+                  const { invoice, amount } = draft;
+                  const issue = allocationError(draft);
+                  return <li key={invoice.id}>
+                    <div className={styles.allocationInvoice}><strong>Factura {invoice.number}</strong><span>{invoice.provider}</span><span>Saldo {formatoPesos(invoice.balance)}</span></div>
+                    <label>Valor a aplicar (COP)
+                      <input inputMode="decimal" value={amount} disabled={locked} aria-invalid={Boolean(issue)}
+                        aria-label={`Valor para factura ${invoice.number} de ${invoice.provider} (COP)`}
+                        aria-describedby={issue ? `allocation-error-${invoice.id}` : undefined}
+                        onChange={(event) => updatePaymentAllocation(invoice.id, event.target.value)} />
+                    </label>
+                    <button type="button" className={styles.secondaryButton} disabled={locked}
+                      aria-label={`Quitar factura ${invoice.number} de ${invoice.provider} del pago`}
+                      onClick={() => updatePaymentAllocation(invoice.id, null)}>Quitar</button>
+                    {issue && <p className={styles.allocationError} id={`allocation-error-${invoice.id}`}>{issue}</p>}
+                  </li>;
+                })}
+              </ul>
+              {(allocationNeedsReview || paymentAllocations.some((draft) => draft.unavailable)) && <button type="button"
+                className={styles.secondaryButton} disabled={locked} onClick={refreshInvoice}>Actualizar facturas y revisar</button>}
+              {allocationsRefreshing && <p role="status">Actualizando los saldos de las facturas…</p>}
+            </>}
+          </section>}
+          <div className={styles.balancePreview}><span>{reviewingAllocations ? "Saldo de la factura principal después del pago" : "Saldo después del pago"}</span><strong>{detailLoading || projectedBalance === null || projectedBalance < 0 ? "—" : formatoPesos(projectedBalance)}</strong></div>
+          {reviewingAllocations && <div className={styles.balancePreview}><span>Total del pago · {count(paymentAllocations.length + 1)} facturas</span><strong>{groupPaymentTotal}</strong></div>}
+          <p className={styles.help}>Este registro no realiza una transferencia bancaria.</p>{!detailLoading && detail?.balance === 0 && <p className={styles.help}>La factura ya está pagada.</p>}
         </div>}
-        {formError && <div className={styles.formError} role="alert"><p>{formError}</p>{(formCode === "STALE_VERSION" || attachingReceipt || (editingPayment && paymentEditConflict)) && modal.kind !== "create" && <button type="button" className={styles.secondaryButton} onClick={modal.kind === "providers" ? refreshProviders : refreshInvoice} disabled={locked}>{modal.kind === "providers" ? "Actualizar proveedores y revisar" : "Actualizar factura y revisar"}</button>}</div>}
+        {formError && <div className={styles.formError} role="alert"><p>{formError}</p>{((formCode === "STALE_VERSION" && !reviewingAllocations) || attachingReceipt || (editingPayment && paymentEditConflict)) && modal.kind !== "create" && <button type="button" className={styles.secondaryButton} onClick={modal.kind === "providers" ? refreshProviders : refreshInvoice} disabled={locked}>{modal.kind === "providers" ? "Actualizar proveedores y revisar" : "Actualizar factura y revisar"}</button>}</div>}
         {uncertain && <p className={styles.help}>Los datos se conservan para reintentar exactamente el mismo registro.</p>}
         <footer className={styles.dialogFooter}>
           <button type="button" className={styles.secondaryButton} disabled={locked} onClick={historySubform ? backToHistory : closeModal}>{historySubform ? "Volver al historial" : modal.kind === "providers" ? "Cerrar" : "Cancelar"}</button>
-          <button type="submit" className={styles.primaryButton} disabled={saving || (!uncertain && (modal.kind === "create" || modal.kind === "edit" ? invoiceFieldsLocked || (modal.kind === "edit" && Boolean(detail?.deletedAt)) : modal.kind === "providers" ? providerLoading || Boolean(providerError) || (providerDraft.mode === "delete" && !confirmedDelete) : editingPayment ? paymentEditFieldsLocked : modal.kind === "credit" ? creditFieldsUnavailable : freshDetailUnavailable || (attachingReceipt && (!attachmentPayment || Boolean(attachmentPayment.receipt))) || (modal.kind === "payment" && (!detail || detail.balance <= 0 || Boolean(detail.deletedAt))) || (modal.kind === "delete" && (!confirmedDelete || Boolean(detail?.deletedAt))) || (modal.kind === "restore" && !detail?.deletedAt)))}>{saving ? "Guardando…" : submitLabel}</button>
+          <button type="submit" className={styles.primaryButton} disabled={saving || allocationsRefreshing || (!uncertain && (modal.kind === "create" || modal.kind === "edit" ? invoiceFieldsLocked || (modal.kind === "edit" && Boolean(detail?.deletedAt)) : modal.kind === "providers" ? providerLoading || Boolean(providerError) || (providerDraft.mode === "delete" && !confirmedDelete) : editingPayment ? paymentEditFieldsLocked : modal.kind === "credit" ? creditFieldsUnavailable : freshDetailUnavailable || (attachingReceipt && (!attachmentPayment || Boolean(attachmentPayment.receipt))) || (modal.kind === "payment" && (!detail || detail.balance <= 0 || Boolean(detail.deletedAt) || (reviewingAllocations && allocationNeedsReview))) || (modal.kind === "delete" && (!confirmedDelete || Boolean(detail?.deletedAt))) || (modal.kind === "restore" && !detail?.deletedAt)))}>{saving ? "Guardando…" : submitLabel}</button>
         </footer>
       </form>}
     </dialog>}

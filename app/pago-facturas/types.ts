@@ -42,6 +42,8 @@ export type InvoiceCreditNote = {
   receipt?: { id: string; filename: string; size: number } | null;
 };
 
+export type InvoicePaymentAllocation = { invoiceId: number; version: number; amount: number };
+
 export type InvoiceDetail = InvoiceItem & { payments: InvoicePayment[]; creditNotes?: InvoiceCreditNote[] };
 
 export type InvoicePageSize = 20 | 50;

@@ -177,6 +177,22 @@
 .receiptInput input::file-selector-button { min-height: 30px; margin-right: 8px; padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #334155; font-weight: 700; cursor: pointer; }
 .receiptInput > p { margin-top: 8px; font-size: 12px; line-height: 1.5; color: #64748b; }
 .receiptInput .receiptError { color: #991b1b; }
+.paymentAllocations { display: grid; gap: 12px; margin: 0 24px 22px; padding: 16px; border: 1px solid #e2e8f0; border-radius: 10px; }
+.allocationHeader, .allocationSearch, .allocationPages { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.allocationHeader h3 { margin: 0; font-size: 15px; font-weight: 750; }
+.allocationSearchPanel { display: grid; gap: 10px; min-width: 0; }
+.allocationSearch { align-items: flex-end; }
+.paymentAllocations label { display: grid; gap: 5px; color: #334155; font-size: 13px; font-weight: 700; }
+.allocationSearch label { flex: 1 1 180px; min-width: 0; }
+.paymentAllocations input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 16px; }
+.allocationList { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.allocationSearchPanel .allocationList { max-height: 280px; overflow-y: auto; scrollbar-gutter: stable; }
+.allocationList li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 145px) auto; align-items: end; gap: 8px 12px; padding-block: 8px; border-top: 1px solid #e2e8f0; }
+.allocationInvoice { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.allocationInvoice strong { font-size: 14px; }
+.allocationInvoice span, .allocationBalance, .allocationPages span, .allocationSearchPanel > p, .paymentAllocations > p { color: #475569; font-size: 13px; overflow-wrap: anywhere; }
+.paymentAllocations .allocationError { grid-column: 1 / -1; margin: 0; color: #991b1b; font-size: 13px; }
+.paymentAllocations > button { justify-self: start; }
 .selectedReceipt { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; margin-top: 12px; font-size: 13px; color: #475569; }
 .selectedReceipt strong { min-width: 0; overflow-wrap: anywhere; color: #0f172a; }
 .attachReceiptButton { min-height: 44px; padding: 8px 0; font-size: 13px; font-weight: 700; color: #475569; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
@@ -250,6 +266,9 @@
 }
 
 @media (max-width: 600px) {
+  .paymentAllocations { margin-inline: 14px; padding: 12px; }
+  .allocationList li { grid-template-columns: minmax(0, 1fr) auto; }
+  .allocationInvoice { grid-column: 1 / -1; }
   .header p { font-size: 14px; }
   .headerActions { justify-content: stretch; width: 100%; gap: 8px; }
   .headerActions button { flex: 1; padding-inline: 8px; white-space: normal; }

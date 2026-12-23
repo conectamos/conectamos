@@ -86,7 +86,8 @@ export async function attachStoredInvoicePaymentReceipt(invoiceId: number, payme
       if (previous) return replay(previous, paymentId, hash);
       const invoice = await tx.facturaAdministrativa.findUniqueOrThrow({ where: { id: invoiceId }, select: { deletedAt: true } });
       if (invoice.deletedAt) throw new InvoicePaymentReceiptError("La factura está eliminada. Restáurala antes de adjuntar un comprobante.", 409, "INVOICE_DELETED");
-      if (await tx.invoicePaymentReceipt.findUnique({ where: { paymentId }, select: { id: true } })) {
+      if (await tx.invoicePaymentReceipt.findUnique({ where: { paymentId }, select: { id: true } })
+        || await tx.invoicePaymentReceiptLink.findUnique({ where: { paymentId }, select: { paymentId: true } })) {
         throw new InvoicePaymentReceiptError("Este pago ya tiene un comprobante. El archivo guardado se conserva.", 409, "RECEIPT_EXISTS");
       }
       return { receipt: await persistInvoicePaymentReceipt(tx, { invoiceId, paymentId, requestId, receipt, actor }), replayed: false };
@@ -104,8 +105,9 @@ export async function readInvoicePaymentReceipt(invoiceId: number, paymentId: nu
   return prisma.$transaction(async (tx) => {
     const payment = await tx.pagoFacturaAdministrativa.findFirst({ where: { id: paymentId, invoiceId }, select: { id: true } });
     if (!payment) throw new InvoicePaymentReceiptError("Pago no encontrado en esta factura.", 404, "PAYMENT_NOT_FOUND");
-    const receipt = await tx.invoicePaymentReceipt.findUnique({ where: { paymentId },
-      select: { filename: true, size: true, sha256: true, bytes: true } });
+    const select = { filename: true, size: true, sha256: true, bytes: true } as const;
+    const receipt = await tx.invoicePaymentReceipt.findUnique({ where: { paymentId }, select })
+      ?? (await tx.invoicePaymentReceiptLink.findUnique({ where: { paymentId }, select: { receipt: { select } } }))?.receipt;
     if (!receipt) throw new InvoicePaymentReceiptError("Este pago no tiene comprobante.", 404, "RECEIPT_NOT_FOUND");
     const checked = validateInvoiceReceiptFile({ name: receipt.filename, size: receipt.size, sha256: receipt.sha256, bytes: receipt.bytes });
     return { filename: checked.name, size: checked.size, sha256: checked.sha256, bytes: new Uint8Array(checked.bytes) };

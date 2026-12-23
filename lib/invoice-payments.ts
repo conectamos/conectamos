@@ -160,15 +160,36 @@ export function parseAdministrativeInvoice(value: unknown) {
     requestHash: digest({ number, ...(providerId === null ? { provider } : { providerId }), date: body.date, cents, ...(dueDate ? { dueDate: body.dueDate } : {}) }) };
 }
 
+function parsePaymentAllocations(value: unknown, primaryInvoiceId: number) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new InvoicePaymentsError("Selecciona las facturas adicionales de este pago.");
+  const invoiceIds = new Set([primaryInvoiceId]);
+  return value.map((entry) => {
+    const { invoiceId, version, amount } = record(entry, ["invoiceId", "version", "amount"]);
+    if (typeof invoiceId !== "number" || !Number.isSafeInteger(invoiceId) || invoiceId < 1 || invoiceId > 2_147_483_647) {
+      throw new InvoicePaymentsError("Una de las facturas adicionales no es válida.");
+    }
+    if (invoiceIds.has(invoiceId)) {
+      throw new InvoicePaymentsError("Agrega cada factura una sola vez.", 400, "DUPLICATE_INVOICE_ALLOCATION");
+    }
+    invoiceIds.add(invoiceId);
+    if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+      throw new InvoicePaymentsError("Actualiza las facturas adicionales antes de registrar el pago.");
+    }
+    return { invoiceId, version, cents: moneyCents(amount, "El valor aplicado a la factura") };
+  }).sort((left, right) => left.invoiceId - right.invoiceId);
+}
+
 export function parseAdministrativePayment(value: unknown, invoiceId: number) {
-  const body = record(value, ["requestId", "version", "date", "mode", "amount", "reference"]);
+  const body = record(value, ["requestId", "version", "date", "mode", "amount", "reference", "allocations"]);
   if (typeof body.version !== "number" || !Number.isSafeInteger(body.version) || body.version < 1) throw new InvoicePaymentsError("Actualiza la factura antes de registrar un pago.");
   if (body.mode !== "partial" && body.mode !== "full") throw new InvoicePaymentsError("Selecciona abono o pago total.");
   if (body.mode === "full" && Object.hasOwn(body, "amount")) throw new InvoicePaymentsError("El pago total se calcula con el saldo de la factura.");
   const cents = body.mode === "partial" ? moneyCents(body.amount, "El abono") : null;
   const date = validDate(body.date, "La fecha del pago");
   const reference = inputText(body.reference, "La referencia del pago", 200, true) || null;
-  return { requestId: requestId(body.requestId), version: body.version, date, mode: body.mode, cents, reference,
+  const allocations = parsePaymentAllocations(body.allocations, invoiceId);
+  return { requestId: requestId(body.requestId), version: body.version, date, mode: body.mode, cents, reference, allocations,
     requestHash: digest({ invoiceId, version: body.version, date: body.date, mode: body.mode, cents, reference }) };
 }
 
@@ -322,7 +343,8 @@ export async function readAdministrativeInvoice(id: number, session: InvoiceSess
   return prisma.$transaction(async (tx) => {
     const row = await tx.facturaAdministrativa.findUnique({ where: { id },
       include: { payments: { orderBy: [{ date: "desc" }, { id: "desc" }],
-        include: { receipt: { select: { id: true, filename: true, size: true } } } },
+        include: { receipt: { select: { id: true, filename: true, size: true } },
+          receiptLink: { select: { receipt: { select: { id: true, filename: true, size: true } } } } } },
       creditNotes: { orderBy: [{ date: "desc" }, { id: "desc" }],
         select: { id: true, number: true, date: true, amount: true, reason: true, createdBy: true, createdAt: true,
           receipt: { select: { id: true, filename: true, size: true } } } },
@@ -331,7 +353,7 @@ export async function readAdministrativeInvoice(id: number, session: InvoiceSess
     return { invoice: { ...invoiceDto(row, row.payments.length), payments: row.payments.map((payment) => ({
       id: payment.id, date: payment.date.toISOString().slice(0, 10), amount: storedCents(payment.amount) / 100,
       reference: payment.reference, createdBy: payment.createdBy, createdAt: payment.createdAt.toISOString(),
-      receipt: payment.receipt ? { id: payment.receipt.id, filename: payment.receipt.filename, size: payment.receipt.size } : null,
+      receipt: payment.receipt ?? payment.receiptLink?.receipt ?? null,
     })), creditNotes: row.creditNotes.map((note) => ({
       id: note.id, number: note.number, date: note.date.toISOString().slice(0, 10), amount: storedCents(note.amount) / 100,
       reason: note.reason, createdBy: note.createdBy, createdAt: note.createdAt.toISOString(), receipt: note.receipt ?? null,
@@ -556,45 +578,78 @@ export async function recordAdministrativeInvoicePayment(id: number, value: unkn
   const input = parseAdministrativePayment(value, id);
   const checked = receiptFile === undefined ? undefined : validateInvoiceReceiptFile(receiptFile);
   const receipt = checked ? { ...checked, bytes: new Uint8Array(checked.bytes) } : undefined;
-  // Keep the original request hash exactly unchanged for JSON-only payments.
-  if (receipt) input.requestHash = digest({ paymentHash: input.requestHash, receipt: { sha256: receipt.sha256, filename: receipt.name } });
+  const allocations = input.allocations;
+  if (allocations.length && !receipt) {
+    throw new InvoicePaymentsError("Adjunta el comprobante PDF para aplicar el pago a varias facturas.", 400, "RECEIPT_REQUIRED");
+  }
+  const requestHash = receipt ? digest({
+    paymentHash: input.requestHash, receipt: { sha256: receipt.sha256, filename: receipt.name },
+    ...(allocations.length ? { allocations } : {}),
+  }) : input.requestHash;
   const creator = actor(session);
   try {
     return await prisma.$transaction(async (tx) => {
-      // Serialize all payments for this invoice. Two different request IDs may
-      // not both consume the same balance or version, including full payments.
-      const locked = await tx.$queryRaw<Array<{ id: number }>>`SELECT "id" FROM "FacturaAdministrativa" WHERE "id" = ${id} FOR UPDATE`;
-      if (!locked.length) throw new InvoicePaymentsError("Factura no encontrada.", 404, "NOT_FOUND");
+      // Groups can overlap or start from different invoices. Always lock in ID order.
+      const invoiceIds = [id, ...allocations.map(({ invoiceId }) => invoiceId)].sort((left, right) => left - right);
+      for (const invoiceId of invoiceIds) {
+        const locked = await tx.$queryRaw<Array<{ id: number }>>`SELECT "id" FROM "FacturaAdministrativa" WHERE "id" = ${invoiceId} FOR UPDATE`;
+        if (!locked.length) throw new InvoicePaymentsError("Factura no encontrada.", 404, "NOT_FOUND");
+      }
       const previous = await tx.pagoFacturaAdministrativa.findUnique({ where: { requestId: input.requestId } });
-      if (previous) return replayResult(previous.requestHash, input.requestHash, previous.responseSnapshot);
-      const invoice = await tx.facturaAdministrativa.findUniqueOrThrow({ where: { id }, include: { _count: { select: { payments: true } } } });
-      if (invoice.deletedAt) throw new InvoicePaymentsError("La factura está eliminada. Restáurala antes de registrar pagos.", 409, "INVOICE_DELETED");
-      if (invoice.version !== input.version) throw new InvoicePaymentsError("La factura cambió. Actualiza y revisa el saldo antes de registrar el pago.", 409, "STALE_VERSION");
-      const total = storedCents(invoice.amount);
-      const alreadyPaid = storedCents(invoice.paidAmount);
-      const credits = storedCents(invoice.creditAmount ?? 0);
-      const balance = total - alreadyPaid - credits;
-      if (balance <= 0) throw new InvoicePaymentsError("La factura ya está pagada.", 409, "ALREADY_PAID");
-      const cents = input.cents ?? balance;
-      if (cents > balance) throw new InvoicePaymentsError("El abono no puede superar el saldo de la factura.", 409, "OVERPAYMENT");
-      const afterBalance = balance - cents;
-      const paidDate = afterBalance === 0 ? await completedInvoicePaidDate(tx, id, alreadyPaid + cents, credits, { date: input.date, cents }) : null;
-      const updated = await tx.facturaAdministrativa.update({ where: { id }, data: { paidAmount: decimal(alreadyPaid + cents),
-        paidDate, status: afterBalance === 0 ? "PAGADA" : "PENDIENTE", version: { increment: 1 } } });
-      const result = { invoice: invoiceDto(updated, invoice._count.payments + 1) };
-      const payment = await tx.pagoFacturaAdministrativa.create({ data: { invoiceId: id, requestId: input.requestId,
-        requestHash: input.requestHash, responseSnapshot: result, date: input.date, mode: input.mode,
-        amount: decimal(cents), balanceBefore: decimal(balance), balanceAfter: decimal(afterBalance),
-        invoiceNumberSnapshot: invoice.number, providerSnapshot: invoice.provider, invoiceAmountSnapshot: decimal(total),
-        reference: input.reference, ...creator } });
-      if (receipt) await persistInvoicePaymentReceipt(tx, { invoiceId: id, paymentId: payment.id,
-        requestId: input.requestId, receipt, actor: creator });
-      return { ...result, replayed: false };
+      if (previous) return replayResult(previous.requestHash, requestHash, previous.responseSnapshot);
+
+      async function writePayment(invoiceId: number, version: number, requestedCents: number | null) {
+        const invoice = await tx.facturaAdministrativa.findUniqueOrThrow({ where: { id: invoiceId }, include: { _count: { select: { payments: true } } } });
+        const primary = invoiceId === id;
+        const label = primary ? "La factura" : `La factura ${invoice.number}`;
+        if (invoice.deletedAt) throw new InvoicePaymentsError(`${label} está eliminada. Restáurala antes de registrar pagos.`, 409, "INVOICE_DELETED");
+        if (invoice.version !== version) throw new InvoicePaymentsError(`${label} cambió. Actualiza y revisa el saldo antes de registrar el pago.`, 409, "STALE_VERSION");
+        const total = storedCents(invoice.amount);
+        const alreadyPaid = storedCents(invoice.paidAmount);
+        const credits = storedCents(invoice.creditAmount ?? 0);
+        const balance = total - alreadyPaid - credits;
+        if (balance <= 0) throw new InvoicePaymentsError(`${label} ya está pagada.`, 409, "ALREADY_PAID");
+        const cents = requestedCents ?? balance;
+        if (cents > balance) {
+          throw new InvoicePaymentsError(primary ? "El abono no puede superar el saldo de la factura."
+            : `El abono supera el saldo de la factura ${invoice.number}.`, 409, "OVERPAYMENT");
+        }
+        const afterBalance = balance - cents;
+        const paidDate = afterBalance === 0
+          ? await completedInvoicePaidDate(tx, invoiceId, alreadyPaid + cents, credits, { date: input.date, cents }) : null;
+        const updated = await tx.facturaAdministrativa.update({ where: { id: invoiceId }, data: { paidAmount: decimal(alreadyPaid + cents),
+          paidDate, status: afterBalance === 0 ? "PAGADA" : "PENDIENTE", version: { increment: 1 } } });
+        const result = { invoice: invoiceDto(updated, invoice._count.payments + 1) };
+        const payment = await tx.pagoFacturaAdministrativa.create({ data: {
+          invoiceId, requestId: primary ? input.requestId : randomUUID(),
+          requestHash: primary ? requestHash : digest({ requestHash, invoiceId }), responseSnapshot: result, date: input.date,
+          mode: primary ? input.mode : afterBalance === 0 ? "full" : "partial",
+          amount: decimal(cents), balanceBefore: decimal(balance), balanceAfter: decimal(afterBalance),
+          invoiceNumberSnapshot: invoice.number, providerSnapshot: invoice.provider, invoiceAmountSnapshot: decimal(total),
+          reference: input.reference, ...creator,
+        } });
+        return { ...result, paymentId: payment.id };
+      }
+
+      const primary = await writePayment(id, input.version, input.cents);
+      if (receipt) {
+        const saved = await persistInvoicePaymentReceipt(tx, { invoiceId: id, paymentId: primary.paymentId,
+          requestId: input.requestId, receipt, actor: creator });
+        if (allocations.length) {
+          const links: { paymentId: number; receiptId: string }[] = [];
+          for (const allocation of allocations) {
+            const related = await writePayment(allocation.invoiceId, allocation.version, allocation.cents);
+            links.push({ paymentId: related.paymentId, receiptId: saved.id });
+          }
+          await tx.invoicePaymentReceiptLink.createMany({ data: links });
+        }
+      }
+      return { invoice: primary.invoice, replayed: false };
     }, { timeout: 15_000 });
   } catch (error) {
     if (!uniqueConflict(error)) throw error;
     const previous = await prisma.pagoFacturaAdministrativa.findUnique({ where: { requestId: input.requestId } });
-    if (previous) return replayResult(previous.requestHash, input.requestHash, previous.responseSnapshot);
+    if (previous) return replayResult(previous.requestHash, requestHash, previous.responseSnapshot);
     throw new InvoicePaymentsError("No fue posible confirmar este intento. Reintenta con los mismos datos.", 409, "IDEMPOTENCY_CONFLICT");
   }
 }

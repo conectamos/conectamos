@@ -184,6 +184,55 @@ CREATE TABLE IF NOT EXISTS "InvoicePaymentReceipt" (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS "InvoicePaymentReceipt_paymentId_key" ON "InvoicePaymentReceipt" ("paymentId");
 CREATE UNIQUE INDEX IF NOT EXISTS "InvoicePaymentReceipt_requestId_key" ON "InvoicePaymentReceipt" ("requestId");
+-- Secondary payments share the existing PDF without duplicating its bytes.
+CREATE TABLE IF NOT EXISTS "InvoicePaymentReceiptLink" (
+ "paymentId" INTEGER PRIMARY KEY REFERENCES "PagoFacturaAdministrativa" ("id") ON DELETE RESTRICT,
+ "receiptId" TEXT NOT NULL REFERENCES "InvoicePaymentReceipt" ("id") ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS "InvoicePaymentReceiptLink_receiptId_idx" ON "InvoicePaymentReceiptLink" ("receiptId");
+
+-- Prevent a direct attachment and a shared link from coexisting for one payment,
+-- including writes from older application instances during or after a rollback.
+CREATE OR REPLACE FUNCTION invoice_payment_receipt_require_exclusive() RETURNS trigger LANGUAGE plpgsql AS $receipt_exclusive$
+DECLARE
+ conflict_constraint TEXT;
+BEGIN
+ IF TG_OP = 'UPDATE' AND NEW."paymentId" IS NOT DISTINCT FROM OLD."paymentId" THEN
+  RETURN NEW;
+ END IF;
+
+ -- Create a row version as well as taking a lock. A transaction with an older
+ -- repeatable-read snapshot must retry instead of missing a concurrent receipt.
+ UPDATE "PagoFacturaAdministrativa" SET "requestHash" = "requestHash" WHERE "id" = NEW."paymentId";
+ IF NOT FOUND THEN
+  RETURN NEW;
+ END IF;
+
+ IF TG_TABLE_NAME = 'InvoicePaymentReceipt' THEN
+  IF NOT EXISTS (SELECT 1 FROM "InvoicePaymentReceiptLink" WHERE "paymentId" = NEW."paymentId") THEN
+   RETURN NEW;
+  END IF;
+  conflict_constraint := 'InvoicePaymentReceipt_paymentId_key';
+ ELSE
+  IF NOT EXISTS (SELECT 1 FROM "InvoicePaymentReceipt" WHERE "paymentId" = NEW."paymentId") THEN
+   RETURN NEW;
+  END IF;
+  conflict_constraint := 'InvoicePaymentReceiptLink_pkey';
+ END IF;
+
+ RAISE EXCEPTION USING ERRCODE = '23505', CONSTRAINT = conflict_constraint,
+  TABLE = TG_TABLE_NAME, SCHEMA = TG_TABLE_SCHEMA, MESSAGE = 'El pago ya tiene un comprobante.';
+END;
+$receipt_exclusive$;
+DROP TRIGGER IF EXISTS invoice_payment_receipt_exclusive ON "InvoicePaymentReceipt";
+CREATE TRIGGER invoice_payment_receipt_exclusive
+ BEFORE INSERT OR UPDATE OF "paymentId" ON "InvoicePaymentReceipt"
+ FOR EACH ROW EXECUTE FUNCTION invoice_payment_receipt_require_exclusive();
+DROP TRIGGER IF EXISTS invoice_payment_receipt_link_exclusive ON "InvoicePaymentReceiptLink";
+CREATE TRIGGER invoice_payment_receipt_link_exclusive
+ BEFORE INSERT OR UPDATE OF "paymentId" ON "InvoicePaymentReceiptLink"
+ FOR EACH ROW EXECUTE FUNCTION invoice_payment_receipt_require_exclusive();
+
 -- One private PDF per administrative credit note.
 CREATE TABLE IF NOT EXISTS "InvoiceCreditNoteReceipt" (
  "id" TEXT PRIMARY KEY, "creditNoteId" INTEGER NOT NULL REFERENCES "NotaCreditoFacturaAdministrativa" ("id") ON DELETE RESTRICT,
