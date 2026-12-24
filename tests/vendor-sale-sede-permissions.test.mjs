@@ -8,6 +8,18 @@ const sedeCatalog = [
   { id: 3, nombre: "STAND DE INVENTARIO", soloInventarioPorCobrar: true },
   { id: 4, nombre: "STAND OPERATIVO", soloInventarioPorCobrar: false },
   { id: 5, nombre: "ALIADO INVENTARIO", soloInventarioPorCobrar: true },
+  { id: 6, nombre: "BODEGA AUXILIAR SOLO", soloInventarioPorCobrar: true },
+];
+const catalogoRows = [
+  { id: 101, tipo: "CERRADOR", nombre: "MOVIL SOLUTIONS" },
+  { id: 102, tipo: "FINANCIERA", nombre: "ALIADO INVENTARIO", aplicaIntermediacion: true, porcentajeIntermediacion: "8.50" },
+  { id: 201, tipo: "JALADOR", nombre: "Jalador QA" },
+  { id: 202, tipo: "JALADOR", nombre: " MOVIL   Solutions " },
+  { id: 204, tipo: "JALADOR", nombre: "STAND OPERATIVO" },
+  { id: 206, tipo: "JALADOR", nombre: "stand de inventario" },
+  { id: 207, tipo: "JALADOR", nombre: "aliado inventario" },
+  { id: 208, tipo: "JALADOR", nombre: "MOVIL SOLUTIONS Jr." },
+  { id: 209, tipo: "JALADOR", nombre: "Persona Stand QA" },
 ];
 const vendedor = { id: 10, perfilId: 20, perfilNombre: "Asesor QA", sedeId: 1, perfilTipo: "VENDEDOR", rolNombre: "VENDEDOR" };
 const supervisor = { ...vendedor, perfilTipo: "SUPERVISOR_TIENDA", rolNombre: "SUPERVISOR" };
@@ -28,21 +40,35 @@ function project(row, select) {
   return row && Object.fromEntries(Object.keys(select).map((key) => [key, row[key]]));
 }
 
-function setup(session, { previousSedeId = 1, changedSede } = {}) {
+function setup(session, {
+  previousSedeId = 1, changedSede, previousJaladorNombre = validSale.jaladorNombre, changedJaladorSede,
+} = {}) {
   const calls = [];
+  const sedes = structuredClone(sedeCatalog);
+  const findManySedes = (source) => async ({ where, select }) => {
+    calls.push({ action: "sedes-jaladores", where, select });
+    return source.filter((sede) => sede.soloInventarioPorCobrar === where.soloInventarioPorCobrar)
+      .map((sede) => project(sede, select));
+  };
   const prisma = {
+    $queryRawUnsafe: async (sql) => {
+      assert.match(sql, /SELECT .* FROM "CatalogoPersonalVenta" ORDER BY tipo ASC, id ASC/);
+      calls.push({ action: "catalogo" });
+      return structuredClone(catalogoRows);
+    },
     sede: {
       findFirst: async ({ where, select }) => {
         calls.push({ action: "sede", select });
-        const sede = sedeCatalog.find(({ nombre }) => nombre.toUpperCase() === where.nombre.equals.toUpperCase());
+        const sede = sedes.find(({ nombre }) => nombre.toUpperCase() === where.nombre.equals.toUpperCase());
         return project(sede, select);
       },
+      findMany: findManySedes(sedes),
     },
     registroVendedorVenta: {
       findFirst: async ({ where, select }) => {
         if (where.id !== 99) return null;
         return project({
-          id: 99, sedeId: previousSedeId, puntoVenta: sedeCatalog.find(({ id }) => id === previousSedeId).nombre,
+          id: 99, sedeId: previousSedeId, puntoVenta: sedes.find(({ id }) => id === previousSedeId).nombre, jaladorNombre: previousJaladorNombre,
           estadoVentaRegistro: "PENDIENTE", ventaIdRelacionada: null, asesorNombre: "Asesor QA", serialImei: validSale.serialImei,
         }, select);
       },
@@ -53,9 +79,13 @@ function setup(session, { previousSedeId = 1, changedSede } = {}) {
       calls.push({ action: "transaction" });
       return write({
         ...prisma,
+        sede: {
+          ...prisma.sede,
+          findMany: findManySedes(sedes.map((sede) => sede.id === changedJaladorSede?.id ? changedJaladorSede : sede)),
+        },
         $queryRaw: async (strings, id) => {
           calls.push({ action: "sede-lock", id, sql: strings.join("?") });
-          const sede = changedSede === undefined ? sedeCatalog.find((row) => row.id === id) : changedSede;
+          const sede = changedSede === undefined ? sedes.find((row) => row.id === id) : changedSede;
           return sede ? [sede] : [];
         },
       });
@@ -79,16 +109,16 @@ function setup(session, { previousSedeId = 1, changedSede } = {}) {
     "@/lib/vendor-blacklist": { buscarDocumentoListaNegra: async () => null },
     "@/lib/payjoy-retail": { isPayJoyRetailConfigured: () => false },
     "@/lib/finserpayconsulta": { isFinserpayConsultaConfigured: () => false },
-    "@/lib/ventas-personal": { obtenerCatalogoPersonalVenta: async () => ({ financieras: [] }) },
     "@/lib/vendor-earnings": { syncVendorRewardSnapshotForSale: async (id) => { calls.push({ action: "reward", id }); } },
     "@/lib/record-catalog-media": {},
   } });
   const api = loader.load("app/api/vendedor/registros/route.ts");
-  const request = (method, puntoVenta) => api[method](new Request("https://conectamos.test/api/vendedor/registros", {
+  const catalogo = loader.load("app/api/ventas/catalogo-personal/route.ts");
+  const request = (method, puntoVenta, changes = {}) => api[method](new Request("https://conectamos.test/api/vendedor/registros", {
     method, headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...validSale, puntoVenta, ...(method === "PATCH" ? { id: 99, modo: "EDITAR" } : {}) }),
+    body: JSON.stringify({ ...validSale, puntoVenta, ...changes, ...(method === "PATCH" ? { id: 99, modo: "EDITAR" } : {}) }),
   }));
-  return { request, calls };
+  return { request, catalogo, calls, sedes };
 }
 
 const restrictedNames = ["  movil   SOLUTIONS  ", "STAND DE INVENTARIO", "ALIADO INVENTARIO"];
@@ -161,4 +191,102 @@ test("PATCH autorizado de perfil vendedor conserva su sede histórica y evita ca
   assert.equal(forbidden.status, 403);
   assert.match((await forbidden.json()).error, /Solo supervisor o administrador/i);
   assert.ok(!blockedWrites(ordinary.calls));
+});
+
+const restrictedJaladores = ["  mOvIl   solutions  ", "Stand de Inventario", "ALIADO   INVENTARIO", "BODEGA AUXILIAR SOLO"];
+
+async function readCatalog(x) {
+  const response = await x.catalogo.GET();
+  assert.equal(response.status, 200, await response.clone().text());
+  return response.json();
+}
+
+test("catálogo comercial del vendedor excluye solo los jaladores restringidos y respeta cambios en las sedes", async () => {
+  const x = setup(vendedor);
+  const expected = {
+    jaladores: catalogoRows.filter(({ tipo, id }) => tipo === "JALADOR" && ![202, 206, 207].includes(id))
+      .map(({ id, nombre }) => ({ id, nombre })),
+    cerradores: [{ id: 101, nombre: "MOVIL SOLUTIONS" }],
+    financieras: [{ id: 102, nombre: "ALIADO INVENTARIO", aplicaIntermediacion: true, porcentajeIntermediacion: 8.5 }],
+  };
+  assert.deepEqual(await readCatalog(x), expected);
+  const restrictedQuery = x.calls.find(({ action }) => action === "sedes-jaladores");
+  assert.deepEqual(restrictedQuery.where, { soloInventarioPorCobrar: true });
+  assert.equal(restrictedQuery.select.nombre, true);
+
+  x.sedes.find(({ id }) => id === 4).soloInventarioPorCobrar = true;
+  x.sedes.find(({ id }) => id === 5).soloInventarioPorCobrar = false;
+  const changed = await readCatalog(x);
+  assert.deepEqual(changed.jaladores.map(({ id }) => id), [201, 207, 208, 209]);
+  assert.deepEqual({ cerradores: changed.cerradores, financieras: changed.financieras }, {
+    cerradores: expected.cerradores, financieras: expected.financieras,
+  });
+  const allJaladores = catalogoRows.filter(({ tipo }) => tipo === "JALADOR").map(({ id, nombre }) => ({ id, nombre }));
+  for (const session of [administrator, supervisor, { ...vendedor, perfilTipo: "APOYO_OPERATIVO" }]) {
+    const allowed = setup(session);
+    assert.deepEqual(await readCatalog(allowed), { ...expected, jaladores: allJaladores });
+    assert.ok(!allowed.calls.some(({ action }) => action === "sedes-jaladores"));
+  }
+  const unauthenticated = setup(null);
+  assert.equal((await unauthenticated.catalogo.GET()).status, 401);
+  assert.deepEqual(unauthenticated.calls, []);
+});
+
+test("POST de vendedor rechaza jaladores restringidos en cualquier punto de venta y en modo manual", async () => {
+  for (const modoManual of [true, false]) {
+    for (const jaladorNombre of restrictedJaladores) {
+      const x = setup(vendedor);
+      const response = await x.request("POST", "SEDE 1", { jaladorNombre, modoManual });
+      assert.equal(response.status, 403, await response.clone().text());
+      assert.match((await response.json()).error, /jalador no está disponible/i);
+      assert.ok(!blockedWrites(x.calls));
+    }
+  }
+  for (const jaladorNombre of ["Jalador QA", "STAND OPERATIVO", "MOVIL SOLUTIONS Jr.", "Persona Stand QA"]) {
+    const x = setup(vendedor);
+    const response = await x.request("POST", "SEDE 1", { jaladorNombre });
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.equal(x.calls.find(({ action }) => action === "create").data.jaladorNombre, jaladorNombre);
+  }
+});
+
+test("POST de vendedor revalida el jalador si la sede cambia de disponibilidad", async () => {
+  const x = setup(vendedor, { changedJaladorSede: { ...sedeCatalog[3], soloInventarioPorCobrar: true } });
+  const response = await x.request("POST", "SEDE 1", { jaladorNombre: "STAND OPERATIVO" });
+  assert.equal(response.status, 403, await response.clone().text());
+  assert.match((await response.json()).error, /jalador no está disponible/i);
+  assert.ok(x.calls.some(({ action }) => action === "transaction"));
+  assert.ok(!x.calls.some(({ action }) => action === "create" || action === "reward"));
+});
+
+test("PATCH de perfil vendedor autorizado conserva jalador histórico y bloquea cambios a otro restringido", async () => {
+  const vendorProfileWithAdminRole = { ...vendedor, rolNombre: "ADMIN" };
+  for (const jaladorNombre of restrictedJaladores) {
+    const x = setup(vendorProfileWithAdminRole);
+    const response = await x.request("PATCH", "SEDE 1", { jaladorNombre });
+    assert.equal(response.status, 403, await response.clone().text());
+    assert.match((await response.json()).error, /jalador no está disponible/i);
+    assert.ok(!blockedWrites(x.calls));
+  }
+  const historical = setup(vendorProfileWithAdminRole, { previousJaladorNombre: " MOVIL   SOLUTIONS " });
+  const edit = await historical.request("PATCH", "SEDE 1", { jaladorNombre: "movil solutions" });
+  assert.equal(edit.status, 200, await edit.clone().text());
+  assert.equal(historical.calls.find(({ action }) => action === "update").data.jaladorNombre, "movil solutions");
+  const allowed = await historical.request("PATCH", "SEDE 1", { jaladorNombre: "STAND OPERATIVO" });
+  assert.equal(allowed.status, 200, await allowed.clone().text());
+  const blocked = await historical.request("PATCH", "SEDE 1", { jaladorNombre: "STAND DE INVENTARIO" });
+  assert.equal(blocked.status, 403);
+});
+
+test("los registros de supervisor y administrador conservan los jaladores del catálogo completo", async () => {
+  for (const session of [supervisor, administrator]) {
+    for (const method of ["POST", "PATCH"]) {
+      for (const jaladorNombre of restrictedJaladores.slice(0, 3)) {
+        const x = setup(session);
+        const response = await x.request(method, "SEDE 1", { jaladorNombre });
+        assert.equal(response.status, 200, await response.clone().text());
+        assert.ok(x.calls.some(({ action }) => action === (method === "POST" ? "create" : "update")));
+      }
+    }
+  }
 });

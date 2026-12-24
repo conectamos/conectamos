@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
-import { esRolAdmin, esRolAdministrativo } from "@/lib/access-control";
+import { esPerfilVendedor, esRolAdmin, esRolAdministrativo } from "@/lib/access-control";
 import {
   buscarRegistroPersonalVenta,
   claveNombrePersonalVenta,
@@ -10,6 +10,7 @@ import {
   normalizarTipoPersonalVenta,
   obtenerRegistroPersonalVentaPorId,
   obtenerCatalogoPersonalVenta,
+  obtenerClavesJaladoresExcluidosParaVendedor,
 } from "@/lib/ventas-personal";
 
 function esAdmin(rolNombre: string) {
@@ -49,6 +50,14 @@ export async function GET() {
     }
 
     const catalogo = await obtenerCatalogoPersonalVenta();
+
+    if (esPerfilVendedor(session.user.perfilTipo)) {
+      const excluidos = await obtenerClavesJaladoresExcluidosParaVendedor();
+      return NextResponse.json({
+        ...catalogo,
+        jaladores: catalogo.jaladores.filter(({ nombre }) => !excluidos.has(claveNombrePersonalVenta(nombre))),
+      });
+    }
 
     return NextResponse.json(catalogo);
   } catch (error) {

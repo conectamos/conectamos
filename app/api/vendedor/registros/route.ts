@@ -27,7 +27,7 @@ import {
   isFinserpayConsultaConfigured,
   obtenerCreditoFinserpayPorImei,
 } from "@/lib/finserpayconsulta";
-import { obtenerCatalogoPersonalVenta } from "@/lib/ventas-personal";
+import { claveNombrePersonalVenta, obtenerCatalogoPersonalVenta, obtenerClavesJaladoresExcluidosParaVendedor } from "@/lib/ventas-personal";
 import {
   normalizarCorreoRegistro,
   normalizarFechaIso,
@@ -51,6 +51,7 @@ import {
 
 const PUNTOS_VENTA_EXCLUIDOS = new Set(["VENTAS", "BODEGA PRINCIPAL"]);
 const PUNTO_VENTA_SOLO_INVENTARIO_ERROR = "Ese punto de venta no está disponible para registrar ventas";
+const JALADOR_SOLO_INVENTARIO_ERROR = "Este jalador no está disponible para registrar ventas";
 const LISTA_NEGRA_ERROR = "CEDULA REPORTADA POR FRAUDE";
 const REGISTRO_DUPLICADO_ERROR =
   "REGISTRO DUPLICADO: esta cedula e IMEI ya aparecen en el sistema. Revisa antes de crear otra venta.";
@@ -1284,6 +1285,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: payload.error }, { status: 400 });
     }
 
+    const esVendedor = esPerfilVendedor(access.session.perfilTipo);
+    const jaladorClave = esVendedor ? claveNombrePersonalVenta(payload.data.jaladorNombre) : "";
+    if (esVendedor && (await obtenerClavesJaladoresExcluidosParaVendedor()).has(jaladorClave)) {
+      return NextResponse.json({ error: JALADOR_SOLO_INVENTARIO_ERROR }, { status: 403 });
+    }
+
     const errorListaNegra = await validarDocumentoNoReportado(
       payload.data.documentoNumero,
       payload.data.plataformaCredito
@@ -1323,7 +1330,6 @@ export async function POST(req: Request) {
       );
     }
 
-    const esVendedor = esPerfilVendedor(access.session.perfilTipo);
     if (esVendedor && esSedeSoloInventarioParaVenta(sedeRegistro)) {
       return NextResponse.json({ error: PUNTO_VENTA_SOLO_INVENTARIO_ERROR }, { status: 403 });
     }
@@ -1361,6 +1367,9 @@ export async function POST(req: Request) {
           WHERE "id" = ${sedeRegistro.id} FOR SHARE
         `;
         if (!sedeActual || esSedeSoloInventarioParaVenta(sedeActual)) return null;
+        if ((await obtenerClavesJaladoresExcluidosParaVendedor(tx)).has(jaladorClave)) {
+          return { error: JALADOR_SOLO_INVENTARIO_ERROR };
+        }
       }
       return tx.registroVendedorVenta.create({
         data: {
@@ -1384,6 +1393,10 @@ export async function POST(req: Request) {
 
     if (!creado) {
       return NextResponse.json({ error: PUNTO_VENTA_SOLO_INVENTARIO_ERROR }, { status: 403 });
+    }
+
+    if ("error" in creado) {
+      return NextResponse.json({ error: creado.error }, { status: 403 });
     }
 
     await syncVendorRewardSnapshotForSale(creado.id).catch((error) => {
@@ -1445,6 +1458,7 @@ export async function PATCH(req: Request) {
       select: {
         id: true,
         sedeId: true,
+        jaladorNombre: true,
         asesorNombre: true,
         serialImei: true,
         estadoVentaRegistro: true,
@@ -1554,6 +1568,14 @@ export async function PATCH(req: Request) {
 
     if ("error" in payload) {
       return NextResponse.json({ error: payload.error }, { status: 400 });
+    }
+
+    if (esPerfilVendedor(access.session.perfilTipo)) {
+      const jaladorClave = claveNombrePersonalVenta(payload.data.jaladorNombre);
+      if (jaladorClave !== claveNombrePersonalVenta(existente.jaladorNombre) &&
+          (await obtenerClavesJaladoresExcluidosParaVendedor()).has(jaladorClave)) {
+        return NextResponse.json({ error: JALADOR_SOLO_INVENTARIO_ERROR }, { status: 403 });
+      }
     }
 
     const errorListaNegra = await validarDocumentoNoReportado(

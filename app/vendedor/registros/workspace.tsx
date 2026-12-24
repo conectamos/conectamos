@@ -332,6 +332,21 @@ function createEmptyFinanciera(): FinancialFormState {
   };
 }
 
+function obtenerOpcionesJaladores(
+  jaladores: JaladorOption[],
+  jaladorHistorico?: string | null
+): string[] {
+  const nombres = jaladores.map((jalador) => jalador.nombre);
+  if (jaladorHistorico?.trim() && !nombres.includes(jaladorHistorico)) {
+    nombres.push(jaladorHistorico);
+  }
+  return nombres;
+}
+
+function esJaladorSeleccionable(nombre: string, opciones: string[], hayCatalogo: boolean) {
+  return nombre.trim().length > 0 && (!hayCatalogo || opciones.includes(nombre));
+}
+
 function esPuntoVentaPermitido(
   sede: Pick<SedeOption, "nombre" | "activa" | "soloInventarioPorCobrar">,
   session: Pick<SessionProps, "perfilTipo">
@@ -1262,6 +1277,7 @@ export default function VendedorRegistroWorkspace({
   const cedulaFrenteInputRef = useRef<HTMLInputElement | null>(null);
   const cedulaReversoInputRef = useRef<HTMLInputElement | null>(null);
   const registroEditandoConvertido = esRegistroConvertido(registroEditando);
+  const opcionesJaladores = obtenerOpcionesJaladores(jaladores, registroEditando?.jaladorNombre);
   const listaNegraBloqueante = esServicioFinanciera(form.servicio)
     ? listaNegraAlerta
     : null;
@@ -1393,9 +1409,16 @@ export default function VendedorRegistroWorkspace({
         if (catalogoRes.ok) {
           const catalogo = catalogoData as Partial<CatalogoPersonalResponse>;
 
-          setJaladores(
-            Array.isArray(catalogo.jaladores) ? catalogo.jaladores : []
-          );
+          const jaladoresDisponibles = Array.isArray(catalogo.jaladores) ? catalogo.jaladores : [];
+          setJaladores(jaladoresDisponibles);
+          if (!edicionDesdeRuta && jaladoresDisponibles.length > 0) {
+            const nombres = obtenerOpcionesJaladores(jaladoresDisponibles);
+            setForm((current) =>
+              !current.jaladorNombre || nombres.includes(current.jaladorNombre)
+                ? current
+                : { ...current, jaladorNombre: "" }
+            );
+          }
           setFinancierasCatalogo(
             Array.isArray(catalogo.financieras) ? catalogo.financieras : []
           );
@@ -3305,7 +3328,9 @@ export default function VendedorRegistroWorkspace({
         }
       }
 
-      requerido("jaladorNombre", "Selecciona el jalador");
+      if (!esJaladorSeleccionable(form.jaladorNombre, opcionesJaladores, jaladores.length > 0)) {
+        errores.jaladorNombre = "Selecciona el jalador";
+      }
       requerido("observacion", "La observacion es obligatoria");
     }
 
@@ -3505,7 +3530,9 @@ export default function VendedorRegistroWorkspace({
         return "Debes adjuntar foto de cedula por ambos lados o marcar que el cliente no trae cedula";
       }
     }
-    if (!isTextFilled(form.jaladorNombre)) return "Debes seleccionar el jalador";
+    if (!esJaladorSeleccionable(form.jaladorNombre, opcionesJaladores, jaladores.length > 0)) {
+      return "Debes seleccionar el jalador";
+    }
     if (!isTextFilled(form.observacion)) return "La observacion es obligatoria";
     if (!form.firmaClienteDataUrl) {
       return "Debes capturar la firma digital del cliente";
@@ -6141,15 +6168,15 @@ export default function VendedorRegistroWorkspace({
                   <label className={fieldLabelClass}>
                     Jalador
                     <select
-                      value={form.jaladorNombre}
+                      value={opcionesJaladores.includes(form.jaladorNombre) ? form.jaladorNombre : ""}
                       disabled={registroEditandoConvertido}
                       onChange={(event) => setField("jaladorNombre", event.target.value)}
                       className={inputClass(registroEditandoConvertido)}
                     >
                       <option value="">Selecciona un jalador</option>
-                      {jaladores.map((item) => (
-                        <option key={item.id} value={item.nombre}>
-                          {item.nombre}
+                      {opcionesJaladores.map((nombre) => (
+                        <option key={nombre} value={nombre}>
+                          {nombre}
                         </option>
                       ))}
                     </select>

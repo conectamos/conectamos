@@ -25,6 +25,7 @@ function workspaceSaleHelpers() {
   const names = [
     'esPuntoVentaPermitido', 'obtenerPuntosVentaPermitidos', 'obtenerSedeSesion',
     'obtenerPuntoVentaPredeterminado', 'createEmptyFinanciera', 'createInitialState',
+    'obtenerOpcionesJaladores', 'esJaladorSeleccionable',
   ];
   const declarations = names.map(name => {
     const declaration = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
@@ -165,4 +166,31 @@ test('formulario no usa como valor inicial una sede restringida y conserva el or
   for (const perfilTipo of ['ADMINISTRADOR', 'SUPERVISOR_TIENDA']) {
     assert.equal(helpers.createInitialState({ perfilTipo, sedeNombre: 'STAND DE INVENTARIO' }, catalogoVenta).puntoVenta, 'STAND DE INVENTARIO');
   }
+});
+
+test('lista de jaladores solo agrega el valor histórico de la venta y mantiene el catálogo recibido', () => {
+  const helpers = workspaceSaleHelpers();
+  const jaladores = [
+    { id: 3, nombre: 'Persona QA' }, { id: 7, nombre: 'STAND OPERATIVO' },
+  ];
+  const options = (registroEditando) => readVariable(workspacePath, 'opcionesJaladores', {
+    ...helpers, jaladores, registroEditando, form: { jaladorNombre: 'STAND DE INVENTARIO' },
+  });
+  const visible = ['Persona QA', 'STAND OPERATIVO'];
+  const initial = options(null);
+  assert.deepEqual(initial, visible);
+  assert.equal(helpers.esJaladorSeleccionable('STAND DE INVENTARIO', initial, true), false);
+  assert.equal(helpers.esJaladorSeleccionable('MOVIL SOLUTIONS', initial, true), false);
+  assert.equal(helpers.esJaladorSeleccionable('STAND OPERATIVO', initial, true), true);
+
+  const historical = options({ jaladorNombre: 'MOVIL SOLUTIONS' });
+  assert.deepEqual(historical, [...visible, 'MOVIL SOLUTIONS']);
+  assert.equal(helpers.esJaladorSeleccionable('MOVIL SOLUTIONS', historical, true), true);
+  assert.equal(helpers.esJaladorSeleccionable('STAND DE INVENTARIO', historical, true), false);
+  assert.deepEqual(options({ jaladorNombre: 'STAND OPERATIVO' }), visible);
+  assert.deepEqual(options(null), visible);
+
+  assert.deepEqual(helpers.obtenerOpcionesJaladores([], null), []);
+  assert.equal(helpers.esJaladorSeleccionable('Persona QA', [], false), true);
+  assert.equal(helpers.esJaladorSeleccionable(' ', [], false), false);
 });

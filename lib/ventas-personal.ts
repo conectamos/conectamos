@@ -69,6 +69,18 @@ export function claveNombrePersonalVenta(valor: unknown) {
   return claveFinanciera(valor);
 }
 
+export async function obtenerClavesJaladoresExcluidosParaVendedor(db: Pick<typeof prisma, "sede"> = prisma) {
+  const sedesSoloInventario = await db.sede.findMany({
+    where: { soloInventarioPorCobrar: true },
+    select: { nombre: true },
+  });
+
+  return new Set([
+    claveNombrePersonalVenta("MOVIL SOLUTIONS"),
+    ...sedesSoloInventario.map(({ nombre }) => claveNombrePersonalVenta(nombre)),
+  ]);
+}
+
 export async function obtenerCatalogoPersonalVenta() {
   const registros = await consultarRegistrosCatalogo();
 
