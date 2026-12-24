@@ -11,6 +11,7 @@ export default async function VendedorRegistrosPage() {
       session={{
         nombre: session.nombre,
         sedeNombre: session.sedeNombre ?? "Tu sede",
+        sedeSoloInventarioPorCobrar: session.sedeSoloInventarioPorCobrar,
         perfilNombre: session.perfilNombre ?? session.nombre,
         perfilTipo: session.perfilTipo ?? "",
         perfilTipoLabel: session.perfilTipoLabel ?? session.rolNombre ?? "Vendedor",

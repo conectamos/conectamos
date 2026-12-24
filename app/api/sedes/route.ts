@@ -19,6 +19,7 @@ export async function GET() {
         id: true,
         nombre: true,
         activa: true,
+        soloInventarioPorCobrar: true,
       },
       orderBy: ORDEN_CATALOGO_SEDES,
     });

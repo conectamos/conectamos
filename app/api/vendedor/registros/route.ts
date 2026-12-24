@@ -5,6 +5,7 @@ import {
   esPerfilAdministrativo,
   esPerfilAuditor,
   esPerfilRegistroVenta,
+  esPerfilVendedor,
   esRolAdministrativo,
   esRolAuditor,
   puedeAccederPanelVendedor,
@@ -14,6 +15,7 @@ import { EntidadOperativaInactivaError, validarPerfilActivoOperacion, validarSed
 import { buscarEquipoRegistroVentaPorImei } from "@/lib/vendor-sale-inventory";
 import { buscarDocumentoListaNegra } from "@/lib/vendor-blacklist";
 import { normalizarTipoProducto } from "@/lib/product-types";
+import { esSedeSoloInventarioParaVenta } from "@/lib/sedes";
 import {
   isPayJoyRetailConfigured,
   obtenerCreditoPayJoyPorImei,
@@ -48,6 +50,7 @@ import {
 } from "@/lib/vendor-sale-service";
 
 const PUNTOS_VENTA_EXCLUIDOS = new Set(["VENTAS", "BODEGA PRINCIPAL"]);
+const PUNTO_VENTA_SOLO_INVENTARIO_ERROR = "Ese punto de venta no está disponible para registrar ventas";
 const LISTA_NEGRA_ERROR = "CEDULA REPORTADA POR FRAUDE";
 const REGISTRO_DUPLICADO_ERROR =
   "REGISTRO DUPLICADO: esta cedula e IMEI ya aparecen en el sistema. Revisa antes de crear otra venta.";
@@ -1309,6 +1312,7 @@ export async function POST(req: Request) {
       select: {
         id: true,
         nombre: true,
+        soloInventarioPorCobrar: true,
       },
     });
 
@@ -1317,6 +1321,11 @@ export async function POST(req: Request) {
         { error: "Debes seleccionar un punto de venta valido" },
         { status: 400 }
       );
+    }
+
+    const esVendedor = esPerfilVendedor(access.session.perfilTipo);
+    if (esVendedor && esSedeSoloInventarioParaVenta(sedeRegistro)) {
+      return NextResponse.json({ error: PUNTO_VENTA_SOLO_INVENTARIO_ERROR }, { status: 403 });
     }
 
     const equipoValidado = await validarEquipoExistenteParaRegistro({
@@ -1346,6 +1355,13 @@ export async function POST(req: Request) {
     const creado = await prisma.$transaction(async (tx) => {
       await validarSedesActivasOperacion(tx, [access.session.sedeId, sedeRegistro.id]);
       await validarPerfilActivoOperacion(tx, perfilId);
+      if (esVendedor) {
+        const [sedeActual] = await tx.$queryRaw<Array<{ nombre: string; soloInventarioPorCobrar: boolean }>>`
+          SELECT "nombre", "soloInventarioPorCobrar" FROM "Sede"
+          WHERE "id" = ${sedeRegistro.id} FOR SHARE
+        `;
+        if (!sedeActual || esSedeSoloInventarioParaVenta(sedeActual)) return null;
+      }
       return tx.registroVendedorVenta.create({
         data: {
           perfilVendedorId: perfilId,
@@ -1365,6 +1381,10 @@ export async function POST(req: Request) {
         },
       });
     });
+
+    if (!creado) {
+      return NextResponse.json({ error: PUNTO_VENTA_SOLO_INVENTARIO_ERROR }, { status: 403 });
+    }
 
     await syncVendorRewardSnapshotForSale(creado.id).catch((error) => {
       console.error("ERROR SYNC BOLSA GANANCIA:", error);
@@ -1424,6 +1444,7 @@ export async function PATCH(req: Request) {
       },
       select: {
         id: true,
+        sedeId: true,
         asesorNombre: true,
         serialImei: true,
         estadoVentaRegistro: true,
@@ -1564,6 +1585,7 @@ export async function PATCH(req: Request) {
       select: {
         id: true,
         nombre: true,
+        soloInventarioPorCobrar: true,
       },
     });
 
@@ -1572,6 +1594,10 @@ export async function PATCH(req: Request) {
         { error: "Debes seleccionar un punto de venta valido" },
         { status: 400 }
       );
+    }
+
+    if (esPerfilVendedor(access.session.perfilTipo) && sedeRegistro.id !== existente.sedeId && esSedeSoloInventarioParaVenta(sedeRegistro)) {
+      return NextResponse.json({ error: PUNTO_VENTA_SOLO_INVENTARIO_ERROR }, { status: 403 });
     }
 
     const equipoValidado = await validarEquipoExistenteParaRegistro({

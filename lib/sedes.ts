@@ -23,6 +23,13 @@ export function esSedeStand(nombre: string | null | undefined) {
   return normalizarNombreSede(nombre).includes("STAND");
 }
 
+export function esSedeSoloInventarioParaVenta(sede: {
+  nombre: string | null | undefined;
+  soloInventarioPorCobrar?: boolean | null;
+}) {
+  return sede.soloInventarioPorCobrar === true || normalizarNombreSede(sede.nombre) === "MOVIL SOLUTIONS";
+}
+
 export function esSedeVisibleEnRadarSupervisor(nombre: string | null | undefined) {
   const sede = normalizarNombreSede(nombre);
 

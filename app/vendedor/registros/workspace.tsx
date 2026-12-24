@@ -28,6 +28,8 @@ import {
   esServicioContadoRegistro as esServicioContado,
 } from "@/lib/vendor-sale-service";
 import { TIPOS_PRODUCTO } from "@/lib/product-types";
+import { esPerfilVendedor } from "@/lib/access-control";
+import { esSedeSoloInventarioParaVenta } from "@/lib/sedes";
 import {
   DashboardSidebar,
   type NavigationItem,
@@ -38,6 +40,7 @@ import type { RegistroVendedorDetalle } from "./types";
 type SessionProps = {
   nombre: string;
   sedeNombre: string;
+  sedeSoloInventarioPorCobrar?: boolean;
   perfilNombre: string;
   perfilTipo: string;
   perfilTipoLabel: string;
@@ -77,6 +80,7 @@ type SedeOption = {
   id: number;
   nombre: string;
   activa?: boolean;
+  soloInventarioPorCobrar?: boolean | null;
 };
 
 type ListaNegraAlerta = {
@@ -328,15 +332,46 @@ function createEmptyFinanciera(): FinancialFormState {
   };
 }
 
-function createInitialState(session: SessionProps): FormState {
+function esPuntoVentaPermitido(
+  sede: Pick<SedeOption, "nombre" | "activa" | "soloInventarioPorCobrar">,
+  session: Pick<SessionProps, "perfilTipo">
+) {
+  const nombre = String(sede.nombre || "").trim();
+  return nombre.length > 0 &&
+    sede.activa !== false &&
+    !PUNTOS_VENTA_EXCLUIDOS.has(nombre.toUpperCase()) &&
+    (!esPerfilVendedor(session.perfilTipo) || !esSedeSoloInventarioParaVenta(sede));
+}
+
+function obtenerPuntosVentaPermitidos(sedes: SedeOption[], session: Pick<SessionProps, "perfilTipo">) {
+  return sedes.filter((sede) => esPuntoVentaPermitido(sede, session))
+    .map(({ id, nombre }) => ({ id, nombre: String(nombre || "").trim() }));
+}
+
+function obtenerSedeSesion(sedes: SedeOption[], session: SessionProps) {
+  const nombre = String(session.sedeNombre || "").trim();
+  return sedes.find((sede) => String(sede.nombre || "").trim().toUpperCase() === nombre.toUpperCase()) ?? {
+    nombre,
+    soloInventarioPorCobrar: session.sedeSoloInventarioPorCobrar,
+  };
+}
+
+function obtenerPuntoVentaPredeterminado(sedes: SedeOption[]) {
+  // The display order is configurable. Keep the existing fallback for unassigned sales.
+  return sedes.reduce<SedeOption | null>(
+    (primera, sede) => !primera || sede.id < primera.id ? sede : primera,
+    null
+  )?.nombre || "";
+}
+
+function createInitialState(session: SessionProps, sedes: SedeOption[] = []): FormState {
+  const sedeSesion = obtenerSedeSesion(sedes, session);
   return {
     servicio: "",
     ciudad: "",
-    puntoVenta: PUNTOS_VENTA_EXCLUIDOS.has(
-      String(session.sedeNombre || "").trim().toUpperCase()
-    )
-      ? ""
-      : session.sedeNombre,
+    puntoVenta: esPuntoVentaPermitido(sedeSesion, session)
+      ? sedeSesion.nombre.trim()
+      : obtenerPuntoVentaPredeterminado(obtenerPuntosVentaPermitidos(sedes, session)),
     clienteNombre: "",
     tipoDocumento: "CC",
     documentoNumero: "",
@@ -1285,16 +1320,20 @@ export default function VendedorRegistroWorkspace({
     financieraDraftRef.current = null;
     tipoDocumentoContadoRef.current = null;
     setForm((current) => {
+      const inicial = createInitialState(session, sedes);
       if (preservarContexto) {
+        const conservarPuntoVenta = current.puntoVenta === inicial.puntoVenta ||
+          obtenerPuntosVentaPermitidos(sedes, session).some(({ nombre }) => nombre === current.puntoVenta);
+
         return {
-          ...createInitialState(session),
+          ...inicial,
           ciudad: current.ciudad,
-          puntoVenta: current.puntoVenta,
+          puntoVenta: conservarPuntoVenta ? current.puntoVenta : inicial.puntoVenta,
           asesorNombre: current.asesorNombre,
         };
       }
 
-      return createInitialState(session);
+      return inicial;
     });
     router.replace("/vendedor/registros", { scroll: false });
   };
@@ -1337,19 +1376,8 @@ export default function VendedorRegistroWorkspace({
 
         if (sedesRes.ok && Array.isArray(sedesData)) {
           setSedes(sedesData);
-          const puntosVentaPermitidos = (sedesData as SedeOption[])
-            .filter((sede) => sede.activa !== false)
-            .map(({ id, nombre }) => ({ id, nombre: String(nombre || "").trim() }))
-            .filter(
-              ({ nombre }) =>
-                nombre.length > 0 &&
-                !PUNTOS_VENTA_EXCLUIDOS.has(nombre.toUpperCase())
-            );
-          // The display order is configurable. Keep the existing fallback for unassigned sales.
-          const sedePredeterminada = puntosVentaPermitidos.reduce<SedeOption | null>(
-            (primera, sede) => !primera || sede.id < primera.id ? sede : primera,
-            null
-          );
+          const puntosVentaPermitidos = obtenerPuntosVentaPermitidos(sedesData, { perfilTipo: session.perfilTipo });
+          const puntoVentaPredeterminado = obtenerPuntoVentaPredeterminado(puntosVentaPermitidos);
 
           setForm((current) => ({
             ...current,
@@ -1358,7 +1386,7 @@ export default function VendedorRegistroWorkspace({
               (edicionDesdeRuta || puntosVentaPermitidos.some(({ nombre }) => nombre === current.puntoVenta)) &&
               !PUNTOS_VENTA_EXCLUIDOS.has(current.puntoVenta.toUpperCase())
                 ? current.puntoVenta
-                : sedePredeterminada?.nombre || "",
+                : puntoVentaPredeterminado,
           }));
         }
 
@@ -1389,7 +1417,7 @@ export default function VendedorRegistroWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [session.sedeNombre, edicionDesdeRuta]);
+  }, [session.sedeNombre, session.sedeSoloInventarioPorCobrar, session.perfilTipo, edicionDesdeRuta]);
 
   useEffect(() => {
     const documento = onlyDigits(form.documentoNumero, 15);
@@ -3083,7 +3111,9 @@ export default function VendedorRegistroWorkspace({
 
     if (paso === 1 && !registroEditandoConvertido) {
       requerido("ciudad", "La ciudad es obligatoria");
-      requerido("puntoVenta", "Selecciona el punto de venta");
+      if (!puntosVenta.includes(form.puntoVenta)) {
+        errores.puntoVenta = "Selecciona el punto de venta";
+      }
       requerido("servicio", "Selecciona contado o financiada");
 
       if (form.serialImei.length !== 15) {
@@ -3333,7 +3363,7 @@ export default function VendedorRegistroWorkspace({
     }
 
     if (!isTextFilled(form.ciudad)) return "La ciudad es obligatoria";
-    if (!isTextFilled(form.puntoVenta)) return "Debes seleccionar el punto de venta";
+    if (!puntosVenta.includes(form.puntoVenta)) return "Debes seleccionar el punto de venta";
     if (!isTextFilled(form.clienteNombre)) return "El nombre del cliente es obligatorio";
     if (!isTextFilled(form.tipoDocumento)) return "Debes seleccionar el tipo de documento";
     if (!isTextFilled(form.documentoNumero)) return "El documento del cliente es obligatorio";
@@ -3629,8 +3659,8 @@ export default function VendedorRegistroWorkspace({
   const puntosVenta = Array.from(
     new Map(
       [
-        ...sedes.filter((sede) => sede.activa !== false).map((item) => item.nombre),
-        ...(sedes.some((sede) => sede.nombre === session.sedeNombre && sede.activa === false) ? [] : [session.sedeNombre]),
+        ...obtenerPuntosVentaPermitidos(sedes, session).map((item) => item.nombre),
+        ...(esPuntoVentaPermitido(obtenerSedeSesion(sedes, session), session) ? [session.sedeNombre] : []),
         ...(registroEditando?.puntoVenta ? [registroEditando.puntoVenta] : []),
       ]
         .map((nombre) => String(nombre || "").trim())
@@ -4331,7 +4361,7 @@ export default function VendedorRegistroWorkspace({
                 <label className={fieldLabelClass}>
                   Punto de venta
                   <select
-                    value={form.puntoVenta}
+                    value={puntosVenta.includes(form.puntoVenta) ? form.puntoVenta : ""}
                     disabled={registroEditandoConvertido}
                     onChange={(event) => {
                       const puntoVenta = event.target.value;
@@ -4342,6 +4372,7 @@ export default function VendedorRegistroWorkspace({
                     }}
                     className={inputClass(registroEditandoConvertido)}
                   >
+                    <option value="" disabled>Selecciona el punto de venta</option>
                     {puntosVenta.map((item) => (
                       <option key={item} value={item}>
                         {item}
@@ -6223,7 +6254,7 @@ export default function VendedorRegistroWorkspace({
                 <h2 className="text-xl font-black tracking-tight">Resumen de la venta</h2>
                 <div className="mt-5 flex items-center justify-between gap-3">
                   <p className="text-xl font-black">
-                    {form.puntoVenta || session.sedeNombre || "Sin seleccionar"}
+                    {puntosVenta.includes(form.puntoVenta) ? form.puntoVenta : "Sin seleccionar"}
                   </p>
                   <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-700">
                     <span className="h-2 w-2 rounded-full bg-amber-500" />
