@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import prisma from "@/lib/prisma";
 import { CrmError } from "./crm-core";
 import { getMetaAttentionScope } from "./crm-meta";
@@ -13,17 +14,33 @@ type ProjectionRow={id:string;version:number;status:string;lastInboundAt:Date|st
   inboundId:string|null;inboundAt:Date|string|null;inboundText:string|null;inboundWamid:string|null;hasAttachment:boolean|null;
   outboundId:string|null;outboundAt:Date|string|null;outboundStatus:string|null;outboundRequestId:string|null;hold:boolean};
 export type PilotSlot={conversationId:string;version:number;messageId:string|null;at:string|null;text:string;canReply:boolean;windowExpiresAt:string|null;
-  lastOutboundMessageId:string|null;lastOutboundAt:string|null;deliveryStatus?:string;lastOutboundRequestId?:string|null};
+  lastOutboundMessageId:string|null;lastOutboundAt:string|null;deliveryStatus?:string;lastOutboundRequestId?:string|null;
+  dailyLimit?:number;dailyRemaining?:number};
 
 const iso=(date:Date|string|null)=>date?new Date(date).toISOString():null;
 function bogotaDayStart(now:Date) { return `${new Date(now.getTime()-5*3600000).toISOString().slice(0,10)}T05:00:00.000Z`; }
 
-export async function pilotQuotaAvailable(db:CrmDb,conversationId:string,now:Date,excludeReplyId:string|null=null,lock=false):Promise<boolean>{
+// Owner-authorized continuation of one existing conversation. The private
+// binding never comes from a request. The exception expires at midnight Bogotá.
+export function pilotCustomerDailyLimit(conversationId:string,now:Date):number {
+  const day=bogotaDayStart(now).slice(0,10);
+  const binding=process.env.MOVIL_PILOT_DAY_EXTENSION_SHA256;
+  if(day!=="2026-12-25"||!binding||!/^[a-f0-9]{64}$/.test(binding))return PILOT_CUSTOMER_DAILY_LIMIT;
+  const key=createHash("sha256").update(day+":"+conversationId.toLowerCase()).digest("hex");
+  return key===binding?18:PILOT_CUSTOMER_DAILY_LIMIT;
+}
+
+async function pilotQuotaRemaining(db:CrmDb,conversationId:string,now:Date,excludeReplyId:string|null,lock:boolean):Promise<number>{
   if(lock)await db.$queryRawUnsafe(`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended($1::text,0::bigint))`,PILOT_ACTOR_KEY);
   const [row]=await db.$queryRawUnsafe<{total:number;customer:number}[]>(`SELECT count(*)::integer AS total,count(*) FILTER(WHERE "conversationId"=$2::uuid)::integer AS customer
     FROM "CrmReply" WHERE "actorKey"=$1 AND ("createdAt">=$3::timestamptz OR "sendStartedAt">=$3::timestamptz)
     AND ($4::uuid IS NULL OR id<>$4::uuid)`,PILOT_ACTOR_KEY,conversationId,bogotaDayStart(now),excludeReplyId);
-  return Number(row?.customer??0)<PILOT_CUSTOMER_DAILY_LIMIT&&Number(row?.total??0)<PILOT_GLOBAL_DAILY_LIMIT;
+  if(!row||!Number.isSafeInteger(row.customer)||!Number.isSafeInteger(row.total)||row.customer<0||row.total<row.customer)return 0;
+  return Math.max(0,Math.min(pilotCustomerDailyLimit(conversationId,now)-row.customer,PILOT_GLOBAL_DAILY_LIMIT-row.total));
+}
+
+export async function pilotQuotaAvailable(db:CrmDb,conversationId:string,now:Date,excludeReplyId:string|null=null,lock=false):Promise<boolean>{
+  return await pilotQuotaRemaining(db,conversationId,now,excludeReplyId,lock)>0;
 }
 
 /** Reads only one pre-authorized conversation and post-activation inbound text. */
@@ -53,8 +70,12 @@ async function readSlot(db:CrmDb,conversationId:string,config:PilotConfig,now:Da
   const eligible=Boolean(row.inboundId&&row.inboundWamid&&inbound&&row.inboundText?.trim()&&row.inboundText.length<=1500&&!row.hasAttachment&&!row.hold&&row.status!=="closed"&&
     !config.paused.includes(conversationId)&&expiry&&expiry.getTime()>now.getTime()+PILOT_WINDOW_MARGIN_MS&&age>=0&&
     (!outbound||Date.parse(outbound)<Date.parse(inbound)));
-  const canReply=eligible&&await pilotQuotaAvailable(db,conversationId,now,excludedReplyId,lockQuota);
+  const dailyLimit=pilotCustomerDailyLimit(conversationId,now);
+  const showAllowance=!lockQuota&&dailyLimit>PILOT_CUSTOMER_DAILY_LIMIT;
+  const dailyRemaining=eligible||showAllowance?await pilotQuotaRemaining(db,conversationId,now,excludedReplyId,lockQuota):0;
+  const canReply=eligible&&dailyRemaining>0;
   return {conversationId,version:row.version,messageId:row.inboundId,at:inbound,text:canReply?(row.inboundText||""):"",canReply,
+    ...(showAllowance?{dailyLimit,dailyRemaining}:{}),
     windowExpiresAt:expiry?.toISOString()??null,lastOutboundMessageId:row.outboundId,lastOutboundAt:outbound,
     ...(row.outboundStatus?{deliveryStatus:row.outboundStatus}:{}),lastOutboundRequestId:row.outboundRequestId??null};
 }

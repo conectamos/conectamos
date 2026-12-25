@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
+import { PGlite } from "@electric-sql/pglite";
 import { adapter, fixture, root, scope } from "./crm-test-helpers.mjs";
 
 const jiti=createJiti(import.meta.url,{alias:{"@":root,"server-only":path.join(root,"node_modules/next/dist/compiled/server-only/empty.js")}});
 const auth=await jiti.import("../lib/crm-pilot-auth.ts");
-const {readPilotSlots,pilotQuotaAvailable}=await jiti.import("../lib/crm-pilot-inbound.ts");
+const {readPilotSlots,pilotQuotaAvailable,pilotCustomerDailyLimit}=await jiti.import("../lib/crm-pilot-inbound.ts");
 const {createCrmStore}=await jiti.import("../lib/crm-storage.ts");
 const token="b".repeat(64);
 const request=(secret=token)=>new Request("https://conectamos.app/api/movil-ai-pilot",{headers:{authorization:`Bearer ${secret}`}});
@@ -18,6 +19,110 @@ function envFor(ids,now=new Date()) { return {MOVIL_PILOT_ENABLED:"true",MOVIL_P
 function setEnv(t,env) { const previous=Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
   t.after(()=>{for(const [key,value] of Object.entries(previous))if(value===undefined)delete process.env[key];else process.env[key]=value;});
   Object.assign(process.env,env); }
+
+const extensionFor=id=>createHash("sha256").update("2026-12-25:"+id.toLowerCase()).digest("hex");
+
+test("daily exception matches one canonical conversation only on December 25 in Bogotá",t=>{
+  const id=randomUUID(),start=new Date("2026-12-25T05:00:00.000Z"),end=new Date("2026-12-26T05:00:00.000Z");
+  setEnv(t,{MOVIL_PILOT_DAY_EXTENSION_SHA256:""});
+  delete process.env.MOVIL_PILOT_DAY_EXTENSION_SHA256;
+  assert.equal(pilotCustomerDailyLimit(id,start),10);
+  for(const invalid of ["",id,extensionFor(id).slice(0,63),"x".repeat(64),extensionFor(randomUUID())]){
+    process.env.MOVIL_PILOT_DAY_EXTENSION_SHA256=invalid;
+    assert.equal(pilotCustomerDailyLimit(id,start),10);
+  }
+  process.env.MOVIL_PILOT_DAY_EXTENSION_SHA256=extensionFor(id);
+  assert.equal(pilotCustomerDailyLimit(id,new Date(+start-1)),10);
+  assert.equal(pilotCustomerDailyLimit(id,start),18);
+  assert.equal(pilotCustomerDailyLimit(id.toUpperCase(),new Date(+end-1)),18);
+  assert.equal(pilotCustomerDailyLimit(randomUUID(),start),10);
+  assert.equal(pilotCustomerDailyLimit(id,end),10);
+});
+
+test("daily quota keeps the 10/18 and global 50 boundaries, locks and excludes just the current reply",async t=>{
+  const selected=randomUUID(),other=randomUUID(),now=new Date("2026-12-26T01:00:00.000Z");
+  setEnv(t,{MOVIL_PILOT_DAY_EXTENSION_SHA256:extensionFor(selected)});
+  const sql=new PGlite();
+  t.after(()=>sql.close());
+  await sql.exec(`CREATE TABLE "CrmReply"(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"actorKey" text,
+    "conversationId" uuid,"createdAt" timestamptz,"sendStartedAt" timestamptz)`);
+  const add=async(id,count,actor=auth.PILOT_ACTOR_KEY,created=now,sent=null)=>
+    (await sql.query(`INSERT INTO "CrmReply" ("actorKey","conversationId","createdAt","sendStartedAt")
+      SELECT $1,$2,$3,$4 FROM generate_series(1,$5::integer) RETURNING id`,[actor,id,created,sent,count])).rows[0].id;
+  const queries=[],db={$queryRawUnsafe:async(query,...args)=>{
+    queries.push(query);
+    return (await sql.query(query,args)).rows;
+  }};
+  const yesterday=new Date("2026-12-25T04:59:59.999Z");
+  await add(other,9);
+  await add(other,1,"human");
+  await add(other,1,auth.PILOT_ACTOR_KEY,yesterday);
+  assert.equal(await pilotQuotaAvailable(db,other,now),true);
+  const tenth=await add(other,1,auth.PILOT_ACTOR_KEY,yesterday,now);
+  assert.equal(await pilotQuotaAvailable(db,other,now),false);
+  await add(selected,10);
+  assert.equal(await pilotQuotaAvailable(db,selected,now),true);
+  await add(selected,7);
+  assert.equal(await pilotQuotaAvailable(db,selected,now),true);
+  const last=await add(selected,1);
+  assert.equal(await pilotQuotaAvailable(db,selected,now),false);
+  assert.equal(await pilotQuotaAvailable(db,selected,now,tenth),false);
+  queries.length=0;
+  assert.equal(await pilotQuotaAvailable(db,selected,now,last,true),true);
+  assert.match(queries[0],/pg_advisory_xact_lock/);
+  assert.match(queries[1],/FROM "CrmReply"/);
+  const third=randomUUID();
+  await add(third,1);
+  await add(randomUUID(),10);
+  await add(randomUUID(),10);
+  assert.equal(await pilotQuotaAvailable(db,third,now),true);
+  await add(third,1);
+  assert.equal(await pilotQuotaAvailable(db,third,now),false);
+});
+
+test("slot projection reports the extended balance even without an eligible inbound and keeps held text private",async t=>{
+  const ids=Array.from({length:5},()=>randomUUID()),now=new Date("2026-12-25T19:00:00.000Z");
+  setEnv(t,{...envFor(ids,now),MOVIL_PILOT_DAY_EXTENSION_SHA256:extensionFor(ids[0]),MOVIL_PILOT_PAUSED_CONVERSATIONS:""});
+  const config=auth.readPilotConfig(now);
+  const messageId=randomUUID();
+  let customer=10,total=25,inbound=false,hold=false;
+  const db={$queryRawUnsafe:async(query,id)=>{
+    if(query.includes('FROM "CrmConversation"'))return [{id,version:2,status:"open",lastInboundAt:now,hold,
+      inboundId:inbound?messageId:null,inboundAt:inbound?now:null,inboundWamid:inbound?"wamid.fixture":null,
+      inboundText:"Consulta ficticia",outboundId:null,outboundAt:null}];
+    assert.match(query,/FROM "CrmReply"/);
+    return [{total,customer}];
+  }};
+  const read=async()=>(await readPilotSlots(config,now,db)).find(slot=>slot.conversationId===ids[0]);
+  const empty=await read();
+  assert.equal(empty.canReply,false);
+  assert.equal(empty.dailyLimit,18);
+  assert.equal(empty.dailyRemaining,8);
+  assert.equal(empty.text,"");
+  inbound=true;
+  const slots=await readPilotSlots(config,now,db);
+  assert.deepEqual(slots.filter(slot=>slot.canReply).map(slot=>slot.conversationId),[ids[0]]);
+  assert.ok(slots.filter(slot=>slot.conversationId!==ids[0]).every(slot=>!("dailyLimit" in slot)&&!("dailyRemaining" in slot)));
+  hold=true;
+  const held=await read();
+  assert.equal(held.canReply,false);
+  assert.equal(held.text,"");
+  assert.equal(held.dailyRemaining,8);
+  hold=false;
+  customer=18;
+  const exhausted=await read();
+  assert.equal(exhausted.dailyRemaining,0);
+  assert.equal(exhausted.canReply,false);
+  assert.equal(exhausted.text,"");
+  customer=10;
+  total=49;
+  assert.equal((await read()).dailyRemaining,1);
+  total=50;
+  assert.equal((await read()).dailyRemaining,0);
+  assert.equal((await read()).canReply,false);
+  total=9;
+  assert.equal((await read()).canReply,false);
+});
 
 test("pilot authentication fails closed and strict configuration/intent only permits selected UUIDs",()=>{
   const ids=Array.from({length:5},()=>randomUUID()),now=new Date(),env=envFor(ids,now);
