@@ -21,20 +21,21 @@ const {signMfinDelivery,verifyMfinDelivery}=await jiti.import('../lib/crm-financ
 const {createMetaAttentionAdapter}=await jiti.import('../lib/crm-meta.ts');
 const {ingestNativeReuseBatch}=await jiti.import('../lib/crm-financial-webhook.ts');
 const {readPilotConfig,createPilotActor,pilotIntent,PILOT_ACTOR_KEY}=await jiti.import('../lib/crm-pilot-auth.ts');
-const {assertPilotMaySend}=await jiti.import('../lib/crm-pilot-inbound.ts');
+const {assertPilotMaySend,pilotQuotaRemaining}=await jiti.import('../lib/crm-pilot-inbound.ts');
 const {createCrmStore}=await jiti.import('../lib/crm-storage.ts');
 const legacyFlags=['CRM_FINANCIAL_CAPTURE_ENABLED','CRM_FINANCIAL_INSTALLATION_APPROVED','CRM_FINANCIAL_INSTITUTIONAL_APPROVED','CRM_FINANCIAL_PRIVACY_APPROVED','CRM_FINANCIAL_DISPATCH_APPROVED','CRM_FINANCIAL_SOURCE_PROOF_APPROVED','CRM_FINANCIAL_REUSE_ACT_ENABLED'];
 const nativeFlags=['CRM_FINANCIAL_NATIVE_REUSE_ONLY_ENABLED','CRM_FINANCIAL_NATIVE_REUSE_ONLY_APPROVED'];
 const channels=['movil-consent-to-conectamos','conectamos-consent-issued-to-movil','movil-consent-poll-to-conectamos','conectamos-consent-poll-to-movil','conectamos-consent-to-movil'];
 const ref=kind=>'MFIN-'+(kind?kind+'-':'')+randomBytes(16).toString('hex');
 
-async function lab(t){
+async function lab(t,{pending=false}={}){
   const f=await fixture(t);f.advance(Date.now()-f.now().getTime());await f.refreshSessions();
   for(const file of ['apply-crm-financial-consent.sql','apply-crm-financial-consent-link.sql','apply-crm-financial-continuation.sql','apply-crm-financial-transport-binding.sql','apply-crm-financial-authority.sql','grant-crm-financial-roles.sql','apply-crm-financial-reuse-consent.sql'])
     await f.db.exec(await readFile(new URL('../scripts/'+file,import.meta.url),'utf8'));
   await f.connect();await f.db.exec(`UPDATE "CrmRoundRobin" SET mode='automatic' WHERE id=1`);
   const first=f.inbound('12025550191'),other=f.inbound('12025550192');await f.ingest([first,other,...[3,4,5].map(n=>f.inbound('1202555019'+n))]);
-  const [current]=(await f.db.query(`SELECT c.id,c.version,m.id AS "inboundId" FROM "CrmConversation" c JOIN "CrmMessage" m ON m."conversationId"=c.id WHERE c."contactId"=$1`,[first.from])).rows;
+  let [current]=(await f.db.query(`SELECT c.id,c.version,m.id AS "inboundId" FROM "CrmConversation" c JOIN "CrmMessage" m ON m."conversationId"=c.id WHERE c."contactId"=$1`,[first.from])).rows;
+  const priorSource=current;
   const [otherSource]=(await f.db.query(`SELECT c.id,c.version,m.id AS "inboundId" FROM "CrmConversation" c JOIN "CrmMessage" m ON m."conversationId"=c.id WHERE c."contactId"=$1`,[other.from])).rows;
   const ids=(await f.db.query('SELECT id FROM "CrmConversation"')).rows.map(row=>row.id),caseRef=ref(''),otherCaseRef=ref(''),scopeRef=ref('V'),authorityRef=ref('A'),actorRef=ref('O');
   const env={...fakeMetaEnv,CRM_WHATSAPP_PHONE_NUMBER_ID:scope.phoneNumberId,CRM_WHATSAPP_BUSINESS_ACCOUNT_ID:scope.wabaId,
@@ -55,6 +56,14 @@ async function lab(t){
   await assert.rejects(normal.queueReply(createPilotActor(config,another),current.id,{requestId:another.requestId,version:another.version,text:another.text,replyToMessageId:another.inboundMessageId}));
   const [prior]=(await f.db.query(`SELECT r.id,r.status,r."actorKey",r.fingerprint FROM "CrmReply" r WHERE r.id=$1`,[queued.id])).rows;
   assert.equal(prior.status,'accepted');assert.equal(prior.actorKey,PILOT_ACTOR_KEY);assert.equal(prior.fingerprint.startsWith('financial:'),false);
+  let acquisition=first;
+  if(pending){
+    await f.store.ingest({scope,messages:[],statuses:[{id:'wamid.LAB_SOFIA_PREVIOUS',recipient:first.from,status:'read',timestamp:f.now().toISOString(),errorCodes:[]}],ignored:0});
+    const [readPrior]=(await f.db.query('SELECT status FROM "CrmReply" WHERE id=$1',[queued.id])).rows;assert.equal(readPrior.status,'read');
+    f.advance(1000);acquisition=f.inbound(first.from,{text:'Autorizo la consulta'});await f.ingest([acquisition]);
+    [current]=(await f.db.query(`SELECT c.id,c.version,m.id AS "inboundId" FROM "CrmConversation" c JOIN "CrmMessage" m ON m."conversationId"=c.id WHERE c."contactId"=$1 AND m.wamid=$2`,[first.from,acquisition.id])).rows;
+    assert.equal(current.id,priorSource.id);assert.equal(current.version,priorSource.version+1);assert.notEqual(current.inboundId,priorSource.inboundId);
+  }
   await f.db.exec(`CREATE ROLE lab_runtime LOGIN NOINHERIT; CREATE ROLE lab_webhook LOGIN NOINHERIT; CREATE ROLE lab_writer LOGIN NOINHERIT;
     GRANT crm_financial_runtime TO lab_runtime; GRANT crm_financial_webhook TO lab_webhook; GRANT crm_financial_authority_writer TO lab_writer;`);
   const groups={lab_runtime:'crm_financial_runtime',lab_webhook:'crm_financial_webhook',lab_writer:'crm_financial_authority_writer'};
@@ -76,7 +85,7 @@ async function lab(t){
   await role('lab_writer');await insert(snapshot(caseRef,current,first.from));await insert(snapshot(otherCaseRef,otherSource,other.from));await role();
   let posts=0,interactive;
   const provision={database,webhookDatabase,databaseRole:'lab_runtime',webhookRole:'lab_webhook',issuerKeyId:'lab-issuer',publicKey,referenceKey,recipientKey,keys,env,now:f.now,
-    adapter:{async sendFinancialConsent(input,preflight){assert.equal(input.recipient,first.from);assert.equal(input.replyToId,first.id);await preflight();posts++;interactive=input.interactive;return {recipient:input.recipient,providerMessageId:'wamid.LAB_NATIVE_REUSE'};}}};
+    adapter:{async sendFinancialConsent(input,preflight){assert.equal(input.recipient,first.from);assert.equal(input.replyToId,acquisition.id);await preflight();posts++;interactive=input.interactive;return {recipient:input.recipient,providerMessageId:'wamid.LAB_NATIVE_REUSE'};}}};
   const runtime=createFinancialNativeReuseRuntime(provision);assert.ok(runtime);
   const issue={caseRef,scopeRef,authorityRef,authorityVersion:1,actVersion:1,actorRef,actDigest:APPROVED_FINANCIAL_REUSE_DIGEST,expiresAt:expiry};
   const signed=(endpoint,payload,key=keys[endpoint.channel])=>{const wire=signMfinDelivery(endpoint,key,payload,f.now());return new Request('https://conectamos-fixture.invalid'+endpoint.path,{method:'POST',headers:wire.headers,body:wire.body});};
@@ -87,7 +96,7 @@ async function lab(t){
   const base=(id,from)=>({id,from,timestamp:String(Math.floor(f.now().getTime()/1000)),recipient_type:'individual'});
   const text=(id,from,body)=>({...base(id,from),type:'text',text:{body}});
   const button=(id,from,choice,context='wamid.LAB_NATIVE_REUSE')=>({...base(id,from),type:'interactive',interactive:{type:'button_reply',button_reply:interactive.action.buttons[choice].reply},context:{id:context}});
-  return {f,env,current,first,other,otherCaseRef,caseRef,scopeRef,expiry,provision,runtime,issue,signed,read,post,poll,queries,wire,text,button,role,counts:()=>({posts,interactive}),ordinaryIntent,config};
+  return {f,env,current,priorSource,priorReplyId:queued.id,first,acquisition,other,otherCaseRef,caseRef,scopeRef,expiry,provision,runtime,issue,signed,read,post,poll,queries,wire,text,button,role,counts:()=>({posts,interactive}),ordinaryIntent,config};
 }
 
 test('dedicated flags are exclusive; downstream routes return disabled with signed requests before any runtime is built',async()=>{
@@ -104,8 +113,8 @@ test('dedicated flags are exclusive; downstream routes return disabled with sign
   }
 });
 
-for(const {granted,withdrawn} of [{granted:true,withdrawn:false},{granted:true,withdrawn:true},{granted:false,withdrawn:true}])test(`native-only exact answered C02, ordered signed callbacks (${granted?'YES':'NO'}, hold=${withdrawn})`,async t=>{
-  const l=await lab(t);
+for(const {granted,withdrawn,pending=false} of [{granted:true,withdrawn:false},{granted:true,withdrawn:true},{granted:false,withdrawn:true},{granted:true,withdrawn:false,pending:true}])test(`native-only exact C02 ${pending?'new pending after confirmed Sofía':'answered'}, ordered signed callbacks (${granted?'YES':'NO'}, hold=${withdrawn})`,async t=>{
+  const l=await lab(t,{pending});
   for(const forbidden of ['receiveLink','resolveLinkKey','receiveContinuation','resolveContinuationKey','receiveReturn','resolveReturnKey','signReturnKey','ingestWebhook'])assert.equal(Object.hasOwn(l.runtime,forbidden),false);
   assert.equal(createFinancialNativeReuseRuntime({...l.provision,env:{...l.env,CRM_FINANCIAL_NATIVE_REUSE_ONLY_ENABLED:'false'}}),null);
   assert.equal(createFinancialServerRuntimeConflict(),null);
@@ -117,6 +126,14 @@ for(const {granted,withdrawn} of [{granted:true,withdrawn:false},{granted:true,w
   const wrongPoll=await l.poll(l.signed(CONSENT_POLL_ENDPOINT,{caseRef:l.otherCaseRef,scopeRef:l.scopeRef,consentRef:ref('C')}));assert.equal(wrongPoll.status,409);assert.deepEqual(l.queries,before);
   const issued=await l.read(CONSENT_ISSUE_RECEIPT_ENDPOINT,await l.post(l.signed(CONSENT_ISSUE_ENDPOINT,l.issue)));
   assert.equal(issued.status,'accepted');assert.equal(l.counts().posts,1);assert.equal(l.counts().interactive.body.text,APPROVED_FINANCIAL_REUSE_POLICY);
+  if(pending){
+    const [reserved]=(await l.f.db.query(`SELECT r."replyToWamid",r."conversationVersion",t."inboundId" FROM "CrmReply" r JOIN "CrmFinancialConsentTransport" t ON t."replyId"=r.id WHERE t.kind='financial-consent'`)).rows;
+    assert.equal(reserved.replyToWamid,l.acquisition.id);assert.equal(reserved.conversationVersion,l.current.version);assert.equal(reserved.inboundId,l.current.inboundId);
+    const [replyCount]=(await l.f.db.query(`SELECT count(*)::integer n FROM "CrmReply" WHERE "conversationId"=$1 AND "actorKey"=$2`,[l.current.id,PILOT_ACTOR_KEY])).rows;assert.equal(replyCount.n,2);
+    assert.equal(await pilotQuotaRemaining(adapter(l.f.db),l.current.id,l.f.now(),null,false),8);
+    await assert.rejects(assertPilotMaySend(adapter(l.f.db),l.config,{...l.ordinaryIntent,inboundMessageId:l.current.inboundId,version:l.current.version,requestId:randomUUID()},l.f.now()));
+    const [decisions]=(await l.f.db.query(`SELECT count(*)::integer n FROM "CrmFinancialConsentDecision"`)).rows;assert.equal(decisions.n,0);
+  }
   const echoRaw=Buffer.from(JSON.stringify({object:'whatsapp_business_account',entry:[{id:scope.wabaId,changes:[{field:'smb_message_echoes',value:{
     messaging_product:'whatsapp',metadata:{phone_number_id:scope.phoneNumberId},message_echoes:[{id:'wamid.LAB_PROTECTED_ECHO',from:l.env.CRM_WHATSAPP_DISPLAY_PHONE.slice(1),to:l.other.from,
       timestamp:String(Math.floor(l.f.now().getTime()/1000)),type:'text',text:{body:'Accede al formulario protegido de FINSER PAY para continuar:\nhttps://finser-fixture.invalid/precalificacion/movil-ai#'+randomBytes(32).toString('base64url')}}]}}]}]}));
@@ -144,4 +161,25 @@ for(const {granted,withdrawn} of [{granted:true,withdrawn:false},{granted:true,w
   const [attempts]=(await l.f.db.query(`SELECT count(*)::integer n FROM "CrmReply" WHERE fingerprint LIKE 'financial:%'`)).rows;assert.equal(attempts.n,1);assert.equal(l.counts().posts,1);
   if(granted&&!withdrawn){l.f.advance(1000);await l.f.ingest([l.f.inbound(l.first.from,{text:'STOP'})]);assert.equal((await l.read(CONSENT_POLL_RECEIPT_ENDPOINT,await l.poll(l.signed(CONSENT_POLL_ENDPOINT,pollRequest)))).event,null);}
   const repeat=await l.post(l.signed(CONSENT_ISSUE_ENDPOINT,l.issue));assert.equal(repeat.status,409);assert.equal(l.counts().posts,1);
+});
+
+for(const reason of ['newer inbound','withdrawal','prior recipient changed','later outbound','other queued reply','ordinary reply after signing'])test(`pending C02 signed source remains blocked (${reason})`,async t=>{
+  const l=await lab(t,{pending:true});
+  if(reason==='prior recipient changed')await l.f.db.query('UPDATE "CrmReply" SET "contactId"=$2 WHERE id=$1',[l.priorReplyId,l.other.from]);
+  else if(reason==='later outbound'){
+    l.f.advance(1000);
+    await l.f.db.query(`INSERT INTO "CrmMessage"("conversationId",scope,direction,text,"sentAt","deliveryStatus") VALUES($1,$2,'outbound','Otra salida LAB',$3,'accepted')`,[l.current.id,scope.wabaId+':'+scope.phoneNumberId,l.f.now().toISOString()]);
+  }else if(reason==='other queued reply'||reason==='ordinary reply after signing'){
+    l.f.advance(1000);
+    const normal=createCrmStore(adapter(l.f.db),{now:l.f.now,scope,pilotOnly:true}),intent=pilotIntent({conversationId:l.current.id,inboundMessageId:l.current.inboundId,version:l.current.version,requestId:randomUUID(),text:'Consulta LAB pendiente.'},l.config);
+    const actor=createPilotActor(l.config,intent),queued=await normal.queueReply(actor,intent.conversationId,{requestId:intent.requestId,version:intent.version,text:intent.text,replyToMessageId:intent.inboundMessageId});
+    if(reason==='ordinary reply after signing'){
+      const claim=await normal.claimReply(actor,intent.conversationId,intent.requestId);await normal.beforeSend(actor,queued.id,claim.reply.leaseToken);
+      await normal.acceptReply(queued.id,claim.reply.leaseToken,'wamid.LAB_ORDINARY_AFTER_AUTHORITY');
+    }
+  }
+  else{l.f.advance(1000);await l.f.ingest([l.f.inbound(l.first.from,{text:reason==='withdrawal'?'STOP':'Otra entrada LAB'})]);}
+  const rejected=await l.post(l.signed(CONSENT_ISSUE_ENDPOINT,l.issue));assert.ok([409,503].includes(rejected.status));assert.equal(l.counts().posts,0);
+  const [attempts]=(await l.f.db.query(`SELECT count(*)::integer n FROM "CrmReply" WHERE fingerprint LIKE 'financial:%'`)).rows;assert.equal(attempts.n,0);
+  const [decisions]=(await l.f.db.query(`SELECT count(*)::integer n FROM "CrmFinancialConsentDecision"`)).rows;assert.equal(decisions.n,0);
 });

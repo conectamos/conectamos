@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {generateKeyPairSync,randomBytes,randomUUID,sign} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import path from 'node:path';
@@ -13,6 +13,7 @@ const {assertPilotMaySend,assertNativeReuseMaySend,pilotQuotaRemaining}=await ji
 const {createCrmStore}=await jiti.import('../lib/crm-storage.ts');
 const {createFinancialConsentGate,APPROVED_FINANCIAL_REUSE_DIGEST,APPROVED_FINANCIAL_REUSE_POLICY}=await jiti.import('../lib/crm-financial-consent.ts');
 const {assertFinancialOutboxBinding,insertFinancialBinding}=await jiti.import('../lib/crm-financial-outbox-binding.ts');
+const {financialAuthoritySigningBytes,financialRecipientDigest}=await jiti.import('../lib/crm-financial-authority.ts');
 const ref=kind=>'MFIN-'+(kind?kind+'-':'')+randomBytes(16).toString('hex');
 
 test('single reuse challenge may follow exact confirmed ordinary pilot reply, ordinary stale guard remains closed',async t=>{
@@ -39,11 +40,17 @@ test('single reuse challenge may follow exact confirmed ordinary pilot reply, or
   const intent={conversationId:source.id,inboundMessageId:source.inboundId,version:source.version,requestId:randomUUID(),text:binding.displayText};
   const ordinary={...intent,requestId:randomUUID(),text:'Listo, revisaremos las condiciones contigo.'};
   const assertNative=(b=binding,excludeMessage=null,excludeReply=null)=>db.$transaction(tx=>assertNativeReuseMaySend(tx,config,intent,b,f.now(),excludeMessage,excludeReply));
-  await assert.rejects(assertNative(),{code:'PILOT_STALE_OR_BLOCKED'}); // no fabricated prior ordinary reply
+  await assert.rejects(assertNative(),{code:'PILOT_STALE_OR_BLOCKED'}); // no authority or prior ordinary reply
   const actor=createPilotActor(config,ordinary),queued=await pilot.queueReply(actor,ordinary.conversationId,{requestId:ordinary.requestId,version:ordinary.version,text:ordinary.text,replyToMessageId:ordinary.inboundMessageId});
   const claimed=await pilot.claimReply(actor,ordinary.conversationId,ordinary.requestId);assert.ok(claimed.claimed);
   await pilot.beforeSend(actor,queued.id,claimed.reply.leaseToken);
   await pilot.acceptReply(queued.id,claimed.reply.leaseToken,'wamid.synthetic_ordinary');
+  const {privateKey}=generateKeyPairSync('ed25519'),snapshot={caseRef,conversationId:source.id,revision:1,sourceVersion:source.version,inboundId:source.inboundId,
+    authorityVersion:guard.caseVersion,authorityRef:ref('A'),scopeRef:ref('V'),actorRef:guard.authorizedBy,actVersion:1,actDigest:APPROVED_FINANCIAL_REUSE_DIGEST,
+    consentVersion:'reuse-finser-v1',operation:{kind:'consent'},issuedAt:at(),expiresAt:guard.authorizedUntil,referralDigest:'1'.repeat(64),
+    recipientDigest:financialRecipientDigest(randomBytes(32),source.id,scope.wabaId,scope.phoneNumberId,source.contactId),commercialConsentGranted:true,reviewAuthorized:true,holdActive:true,sessionRemaining:10,slotRemaining:10};
+  await f.db.query(`INSERT INTO "CrmFinancialAuthorityRevision" ("caseRef",revision,"conversationId","issuerKeyId",snapshot,signature) VALUES($1,1,$2,'lab-issuer',$3,$4)`,
+    [caseRef,source.id,JSON.stringify(snapshot),sign(null,financialAuthoritySigningBytes(snapshot),privateKey).toString('base64url')]);
   await assert.rejects(db.$transaction(tx=>assertPilotMaySend(tx,config,ordinary,f.now())),{code:'PILOT_STALE_OR_BLOCKED'});
   await assertNative();
   assert.equal(await pilotQuotaRemaining(db,source.id,f.now(),null,false),9);
