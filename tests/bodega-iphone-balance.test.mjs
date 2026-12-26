@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { crearBaseIphone, iphoneAdmin, iphoneOperadorSede } from "./helpers/bodega-iphone-db.mjs";
 
-test("el balance consolida saldos internos y reconoce el cobro de la bodega desde la fecha de recepción", async (t) => {
+test("el balance consolida saldos internos y reconoce el cobro de la bodega desde el envío directo", async (t) => {
   const { load, pg, prisma } = await crearBaseIphone(t);
   await pg.exec(`
     INSERT INTO "BodegaIphoneEquipo" (imei, referencia, capacidad, condicion, color, costo, "fechaIngreso", "creadoPorId", "creadoPor")
@@ -12,16 +12,17 @@ test("el balance consolida saldos internos y reconoce el cobro de la bodega desd
   `);
   const { enviarIphones, procesarPrestamoIphone } = load("lib/bodega-iphone-logistica.ts");
   const { obtenerCobroIphoneParaBalance } = load("lib/bodega-iphone-balance.ts");
-  const { prestamoIds: [id] } = await enviarIphones([1], 2, iphoneAdmin);
   const cobertura = () => obtenerCobroIphoneParaBalance(prisma, 1);
   assert.equal((await cobertura()).porCobrar, 0);
 
-  await procesarPrestamoIphone(id, "RECIBIR", iphoneOperadorSede);
+  const { prestamoIds: [id] } = await enviarIphones([1], 2, iphoneAdmin);
+  assert.equal((await cobertura()).porCobrar, 1_800_000);
   const fechaEvento = async (tipo) => {
     const { rows: [evento] } = await pg.query('SELECT "createdAt" FROM "BodegaIphoneEvento" WHERE tipo = $1', [tipo]);
     return new Date(evento.createdAt).getTime();
   };
   const recepcion = await fechaEvento("PRESTAMO_RECIBIDO");
+  assert.equal(recepcion, await fechaEvento("ENVIO"));
   const consolidado = await obtenerCobroIphoneParaBalance(prisma, null);
   const sedeDeudora = await obtenerCobroIphoneParaBalance(prisma, 2);
   assert.deepEqual([...consolidado.inventariosInternos], [2]);

@@ -98,7 +98,7 @@ test("la migración conserva condiciones anteriores y las condiciones nuevas lle
   assert.equal(envio.status, 200);
   const sedeRecibe = db.load("app/api/prestamos/aprobar/route.ts", iphoneOperadorSede);
   for (const id of envio.body.prestamoIds) {
-    assert.equal((await post(sedeRecibe, { id }, "http://qa.local/api/prestamos/aprobar")).status, 200);
+    assert.equal((await post(sedeRecibe, { id }, "http://qa.local/api/prestamos/aprobar")).status, 409);
   }
   const recibidos = await pg.query(`
     SELECT imei, "condicionIphone" AS condicion, "bateriaIphone" AS bateria

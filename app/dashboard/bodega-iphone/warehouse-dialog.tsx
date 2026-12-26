@@ -271,6 +271,7 @@ const detailLabels: Record<string, string> = {
   prestamoId: "Envío",
   movimientoId: "Movimiento de inventario",
   inventarioSedeId: "Registro de inventario en sede",
+  ingresoDirecto: "Ingreso directo",
 };
 
 function showDetail(value: unknown): ReactNode {
@@ -319,7 +320,8 @@ function History({ item }: { item: IphoneItem }) {
         <ol className={styles.history}>
           {result.events.map((event, index) => (
             <li key={`${event.tipo}:${event.fecha}:${index}`}>
-              <strong>{eventLabels[event.tipo] || event.tipo.replaceAll("_", " ")}</strong>
+              <strong>{event.tipo === "PRESTAMO_RECIBIDO" && event.detalle.ingresoDirecto === true
+                ? "Ingreso directo en sede" : eventLabels[event.tipo] || event.tipo.replaceAll("_", " ")}</strong>
               <span>{formatoFechaHora(event.fecha)} · {event.usuario || "Usuario no disponible"}</span>
               {detailList(event.detalle)}
             </li>
@@ -433,7 +435,7 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
         }
         case "dispatch":
           await iphonePost({ accion: "enviar", ids: action.items.map((item) => item.id), sedeId: Number(value("sede")) });
-          onSuccess(action.items.length === 1 ? "Equipo enviado a sede." : `${action.items.length} equipos enviados a sede.`);
+          onSuccess(action.items.length === 1 ? "Equipo ingresado en la sede." : `${action.items.length} equipos ingresados en la sede.`);
           break;
         case "payment":
           await iphonePost(withKey({
@@ -483,7 +485,7 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
                   <option value="" disabled>Seleccionar sede</option>
                   {sedes.map((sede) => <option key={sede.id} value={sede.id}>{sede.nombre}</option>)}
                 </select></label>
-                <p className={styles.hint}>La sede registrará el costo de cada equipo como deuda con <strong>iPhone Angie</strong> al confirmar la recepción.</p>
+                <p className={styles.hint}>Al confirmar el envío, cada equipo ingresará directamente al inventario de la sede y se registrará su costo como deuda con <strong>iPhone Angie</strong>.</p>
               </>
             )}
             {action.type === "payment" && (

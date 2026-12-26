@@ -8,7 +8,7 @@ El alta individual y por lote pasa por una vista previa. La confirmación valida
 
 En **Ingresar equipos**, selecciona el **Proveedor de compra** tanto para una compra pagada como para una pendiente. Una compra pendiente exige el valor, la fecha de deuda y el vencimiento. Cada equipo conserva el proveedor original. **Editar** permite completar ese dato en equipos anteriores que lo tienen vacío mientras estén disponibles en bodega. Retirar un proveedor lo oculta de los ingresos nuevos. Los abonos masivos agrupan equipos del mismo proveedor.
 
-El despacho registra un préstamo pendiente con la sede logística de bodega principal como origen y un vínculo propio de Bodega iPhone. La sede destino recibe el equipo desde Préstamos y su inventario queda con `DEUDA` e `IPHONE ANGIE` en **DEBO A**. El registro de destino conserva capacidad, condición y batería. El costo enviado queda registrado en el préstamo. Un rechazo libera el equipo. Una devolución de un préstamo activo vuelve a Bodega iPhone y conserva el historial. Para reasignar el equipo, la devolución se confirma antes de un nuevo despacho.
+Al confirmar el despacho, una sola transacción registra el préstamo aprobado, el ingreso directo a la sede y el historial de envío y recepción. El inventario de destino queda con estado `BODEGA`, estado financiero `DEUDA` e `IPHONE ANGIE` en **DEBO A**. El registro conserva capacidad, condición y batería. El costo enviado queda registrado en el préstamo y activa **Por recuperar de las sedes** inmediatamente. Los envíos pendientes de versiones anteriores aún pueden recibirse desde Préstamos. Una devolución de un préstamo activo vuelve a Bodega iPhone y conserva el historial. Para reasignar el equipo, la devolución se confirma antes de un nuevo despacho.
 
 ## Saldos y trazabilidad
 
@@ -24,7 +24,7 @@ El saldo del proveedor es el valor original menos los pagos registrados por equi
 
 Los reportes por sede muestran el cobro en la sede logística de origen y la deuda en la sede de destino. El balance consolidado elimina las dos partidas internas. La obligación externa con el proveedor seleccionado se consulta en Bodega iPhone.
 
-El indicador **Total cancelado al proveedor** suma el costo de los ingresos marcados como cancelados y los pagos registrados, incluidos los abonos parciales. **Por recuperar de sedes** suma el costo de los préstamos recibidos con cobro activo. Los vencimientos se calculan para la fecha de Colombia e incluyen el día actual y los cinco días siguientes en la alerta naranja. El equipo aparece como vendido cuando su registro de sede está en `VENDIDO`. La venta, sus reversos y los movimientos de sede son independientes del saldo del proveedor.
+El indicador **Total cancelado al proveedor** suma el costo de los ingresos marcados como cancelados y los pagos registrados, incluidos los abonos parciales. **Por recuperar de las sedes** suma el costo de los envíos con cobro activo desde el ingreso al inventario de destino. Los vencimientos se calculan para la fecha de Colombia e incluyen el día actual y los cinco días siguientes en la alerta naranja. El equipo aparece como vendido cuando su registro de sede está en `VENDIDO`. La venta, sus reversos y los movimientos de sede son independientes del saldo del proveedor.
 
 Los lotes aplican sus cambios en una sola transacción. La clave de solicitud hace idempotentes las altas y los pagos. Las fichas se pueden editar mientras están en bodega. El costo y la fecha de ingreso quedan fijados al registrar una obligación o efectuar el primer envío.
 

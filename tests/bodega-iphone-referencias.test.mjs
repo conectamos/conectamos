@@ -110,7 +110,7 @@ test("editar y quitar referencias cambia el catálogo y conserva las fichas, env
   assert.equal(envio.status, 200);
   const { prestamoIds: [prestamoId] } = await envio.json();
   const apiSede = db.load("app/api/prestamos/aprobar/route.ts", iphoneOperadorSede);
-  assert.equal((await post(apiSede, { id: prestamoId })).status, 200);
+  assert.equal((await post(apiSede, { id: prestamoId })).status, 409);
 
   const tablasHistoricas = ["BodegaIphoneEquipo", "BodegaIphoneEvento", "PrestamoSede", "MovimientoInventario", "InventarioSede"];
   const estadoHistorico = () => Promise.all(tablasHistoricas.map(async (tabla) => (

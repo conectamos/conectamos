@@ -9,6 +9,7 @@ import { esSedeVentas } from "@/lib/sedes";
 
 export const NOMBRE_BODEGA_IPHONE = "BODEGA IPHONE";
 const ORIGEN_IPHONE = "BODEGA_IPHONE";
+const MENSAJE_INGRESO_DIRECTO = "Equipo ingresado directamente a la sede desde Bodega iPhone.";
 
 type EquipoTraslado = {
   id: number;
@@ -101,21 +102,29 @@ export async function enviarIphones(ids: number[], sedeId: number, actor: Iphone
         },
         select: { id: true },
       });
-      await tx.$executeRaw`
+      const [{ id: trasladoId }] = await tx.$queryRaw<{ id: number }[]>`
         INSERT INTO "BodegaIphoneTraslado" ("equipoId", "prestamoId", estado)
         VALUES (${equipo.id}, ${prestamo.id}, 'PENDIENTE')
+        RETURNING id
       `;
       const movimiento = await tx.movimientoInventario.create({
         data: {
           imei: equipo.imei, referencia: equipo.referencia, color: equipo.color, costo: Number(equipo.costo),
           tipoMovimiento: "SALIDA_BODEGA_IPHONE", origen: ORIGEN_IPHONE, sedeId: destino.id,
-          observacion: `Bodega iPhone envía a ${destino.nombre}. Pendiente de recepción.`,
+          observacion: `Bodega iPhone envía a ${destino.nombre} con ingreso directo a inventario.`,
         },
         select: { id: true },
       });
       await agregarEventoIphone(tx, equipo.id, "ENVIO", actor, {
         prestamoId: prestamo.id, movimientoInventarioId: movimiento.id,
         sedeId: destino.id, sede: destino.nombre, costo: Number(equipo.costo),
+      });
+      // Los estados pendientes permiten la reserva del IMEI durante el INSERT
+      // en InventarioSede; el despacho completo se confirma en una transacción.
+      const inventarioSedeId = await recibirEquipoIphone(tx, equipo, trasladoId, destino.id, MENSAJE_INGRESO_DIRECTO);
+      await registrarAccionPrestamoIphone(tx, equipo, "RECIBIR", actor, {
+        prestamoId: prestamo.id, estadoPrevio: acciones.RECIBIR.previo, inventarioSedeId,
+        sedeId: destino.id, sedeNombre: destino.nombre, ingresoDirecto: true,
       });
       prestamoIds.push(prestamo.id);
     }
@@ -128,6 +137,7 @@ async function recibirEquipoIphone(
   equipo: EquipoTraslado,
   trasladoId: number,
   sedeId: number,
+  observacion = "Recibido desde Bodega iPhone.",
 ) {
   const existente = await tx.inventarioSede.findFirst({
     where: { imei: equipo.imei, sedeId }, select: { id: true, estadoActual: true },
@@ -142,7 +152,7 @@ async function recibirEquipoIphone(
   const datos = {
     imei: equipo.imei, referencia: equipo.referencia, tipoProducto: "TELEFONIA", color: equipo.color,
     costo: Number(equipo.costo), sedeId, distribuidor: IPHONE_ANGIE, estadoFinanciero: "DEUDA", deboA: IPHONE_ANGIE,
-    estadoActual: "BODEGA", origen: ORIGEN_IPHONE, fechaMovimiento: fecha, observacion: "Recibido desde Bodega iPhone.",
+    estadoActual: "BODEGA", origen: ORIGEN_IPHONE, fechaMovimiento: fecha, observacion,
   };
   const inventario = existente
     ? await tx.inventarioSede.update({ where: { id: existente.id }, data: { ...datos, estadoAnterior: "TRASLADO" }, select: { id: true } })
@@ -157,6 +167,43 @@ async function recibirEquipoIphone(
     UPDATE "BodegaIphoneTraslado" SET estado = 'RECIBIDO', "inventarioSedeId" = ${inventario.id} WHERE id = ${trasladoId}
   `;
   return inventario.id;
+}
+
+async function registrarAccionPrestamoIphone(
+  tx: Prisma.TransactionClient,
+  equipo: EquipoTraslado,
+  accion: AccionPrestamoIphone,
+  actor: IphoneActor,
+  datos: {
+    prestamoId: number;
+    estadoPrevio: string;
+    inventarioSedeId: number | null;
+    sedeId: number;
+    sedeNombre: string | null;
+    ingresoDirecto?: boolean;
+  },
+) {
+  const transicion = acciones[accion];
+  const actualizado = await tx.prestamoSede.updateMany({
+    where: { id: datos.prestamoId, estado: datos.estadoPrevio }, data: { estado: transicion.nuevo },
+  });
+  if (!actualizado.count) throw new IphoneError("El estado del envío cambió durante la operación.", 409);
+
+  const movimiento = await tx.movimientoInventario.create({
+    data: {
+      imei: equipo.imei, referencia: equipo.referencia, color: equipo.color, costo: Number(equipo.costo),
+      tipoMovimiento: transicion.evento, origen: ORIGEN_IPHONE, sedeId: datos.sedeId,
+      deboA: accion === "RECIBIR" || accion === "SOLICITAR_DEVOLUCION" || accion === "RECHAZAR_DEVOLUCION" ? IPHONE_ANGIE : null,
+      estadoFinanciero: accion === "DEVOLVER" ? "PAGO" : accion === "RECIBIR" ? "DEUDA" : null,
+      observacion: datos.ingresoDirecto ? MENSAJE_INGRESO_DIRECTO : transicion.mensaje,
+    },
+    select: { id: true },
+  });
+  await agregarEventoIphone(tx, equipo.id, transicion.evento, actor, {
+    prestamoId: datos.prestamoId, movimientoInventarioId: movimiento.id, inventarioSedeId: datos.inventarioSedeId,
+    sedeId: datos.sedeId, sede: datos.sedeNombre, accion, costo: Number(equipo.costo),
+    ...(datos.ingresoDirecto ? { ingresoDirecto: true } : {}),
+  });
 }
 
 export async function regresarIphone(equipoId: number, usuario: UsuarioLogistica) {
@@ -225,26 +272,11 @@ export async function procesarPrestamoIphone(
       }
     }
 
-    const actualizado = await tx.prestamoSede.updateMany({
-      where: { id: prestamoId, estado: estadoPrestamoPrevio }, data: { estado: transicion.nuevo },
-    });
-    if (!actualizado.count) throw new IphoneError("El estado del envío cambió durante la operación.", 409);
-
     const actor = { id: usuario.id, nombre: usuario.perfilNombre || usuario.nombre };
     const destino = await tx.sede.findUnique({ where: { id: prestamo.sedeDestinoId }, select: { nombre: true } });
-    const movimiento = await tx.movimientoInventario.create({
-      data: {
-        imei: equipo.imei, referencia: equipo.referencia, color: equipo.color, costo: Number(equipo.costo),
-        tipoMovimiento: transicion.evento, origen: ORIGEN_IPHONE, sedeId: prestamo.sedeDestinoId,
-        deboA: accion === "RECIBIR" || accion === "SOLICITAR_DEVOLUCION" || accion === "RECHAZAR_DEVOLUCION" ? IPHONE_ANGIE : null,
-        estadoFinanciero: accion === "DEVOLVER" ? "PAGO" : accion === "RECIBIR" ? "DEUDA" : null,
-        observacion: transicion.mensaje,
-      },
-      select: { id: true },
-    });
-    await agregarEventoIphone(tx, equipo.id, transicion.evento, actor, {
-      prestamoId, movimientoInventarioId: movimiento.id, inventarioSedeId,
-      sedeId: prestamo.sedeDestinoId, sede: destino?.nombre ?? null, accion, costo: Number(equipo.costo),
+    await registrarAccionPrestamoIphone(tx, equipo, accion, actor, {
+      prestamoId, estadoPrevio: estadoPrestamoPrevio, inventarioSedeId,
+      sedeId: prestamo.sedeDestinoId, sedeNombre: destino?.nombre ?? null,
     });
     return transicion.mensaje;
   });

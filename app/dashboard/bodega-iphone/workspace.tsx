@@ -70,7 +70,7 @@ function WarehouseSummary({ items, today }: { items: IphoneItem[]; today: string
           <div><dt><DashboardIcon name="send" /> Equipos enviados</dt><dd>{formatoNumero(items.filter((item) => item.enviado).length)}</dd></div>
           <div><dt><DashboardIcon name="receivable" /> Por recuperar de las sedes</dt><dd>{formatoPesos(sum(items, "porRecuperar"))}</dd></div>
         </dl>
-        <p className={styles.shipmentNote}>iPhone Angie · El cobro a la sede se activa cuando recibe el equipo.</p>
+        <p className={styles.shipmentNote}>iPhone Angie · El cobro a la sede se activa al confirmar el envío.</p>
       </article>
     </section>
   );

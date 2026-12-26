@@ -61,10 +61,13 @@ test("el proveedor de compra permanece visible y los pagos a proveedor y entre s
   const envio = await post(api, { accion: "enviar", ids: [id], sedeId: 2 });
   assert.equal(envio.status, 200);
   const [prestamoId] = envio.body.prestamoIds;
-  const [pendiente] = await items(api);
-  assert.equal(pendiente.prestamoId, prestamoId);
-  assert.equal(pendiente.estadoFisico, "PENDIENTE_RECEPCION");
-  assert.equal(pendiente.porRecuperar, 0);
+  const [enSede] = await items(api);
+  assert.equal(enSede.prestamoId, prestamoId);
+  assert.equal(enSede.estadoFisico, "EN_SEDE");
+  assert.equal(enSede.saldo, 900000);
+  assert.equal(enSede.proveedor, proveedor.nombre);
+  assert.equal(enSede.porRecuperar, 1200000);
+  assert.equal(enSede.puedeRegresar, true);
   const [movimiento] = (await db.pg.query(`
     SELECT id, imei, costo FROM "MovimientoInventario" WHERE "tipoMovimiento" = 'SALIDA_BODEGA_IPHONE'
   `)).rows;
@@ -75,12 +78,7 @@ test("el proveedor de compra permanece visible y los pagos a proveedor y entre s
   assert.equal(evento.detalle.movimientoInventarioId, movimiento.id);
 
   const sedeRecibe = db.load("app/api/prestamos/aprobar/route.ts", iphoneOperadorSede);
-  assert.equal((await post(sedeRecibe, { id: prestamoId })).status, 200);
   assert.equal((await post(sedeRecibe, { id: prestamoId })).status, 409);
-  const [enSede] = await items(api);
-  assert.equal(enSede.proveedor, proveedor.nombre);
-  assert.equal(enSede.porRecuperar, 1200000);
-  assert.equal(enSede.puedeRegresar, true);
   const [filaSede] = (await db.pg.query(`
     SELECT i.id, i.imei, i."deboA", i."estadoFinanciero", t."prestamoId"
     FROM "InventarioSede" i JOIN "BodegaIphoneTraslado" t ON t."inventarioSedeId" = i.id
@@ -107,13 +105,13 @@ test("el proveedor de compra permanece visible y los pagos a proveedor y entre s
 
   const recepciones = (await db.pg.query(`
     SELECT e.detalle->>'prestamoId' AS "prestamoId", e.detalle->>'inventarioSedeId' AS "inventarioSedeId",
-      m.imei, m."sedeId", m."deboA"
+      (e.detalle->>'ingresoDirecto')::boolean AS "ingresoDirecto", m.imei, m."sedeId", m."deboA"
     FROM "BodegaIphoneEvento" e
     JOIN "MovimientoInventario" m ON m.id = (e.detalle->>'movimientoInventarioId')::integer
     WHERE e."equipoId" = $1 AND e.tipo = 'PRESTAMO_RECIBIDO' AND m."tipoMovimiento" = 'PRESTAMO_RECIBIDO'
   `, [id])).rows;
   assert.deepEqual(recepciones, [{
-    prestamoId: String(prestamoId), inventarioSedeId: String(filaSede.id), imei,
+    prestamoId: String(prestamoId), inventarioSedeId: String(filaSede.id), ingresoDirecto: true, imei,
     sedeId: iphoneOperadorSede.sedeId, deboA: "IPHONE ANGIE",
   }]);
 
@@ -200,8 +198,10 @@ test("regresar, editar y eliminar respetan el estado físico, las obligaciones y
   const envio = await post(api, { accion: "enviar", ids: [financiado.id], sedeId: 2 });
   assert.equal(envio.status, 200);
   const [prestamoId] = envio.body.prestamoIds;
-  assert.equal((await post(api, { accion: "regresar", id: financiado.id })).status, 409);
-  assert.equal((await post(db.load("app/api/prestamos/aprobar/route.ts", iphoneOperadorSede), { id: prestamoId })).status, 200);
+  const [enSede] = await items(api);
+  assert.equal(enSede.estadoFisico, "EN_SEDE");
+  assert.equal(enSede.puedeRegresar, true);
+  assert.equal((await post(api, { accion: "eliminar", id: financiado.id })).status, 409);
   const regreso = await post(api, { accion: "regresar", id: financiado.id });
   assert.equal(regreso.status, 200);
   assert.equal(regreso.body.prestamoId, prestamoId);
