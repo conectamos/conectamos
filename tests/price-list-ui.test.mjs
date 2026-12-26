@@ -58,6 +58,7 @@ function probe(path, overrides = {}) {
       },
       useEffect() {},
       useMemo(fn) { return fn(); },
+      useCallback(fn) { return fn; },
     },
     "react/jsx-runtime": jsx,
     "next/link": { __esModule: true, default: (props) => jsx.jsx("a", props) },
@@ -66,6 +67,7 @@ function probe(path, overrides = {}) {
     "@/app/dashboard/_components/operations-dashboard": { DashboardSidebar: () => null },
     "@/lib/access-control": helperLoader.load("lib/access-control.ts"),
     "@/lib/monthly-reports-view": helperLoader.load("lib/monthly-reports-view.ts"),
+    "@/lib/price-list-view": helperLoader.load("lib/price-list-view.ts"),
   };
   const loaded = { exports: {} };
   const fetch = async (url, options = {}) => {
@@ -168,4 +170,55 @@ test("el asesor consulta ambos precios en escritorio y móvil sin acciones de ad
   const filteredTable = elements(ui.render()).find((node) => node.type === "table");
   assert.match(textOf(filteredTable), /VIVO QA/);
   assert.doesNotMatch(textOf(filteredTable), /HONOR QA/);
+});
+
+test("administración y vendedor filtran por marca y referencia combinadas, conservando el orden del precio", () => {
+  const catalogo = [
+    { ...items[0], id: 3, marca: " Honor ", referencia: "MAGIC 8 QA", precioFinanciado: 2400000 },
+    items[1],
+    items[0],
+    { ...items[0], id: 4, marca: "MÓVIL QA", referencia: "REFERENCIA QA", precioFinanciado: 500000 },
+    { ...items[0], id: 5, marca: "movil   qa", referencia: "OTRO QA", precioFinanciado: 400000 },
+  ];
+  const selector = (tree) => elements(tree).find((node) => node.type === "select" && elements(node).some((option) => option.type === "option" && textOf(option) === "Todas las marcas"));
+  for (const path of [adminPath, vendorPath]) {
+    const ui = probe(path, { items: catalogo });
+    const control = selector(ui.render());
+    assert.ok(control, `Falta filtro de marca en ${path}`);
+    assert.deepEqual(elements(control).filter((node) => node.type === "option").map((node) => node.props.value), ["", "honor", "movil qa", "vivo"]);
+    assert.equal(control.props.value, "");
+    control.props.onChange({ target: { value: "honor" } });
+    const honor = ui.render();
+    assert.equal(selector(honor).props.value, "honor");
+    assert.deepEqual(ui.view.itemsFiltrados.map((row) => row.id), [3, 1]);
+    assert.match(textOf(honor), path === adminPath ? /2\s+de\s+5\s+referencia\s*s/i : /2\s+resultados/i);
+    const table = elements(honor).find((node) => node.type === "table");
+    const tableText = textOf(table);
+    assert.ok(tableText.indexOf("MAGIC 8 QA") < tableText.indexOf("HONOR QA"));
+    assert.doesNotMatch(tableText, /VIVO QA/);
+
+    ui.state.busqueda = "magic";
+    ui.render();
+    assert.deepEqual(ui.view.itemsFiltrados.map((row) => row.id), [3]);
+    ui.state.busqueda = "vivo";
+    ui.render();
+    assert.deepEqual(ui.view.itemsFiltrados, []);
+    selector(ui.render()).props.onChange({ target: { value: "" } });
+    ui.render();
+    assert.deepEqual(ui.view.itemsFiltrados.map((row) => row.id), [2]);
+    ui.state.busqueda = "";
+    selector(ui.render()).props.onChange({ target: { value: "movil qa" } });
+    ui.render();
+    assert.deepEqual(ui.view.itemsFiltrados.map((row) => row.id), [4, 5]);
+    const remaining = catalogo.filter((row) => row.id !== 4 && row.id !== 5);
+    if (path === adminPath) {
+      ui.view.actualizarItems(remaining);
+      assert.equal(ui.state.marcaFiltro, "");
+    } else {
+      ui.state.items = remaining;
+    }
+    const updated = ui.render();
+    assert.equal(selector(updated).props.value, "");
+    assert.deepEqual(ui.view.itemsFiltrados.map((row) => row.id), [3, 2, 1]);
+  }
 });

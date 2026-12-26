@@ -1,10 +1,11 @@
 "use client";
 
 import { puedeAccederCierre } from "@/lib/access-control";
+import { filtrarListaPrecios, obtenerMarcasListaPrecios } from "@/lib/price-list-view";
 
 import type { FormEvent } from "react";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import DashboardIcon, {
   type DashboardIconName,
 } from "@/app/dashboard/_components/dashboard-icon";
@@ -67,17 +68,11 @@ function formatearPrecioInput(value: string) {
     : value;
 }
 
-function normalizarBusqueda(value: string) {
-  return value
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
-}
-
 export default function ListaPreciosAdminWorkspace() {
   const [items, setItems] = useState<PriceListItem[]>([]);
   const [form, setForm] = useState<FormState>(emptyForm);
   const [busqueda, setBusqueda] = useState("");
+  const [marcaFiltro, setMarcaFiltro] = useState("");
   const [editandoId, setEditandoId] = useState<number | null>(null);
   const [mensaje, setMensaje] = useState("");
   const [mensajeTipo, setMensajeTipo] = useState<"info" | "error">("info");
@@ -87,7 +82,14 @@ export default function ListaPreciosAdminWorkspace() {
   const [puedeEliminar, setPuedeEliminar] = useState(false);
   const [user, setUser] = useState<SessionUser | null>(null);
 
-  const cargarLista = async () => {
+  const actualizarItems = useCallback((data: unknown) => {
+    const siguientes: PriceListItem[] = Array.isArray(data) ? data : [];
+    const marcasDisponibles = obtenerMarcasListaPrecios(siguientes);
+    setItems(siguientes);
+    setMarcaFiltro((actual) => marcasDisponibles.some(({ value }) => value === actual) ? actual : "");
+  }, []);
+
+  const cargarLista = useCallback(async () => {
     try {
       setCargando(true);
       setMensaje("");
@@ -101,7 +103,7 @@ export default function ListaPreciosAdminWorkspace() {
         return;
       }
 
-      setItems(Array.isArray(data.items) ? data.items : []);
+      actualizarItems(data.items);
       setPuedeEliminar(Boolean(data.puedeEliminar));
     } catch {
       setMensaje("Error cargando lista de precios");
@@ -109,7 +111,7 @@ export default function ListaPreciosAdminWorkspace() {
     } finally {
       setCargando(false);
     }
-  };
+  }, [actualizarItems]);
 
   const cargarUsuario = async () => {
     try {
@@ -125,24 +127,16 @@ export default function ListaPreciosAdminWorkspace() {
   useEffect(() => {
     void cargarLista();
     void cargarUsuario();
-  }, []);
+  }, [cargarLista]);
 
-  const itemsFiltrados = useMemo(() => {
-    const filtro = normalizarBusqueda(busqueda.trim());
-
-    if (!filtro) {
-      return items;
-    }
-
-    return items.filter((item) =>
-      normalizarBusqueda(`${item.marca} ${item.referencia}`).includes(filtro)
-    );
-  }, [busqueda, items]);
-
-  const totalMarcas = useMemo(
-    () => new Set(items.map((item) => normalizarBusqueda(item.marca))).size,
-    [items]
+  const marcas = useMemo(() => obtenerMarcasListaPrecios(items), [items]);
+  const marcaActiva = marcas.some(({ value }) => value === marcaFiltro) ? marcaFiltro : "";
+  const itemsFiltrados = useMemo(
+    () => filtrarListaPrecios(items, busqueda, marcaActiva),
+    [items, busqueda, marcaActiva]
   );
+  const hayFiltros = Boolean(marcaActiva || busqueda.trim());
+  const totalMarcas = marcas.length;
   const referenciasConPrecioContado = useMemo(
     () => items.filter((item) => item.precioContado !== null).length,
     [items]
@@ -207,7 +201,7 @@ export default function ListaPreciosAdminWorkspace() {
         return;
       }
 
-      setItems(Array.isArray(data.items) ? data.items : []);
+      actualizarItems(data.items);
       setMensaje(data.mensaje || "Lista de precios actualizada");
       setMensajeTipo("info");
       limpiarFormulario();
@@ -260,7 +254,7 @@ export default function ListaPreciosAdminWorkspace() {
         return;
       }
 
-      setItems(Array.isArray(data.items) ? data.items : []);
+      actualizarItems(data.items);
       setMensaje(data.mensaje || "Precio eliminado correctamente");
       setMensajeTipo("info");
 
@@ -501,7 +495,7 @@ export default function ListaPreciosAdminWorkspace() {
           </section>
 
           <section className="mt-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_8px_24px_rgba(15,23,42,0.045)]">
-            <div className="flex flex-col gap-4 border-b border-slate-200 px-5 py-5 sm:px-6 md:flex-row md:items-end md:justify-between">
+            <div className="flex flex-col gap-4 border-b border-slate-200 px-5 py-5 sm:px-6 xl:flex-row xl:items-end xl:justify-between">
               <div className="flex items-start gap-3">
                 <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
                   <DashboardIcon name="catalog" className="h-6 w-6" />
@@ -510,23 +504,43 @@ export default function ListaPreciosAdminWorkspace() {
                   <p className="text-xs font-black uppercase tracking-[0.16em] text-[#e30613]">
                     Catálogo comercial
                   </p>
-                  <h2 className="mt-1 text-xl font-black tracking-tight sm:text-2xl">
+                  <h2 className="mt-1 text-xl font-black tracking-tight sm:text-2xl" aria-live="polite">
+                    {hayFiltros && <>{itemsFiltrados.length} de </>}
                     {items.length} referencia{items.length === 1 ? "" : "s"}
                   </h2>
                 </div>
               </div>
 
-              <div className="relative w-full md:max-w-sm">
-                <DashboardIcon
-                  name="search"
-                  className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400"
-                />
-                <input
-                  value={busqueda}
-                  onChange={(event) => setBusqueda(event.target.value)}
-                  placeholder="Buscar marca o referencia..."
-                  className="min-h-[50px] w-full rounded-xl border border-slate-300 bg-white pl-12 pr-4 text-sm font-semibold outline-none transition placeholder:font-normal placeholder:text-slate-400 focus:border-[#e30613] focus:ring-4 focus:ring-red-50"
-                />
+              <div className="grid w-full gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] xl:max-w-[620px]">
+                <label className="flex min-w-0 flex-col gap-2 text-sm font-bold text-slate-700">
+                  Marca
+                  <select
+                    value={marcaActiva}
+                    onChange={(event) => setMarcaFiltro(event.target.value)}
+                    disabled={cargando || marcas.length === 0}
+                    className={`${inputClass} disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500`}
+                  >
+                    <option value="">Todas las marcas</option>
+                    {marcas.map(({ value, label }) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex min-w-0 flex-col gap-2 text-sm font-bold text-slate-700">
+                  Buscar marca o referencia
+                  <span className="relative block">
+                    <DashboardIcon
+                      name="search"
+                      className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400"
+                    />
+                    <input
+                      value={busqueda}
+                      onChange={(event) => setBusqueda(event.target.value)}
+                      placeholder="Buscar marca o referencia..."
+                      className="min-h-[50px] w-full rounded-xl border border-slate-300 bg-white pl-12 pr-4 text-sm font-semibold outline-none transition placeholder:font-normal placeholder:text-slate-400 focus:border-[#e30613] focus:ring-4 focus:ring-red-50"
+                    />
+                  </span>
+                </label>
               </div>
             </div>
 
@@ -554,7 +568,7 @@ export default function ListaPreciosAdminWorkspace() {
                   ) : itemsFiltrados.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="px-6 py-16 text-center text-slate-500">
-                        No hay precios que coincidan con la búsqueda.
+                        {hayFiltros ? "No hay precios que coincidan con los filtros." : "No hay precios registrados."}
                       </td>
                     </tr>
                   ) : (

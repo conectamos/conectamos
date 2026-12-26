@@ -9,6 +9,7 @@ import {
   type NavigationItem,
 } from "@/app/dashboard/_components/operations-dashboard";
 import { formatoPesos } from "@/lib/monthly-reports-view";
+import { filtrarListaPrecios, obtenerMarcasListaPrecios } from "@/lib/price-list-view";
 
 type SessionProps = {
   perfilNombre: string;
@@ -32,13 +33,6 @@ function PrecioContado({ valor }: { valor: number | null }) {
   ) : (
     formatoPesos(valor)
   );
-}
-
-function normalizarBusqueda(value: string) {
-  return value
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
 }
 
 function formatoFecha(value: string | undefined) {
@@ -65,6 +59,7 @@ export default function ListaPreciosVendedorWorkspace({
 }) {
   const [items, setItems] = useState<PriceListItem[]>([]);
   const [busqueda, setBusqueda] = useState("");
+  const [marcaFiltro, setMarcaFiltro] = useState("");
   const [mensaje, setMensaje] = useState("");
   const [cargando, setCargando] = useState(true);
 
@@ -93,19 +88,14 @@ export default function ListaPreciosVendedorWorkspace({
     void cargarLista();
   }, []);
 
-  const itemsFiltrados = useMemo(() => {
-    const filtro = normalizarBusqueda(busqueda.trim());
+  const marcasOpciones = useMemo(() => obtenerMarcasListaPrecios(items), [items]);
+  const marcaFiltroActiva = marcasOpciones.some(({ value }) => value === marcaFiltro) ? marcaFiltro : "";
+  const itemsFiltrados = useMemo(
+    () => filtrarListaPrecios(items, busqueda, marcaFiltroActiva),
+    [items, busqueda, marcaFiltroActiva]
+  );
 
-    if (!filtro) {
-      return items;
-    }
-
-    return items.filter((item) =>
-      normalizarBusqueda(`${item.marca} ${item.referencia}`).includes(filtro)
-    );
-  }, [busqueda, items]);
-
-  const marcasDisponibles = new Set(items.map((item) => item.marca)).size;
+  const marcasDisponibles = marcasOpciones.length;
   const ultimaActualizacion = items.reduce<string | undefined>(
     (ultima, item) => {
       if (!ultima || new Date(item.updatedAt) > new Date(ultima)) {
@@ -247,8 +237,8 @@ export default function ListaPreciosVendedorWorkspace({
           </section>
 
           <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_8px_24px_rgba(15,23,42,0.05)] sm:p-6">
-            <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-              <div className="flex items-center gap-3">
+            <div className="flex flex-col gap-5 xl:flex-row xl:items-center xl:justify-between">
+              <div className="flex shrink-0 items-center gap-3">
                 <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-950 text-white">
                   <DashboardIcon name="search" className="h-5 w-5" />
                 </span>
@@ -259,18 +249,37 @@ export default function ListaPreciosVendedorWorkspace({
                   <h2 className="mt-1 text-xl font-black">Encuentra un equipo</h2>
                 </div>
               </div>
-              <label className="relative block w-full lg:max-w-xl">
-                <DashboardIcon
-                  name="search"
-                  className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                />
-                <input
-                  value={busqueda}
-                  onChange={(event) => setBusqueda(event.target.value)}
-                  placeholder="Buscar marca o referencia..."
-                  className="min-h-[50px] w-full rounded-xl border border-slate-300 bg-white py-3 pl-11 pr-4 text-sm font-semibold text-slate-900 outline-none transition focus:border-red-400 focus:ring-4 focus:ring-red-50"
-                />
-              </label>
+              <div className="grid w-full min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,220px)] xl:max-w-3xl">
+                <label className="block min-w-0">
+                  <span className="mb-1.5 block text-xs font-semibold text-slate-600">Buscar marca o referencia</span>
+                  <span className="relative block">
+                    <DashboardIcon
+                      name="search"
+                      className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                    />
+                    <input
+                      value={busqueda}
+                      onChange={(event) => setBusqueda(event.target.value)}
+                      placeholder="Buscar marca o referencia..."
+                      className="min-h-[50px] w-full rounded-xl border border-slate-300 bg-white py-3 pl-11 pr-4 text-sm font-semibold text-slate-900 outline-none transition focus:border-red-400 focus:ring-4 focus:ring-red-50"
+                    />
+                  </span>
+                </label>
+                <label className="block min-w-0">
+                  <span className="mb-1.5 block text-xs font-semibold text-slate-600">Marca</span>
+                  <select
+                    value={marcaFiltroActiva}
+                    onChange={(event) => setMarcaFiltro(event.target.value)}
+                    disabled={cargando || marcasOpciones.length === 0}
+                    className="min-h-[50px] w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-900 outline-none transition focus:border-red-400 focus:ring-4 focus:ring-red-50 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500"
+                  >
+                    <option value="">Todas las marcas</option>
+                    {marcasOpciones.map(({ value, label }) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
             </div>
           </section>
 
@@ -304,7 +313,7 @@ export default function ListaPreciosVendedorWorkspace({
               <div className="px-5 py-14 text-center">
                 <DashboardIcon name="search" className="mx-auto h-8 w-8 text-slate-300" />
                 <p className="mt-3 text-sm font-semibold text-slate-500">
-                  No hay precios que coincidan con la búsqueda.
+                  No hay precios que coincidan con los filtros.
                 </p>
               </div>
             ) : (
