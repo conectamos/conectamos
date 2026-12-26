@@ -111,7 +111,7 @@ export async function obtenerListaPrecios() {
         "createdAt",
         "updatedAt"
       FROM "ListaPrecio"
-      ORDER BY UPPER("marca") ASC, UPPER("referencia") ASC, "id" ASC
+      ORDER BY "precio" DESC, UPPER("marca") ASC, UPPER("referencia") ASC, "id" ASC
     `
   )) as Array<Record<string, unknown>>;
 

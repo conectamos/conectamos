@@ -85,7 +85,7 @@ function probe(path, overrides = {}) {
 }
 
 test("administración presenta los dos precios, distingue pendiente de cero y mantiene búsqueda", () => {
-  const ui = probe(adminPath);
+  const ui = probe(adminPath, { items: [items[1], items[0]] });
   const tree = ui.render();
   const text = textOf(tree);
   assert.match(text, /Precio financiado/i);
@@ -94,6 +94,8 @@ test("administración presenta los dos precios, distingue pendiente de cero y ma
   assert.match(text, /\$\s*1\.300\.000/);
   assert.match(text, /Pendiente/i);
   assert.match(text, /\$\s*0/);
+  const orderedTable = textOf(elements(tree).find((node) => node.type === "table"));
+  assert.ok(orderedTable.indexOf("VIVO QA") < orderedTable.indexOf("HONOR QA"));
   assert.equal(ui.view.referenciasConPrecioContado, 1);
   assert.ok(elements(tree).some((node) => node.type === "form" && /grid/.test(node.props.className)));
   ui.state.busqueda = "vivo";
@@ -146,7 +148,7 @@ test("el formulario administrativo guarda ambos precios por separado y permite d
 });
 
 test("el asesor consulta ambos precios en escritorio y móvil sin acciones de administración", () => {
-  const ui = probe(vendorPath);
+  const ui = probe(vendorPath, { items: [items[1], items[0]] });
   const tree = ui.render();
   const table = elements(tree).find((node) => node.type === "table");
   const mobile = elements(tree).find((node) => typeof node.props?.className === "string" && node.props.className.includes("md:hidden") && textOf(node).includes("HONOR QA"));
@@ -159,6 +161,7 @@ test("el asesor consulta ambos precios en escritorio y móvil sin acciones de ad
     assert.match(text, /Pendiente/i);
     assert.match(text, /\$\s*0/);
     assert.doesNotMatch(text, /comisi[oó]n|editar|eliminar/i);
+    assert.ok(text.indexOf("VIVO QA") < text.indexOf("HONOR QA"));
   }
   assert.ok(!elements(tree).some((node) => node.type === "form"));
   ui.state.busqueda = "vivo";

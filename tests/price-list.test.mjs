@@ -71,7 +71,7 @@ test("la migración conserva las referencias y el precio anterior como financiad
   await db.exec(migration);
   assert.deepEqual((await db.query('SELECT precio, "precioContado", "comisionVendedor", "updatedAt"::text FROM "ListaPrecio" ORDER BY id')).rows, installed);
   const response = await successful(await api(vendor).GET());
-  assert.deepEqual(response.items.map((item) => item.marca), ["Honor", "ZTE"]);
+  assert.deepEqual(response.items.map((item) => item.marca), ["ZTE", "Honor"]);
   assert.equal(response.puedeGestionar, false);
   assert.equal(response.puedeEliminar, false);
   const price = find(response.items, "ZTE QA");
@@ -85,12 +85,14 @@ test("altas y ediciones guardan los dos importes, distinguen cero de pendiente y
   const route = api();
   const info = { marca: "  Motorola  ", referencia: " MOTO QA " };
   const created = await successful(await route.POST(request("POST", { ...info, precioFinanciado: "$ 900.000", precioContado: "700.000" })));
+  assert.deepEqual(created.items.map((row) => row.precioFinanciado), [1300000, 900000, 700000]);
   const item = find(created.items, "MOTO QA");
   assert.equal(item.precioFinanciado, 900000);
   assert.equal(item.precioContado, 700000);
   const update = { id: item.id, marca: item.marca, referencia: item.referencia };
-  const oldEdit = await successful(await route.PATCH(request("PATCH", { ...update, precio: "950000", comisionVendedor: 40000 })));
-  assert.equal(find(oldEdit.items, item.referencia).precioFinanciado, 950000);
+  const oldEdit = await successful(await route.PATCH(request("PATCH", { ...update, precio: "1450000", comisionVendedor: 40000 })));
+  assert.deepEqual(oldEdit.items.map((row) => row.precioFinanciado), [1450000, 1300000, 700000]);
+  assert.equal(find(oldEdit.items, item.referencia).precioFinanciado, 1450000);
   assert.equal(find(oldEdit.items, item.referencia).precioContado, 700000);
   await successful(await route.PATCH(request("PATCH", { ...update, precioFinanciado: 950000, precioContado: 0 })));
   assert.equal(find((await successful(await api(vendor).GET())).items, item.referencia).precioContado, 0);
@@ -98,7 +100,8 @@ test("altas y ediciones guardan los dos importes, distinguen cero de pendiente y
     const cleared = await successful(await route.PATCH(request("PATCH", { ...update, precioFinanciado: 950000, precioContado: blank })));
     assert.equal(find(cleared.items, item.referencia).precioContado, null);
   }
-  const legacy = await successful(await route.POST(request("POST", { marca: "Apple", referencia: "iPhone QA", precio: 1000000, comisionVendedor: 30000 })));
+  const legacy = await successful(await route.POST(request("POST", { marca: "Apple", referencia: "iPhone QA", precio: 1300000, comisionVendedor: 30000 })));
+  assert.deepEqual(legacy.items.map((row) => row.referencia), ["iPhone QA", "ZTE QA", "MOTO QA", "Honor QA"]);
   assert.equal(find(legacy.items, "iPhone QA").precioContado, null);
   const original = find(legacy.items, "ZTE QA");
   await successful(await route.PATCH(request("PATCH", { id: original.id, marca: original.marca, referencia: original.referencia, precioFinanciado: 1300000, precioContado: 1100000 })));
