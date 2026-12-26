@@ -4,8 +4,8 @@ export type PriceListItem = {
   id: number;
   marca: string;
   referencia: string;
-  precio: number;
-  comisionVendedor: number;
+  precioFinanciado: number;
+  precioContado: number | null;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -31,8 +31,8 @@ function toPriceListItem(row: Record<string, unknown>): PriceListItem {
     id: toNumber(row.id),
     marca: String(row.marca || ""),
     referencia: String(row.referencia || ""),
-    precio: toNumber(row.precio),
-    comisionVendedor: toNumber(row.comisionVendedor),
+    precioFinanciado: toNumber(row.precio),
+    precioContado: row.precioContado == null ? null : toNumber(row.precioContado),
     createdAt: toDate(row.createdAt),
     updatedAt: toDate(row.updatedAt),
   };
@@ -47,6 +47,7 @@ async function ensurePriceListSchema() {
           "marca" TEXT NOT NULL,
           "referencia" TEXT NOT NULL,
           "precio" DOUBLE PRECISION NOT NULL DEFAULT 0,
+          "precioContado" DOUBLE PRECISION,
           "comisionVendedor" DOUBLE PRECISION NOT NULL DEFAULT 0,
           "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
           "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -56,13 +57,8 @@ async function ensurePriceListSchema() {
 
       await prisma.$executeRawUnsafe(`
         ALTER TABLE "ListaPrecio"
-        ADD COLUMN IF NOT EXISTS "comisionVendedor" DOUBLE PRECISION NOT NULL DEFAULT 0;
-      `);
-
-      await prisma.$executeRawUnsafe(`
-        UPDATE "ListaPrecio"
-        SET "comisionVendedor" = 0
-        WHERE "comisionVendedor" IS NULL;
+        ADD COLUMN IF NOT EXISTS "comisionVendedor" DOUBLE PRECISION NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS "precioContado" DOUBLE PRECISION;
       `);
 
       await prisma.$executeRawUnsafe(`
@@ -91,16 +87,14 @@ export function normalizarClaveReferenciaListaPrecio(value: unknown) {
 
 export function normalizarPrecioLista(value: unknown) {
   if (typeof value === "number") {
-    return Number.isFinite(value) ? Math.max(0, Math.round(value)) : Number.NaN;
+    return Number.isSafeInteger(value) && value >= 0 ? value : Number.NaN;
   }
 
-  const digits = String(value || "").replace(/[^\d]/g, "");
-  if (!digits) {
-    return Number.NaN;
-  }
-
-  const price = Number(digits);
-  return Number.isFinite(price) ? Math.max(0, Math.round(price)) : Number.NaN;
+  if (typeof value !== "string") return Number.NaN;
+  const text = value.trim().replace(/^\$\s*/, "");
+  if (!/^\d+$/.test(text) && !/^\d{1,3}(?:\.\d{3})+$/.test(text)) return Number.NaN;
+  const price = Number(text.replace(/\./g, ""));
+  return Number.isSafeInteger(price) && price >= 0 ? price : Number.NaN;
 }
 
 export async function obtenerListaPrecios() {
@@ -113,7 +107,7 @@ export async function obtenerListaPrecios() {
         "marca",
         "referencia",
         "precio",
-        "comisionVendedor",
+        "precioContado",
         "createdAt",
         "updatedAt"
       FROM "ListaPrecio"
@@ -134,7 +128,7 @@ export async function obtenerListaPrecioPorId(id: number) {
         "marca",
         "referencia",
         "precio",
-        "comisionVendedor",
+        "precioContado",
         "createdAt",
         "updatedAt"
       FROM "ListaPrecio"
@@ -150,21 +144,21 @@ export async function obtenerListaPrecioPorId(id: number) {
 export async function crearListaPrecio(params: {
   marca: string;
   referencia: string;
-  precio: number;
-  comisionVendedor: number;
+  precioFinanciado: number;
+  precioContado?: number | null;
 }) {
   await ensurePriceListSchema();
 
   const rows = (await prisma.$queryRawUnsafe(
     `
-      INSERT INTO "ListaPrecio" ("marca", "referencia", "precio", "comisionVendedor", "createdAt", "updatedAt")
+      INSERT INTO "ListaPrecio" ("marca", "referencia", "precio", "precioContado", "createdAt", "updatedAt")
       VALUES ($1, $2, $3, $4, NOW(), NOW())
-      RETURNING "id", "marca", "referencia", "precio", "comisionVendedor", "createdAt", "updatedAt"
+      RETURNING "id", "marca", "referencia", "precio", "precioContado", "createdAt", "updatedAt"
     `,
     params.marca,
     params.referencia,
-    params.precio,
-    params.comisionVendedor
+    params.precioFinanciado,
+    params.precioContado ?? null
   )) as Array<Record<string, unknown>>;
 
   return rows[0] ? toPriceListItem(rows[0]) : null;
@@ -174,8 +168,8 @@ export async function actualizarListaPrecio(params: {
   id: number;
   marca: string;
   referencia: string;
-  precio: number;
-  comisionVendedor: number;
+  precioFinanciado: number;
+  precioContado?: number | null;
 }) {
   await ensurePriceListSchema();
 
@@ -186,16 +180,17 @@ export async function actualizarListaPrecio(params: {
         "marca" = $2,
         "referencia" = $3,
         "precio" = $4,
-        "comisionVendedor" = $5,
+        "precioContado" = CASE WHEN $5::boolean THEN $6::double precision ELSE "precioContado" END,
         "updatedAt" = NOW()
       WHERE "id" = $1
-      RETURNING "id", "marca", "referencia", "precio", "comisionVendedor", "createdAt", "updatedAt"
+      RETURNING "id", "marca", "referencia", "precio", "precioContado", "createdAt", "updatedAt"
     `,
     params.id,
     params.marca,
     params.referencia,
-    params.precio,
-    params.comisionVendedor
+    params.precioFinanciado,
+    params.precioContado !== undefined,
+    params.precioContado ?? null
   )) as Array<Record<string, unknown>>;
 
   return rows[0] ? toPriceListItem(rows[0]) : null;

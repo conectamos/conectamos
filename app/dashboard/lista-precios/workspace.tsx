@@ -18,16 +18,16 @@ type PriceListItem = {
   id: number;
   marca: string;
   referencia: string;
-  precio: number;
-  comisionVendedor: number;
+  precioFinanciado: number;
+  precioContado: number | null;
   updatedAt: string;
 };
 
 type FormState = {
   marca: string;
   referencia: string;
-  precio: string;
-  comisionVendedor: string;
+  precioFinanciado: string;
+  precioContado: string;
 };
 
 type SessionUser = {
@@ -48,8 +48,8 @@ type SummaryMetric = readonly [
 const emptyForm: FormState = {
   marca: "",
   referencia: "",
-  precio: "",
-  comisionVendedor: "",
+  precioFinanciado: "",
+  precioContado: "",
 };
 
 function formatoPesos(value: number) {
@@ -57,7 +57,14 @@ function formatoPesos(value: number) {
 }
 
 function limpiarPrecioInput(value: string) {
-  return value.replace(/[^\d]/g, "");
+  const amount = value.trim().replace(/^\$\s*/, "");
+  return /^[\d.\s]*$/.test(amount) ? amount.replace(/[.\s]/g, "") : value;
+}
+
+function formatearPrecioInput(value: string) {
+  return /^\d+$/.test(value) && Number.isSafeInteger(Number(value))
+    ? formatoPesos(Number(value))
+    : value;
 }
 
 function normalizarBusqueda(value: string) {
@@ -136,8 +143,8 @@ export default function ListaPreciosAdminWorkspace() {
     () => new Set(items.map((item) => normalizarBusqueda(item.marca))).size,
     [items]
   );
-  const referenciasConComision = useMemo(
-    () => items.filter((item) => Number(item.comisionVendedor || 0) > 0).length,
+  const referenciasConPrecioContado = useMemo(
+    () => items.filter((item) => item.precioContado !== null).length,
     [items]
   );
 
@@ -155,11 +162,21 @@ export default function ListaPreciosAdminWorkspace() {
 
     const marca = form.marca.trim();
     const referencia = form.referencia.trim();
-    const precio = limpiarPrecioInput(form.precio);
-    const comisionVendedor = limpiarPrecioInput(form.comisionVendedor);
+    const precioFinanciado = Number(form.precioFinanciado);
+    const precioContado = form.precioContado === "" ? null : Number(form.precioContado);
 
-    if (!marca || !referencia || !precio) {
-      setMensaje("Completa marca, referencia y precio");
+    if (!marca || !referencia || form.precioFinanciado === "") {
+      setMensaje("Completa marca, referencia y precio financiado");
+      setMensajeTipo("error");
+      return;
+    }
+    if (!/^\d+$/.test(form.precioFinanciado) || !Number.isSafeInteger(precioFinanciado)) {
+      setMensaje("Ingresa un precio financiado válido");
+      setMensajeTipo("error");
+      return;
+    }
+    if (precioContado !== null && (!/^\d+$/.test(form.precioContado) || !Number.isSafeInteger(precioContado))) {
+      setMensaje("Ingresa un precio de contado válido o déjalo pendiente");
       setMensajeTipo("error");
       return;
     }
@@ -177,8 +194,8 @@ export default function ListaPreciosAdminWorkspace() {
           id: editandoId,
           marca,
           referencia,
-          precio,
-          comisionVendedor,
+          precioFinanciado,
+          precioContado,
         }),
       });
 
@@ -207,8 +224,8 @@ export default function ListaPreciosAdminWorkspace() {
     setForm({
       marca: item.marca,
       referencia: item.referencia,
-      precio: String(Math.round(Number(item.precio || 0))),
-      comisionVendedor: String(Math.round(Number(item.comisionVendedor || 0))),
+      precioFinanciado: String(Math.round(item.precioFinanciado)),
+      precioContado: item.precioContado === null ? "" : String(Math.round(item.precioContado)),
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -266,7 +283,7 @@ export default function ListaPreciosAdminWorkspace() {
     .map((parte) => parte[0]?.toUpperCase())
     .join("");
   const inputClass =
-    "min-h-[50px] rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-950 outline-none transition placeholder:font-normal placeholder:text-slate-400 focus:border-[#e30613] focus:ring-4 focus:ring-red-50";
+    "min-h-[50px] w-full min-w-0 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-950 outline-none transition placeholder:font-normal placeholder:text-slate-400 focus:border-[#e30613] focus:ring-4 focus:ring-red-50";
 
   const navigationItems: NavigationItem[] = [
     { href: "/dashboard", icon: "home", label: "Inicio" },
@@ -303,11 +320,10 @@ export default function ListaPreciosAdminWorkspace() {
                 <span className="text-slate-600">Lista de precios</span>
               </nav>
               <h1 className="text-[30px] font-black tracking-tight sm:text-[34px]">
-                Precios y comisiones
+                Lista de precios
               </h1>
               <p className="mt-1.5 max-w-3xl text-sm leading-6 text-slate-500 sm:text-base">
-                Administra las referencias, precios y comisiones que consulta el
-                equipo comercial.
+                Administra los precios financiados y de contado que consulta el equipo comercial.
               </p>
             </div>
 
@@ -351,9 +367,9 @@ export default function ListaPreciosAdminWorkspace() {
                 ],
                 [
                   "cash",
-                  "CON COMISIÓN",
-                  referenciasConComision,
-                  "Referencias con incentivo configurado.",
+                  "CON PRECIO DE CONTADO",
+                  referenciasConPrecioContado,
+                  "Referencias con precio de contado registrado.",
                 ],
               ] satisfies SummaryMetric[]
             ).map(([icon, label, value, detail]) => (
@@ -424,9 +440,9 @@ export default function ListaPreciosAdminWorkspace() {
 
             <form
               onSubmit={(event) => void guardarPrecio(event)}
-              className="grid gap-4 p-5 sm:p-6 lg:grid-cols-[1fr_1.25fr_190px_190px_auto] lg:items-end"
+              className="grid gap-4 p-5 sm:grid-cols-2 sm:p-6 xl:grid-cols-4 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1fr)_minmax(0,1fr)_auto] 2xl:items-end"
             >
-              <label className="flex flex-col gap-2 text-sm font-bold text-slate-700">
+              <label className="flex min-w-0 flex-col gap-2 text-sm font-bold text-slate-700">
                 Marca
                 <input
                   value={form.marca}
@@ -435,7 +451,7 @@ export default function ListaPreciosAdminWorkspace() {
                   className={inputClass}
                 />
               </label>
-              <label className="flex flex-col gap-2 text-sm font-bold text-slate-700">
+              <label className="flex min-w-0 flex-col gap-2 text-sm font-bold text-slate-700">
                 Referencia
                 <input
                   value={form.referencia}
@@ -444,37 +460,35 @@ export default function ListaPreciosAdminWorkspace() {
                   className={inputClass}
                 />
               </label>
-              <label className="flex flex-col gap-2 text-sm font-bold text-slate-700">
-                Precio
+              <label className="flex min-w-0 flex-col gap-2 text-sm font-bold text-slate-700">
+                Precio financiado
                 <input
-                  value={form.precio}
+                  value={formatearPrecioInput(form.precioFinanciado)}
                   onChange={(event) =>
-                    setField("precio", limpiarPrecioInput(event.target.value))
+                    setField("precioFinanciado", limpiarPrecioInput(event.target.value))
                   }
                   inputMode="numeric"
-                  placeholder="1200000"
+                  aria-required="true"
+                  placeholder="$ 1.200.000"
                   className={inputClass}
                 />
               </label>
-              <label className="flex flex-col gap-2 text-sm font-bold text-slate-700">
-                Comisión
+              <label className="flex min-w-0 flex-col gap-2 text-sm font-bold text-slate-700">
+                Precio de contado
                 <input
-                  value={form.comisionVendedor}
+                  value={formatearPrecioInput(form.precioContado)}
                   onChange={(event) =>
-                    setField(
-                      "comisionVendedor",
-                      limpiarPrecioInput(event.target.value)
-                    )
+                    setField("precioContado", limpiarPrecioInput(event.target.value))
                   }
                   inputMode="numeric"
-                  placeholder="50000"
+                  placeholder="Pendiente"
                   className={inputClass}
                 />
               </label>
               <button
                 type="submit"
                 disabled={guardando}
-                className="inline-flex min-h-[50px] items-center justify-center gap-2 rounded-xl bg-[#e30613] px-6 text-xs font-black tracking-[0.06em] text-white transition hover:bg-[#c9000b] disabled:cursor-not-allowed disabled:opacity-60"
+                className="inline-flex min-h-[50px] items-center justify-center gap-2 rounded-xl bg-[#e30613] px-6 text-xs font-black tracking-[0.06em] text-white transition hover:bg-[#c9000b] disabled:cursor-not-allowed disabled:opacity-60 sm:col-span-2 xl:col-span-4 xl:justify-self-end 2xl:col-span-1"
               >
                 <DashboardIcon name="approvals" className="h-5 w-5" />
                 {guardando
@@ -522,8 +536,8 @@ export default function ListaPreciosAdminWorkspace() {
                   <tr className="border-b border-slate-200 text-left text-[11px] font-black uppercase tracking-[0.1em] text-slate-500">
                     <th className="px-5 py-4">Marca</th>
                     <th className="px-5 py-4">Referencia</th>
-                    <th className="px-5 py-4 text-right">Precio</th>
-                    <th className="px-5 py-4 text-right">Comisión</th>
+                    <th className="px-5 py-4 text-right">Precio financiado</th>
+                    <th className="px-5 py-4 text-right">Precio de contado</th>
                     <th className="px-5 py-4 text-right">Acciones</th>
                   </tr>
                 </thead>
@@ -555,11 +569,15 @@ export default function ListaPreciosAdminWorkspace() {
                         <td className="px-5 py-4 font-semibold text-slate-700">
                           {item.referencia}
                         </td>
-                        <td className="whitespace-nowrap px-5 py-4 text-right font-black text-emerald-700">
-                          {formatoPesos(item.precio)}
+                        <td className="whitespace-nowrap px-5 py-4 text-right font-black text-slate-950">
+                          {formatoPesos(item.precioFinanciado)}
                         </td>
-                        <td className="whitespace-nowrap px-5 py-4 text-right font-black text-amber-700">
-                          {formatoPesos(item.comisionVendedor)}
+                        <td className="whitespace-nowrap px-5 py-4 text-right font-black text-slate-950">
+                          {item.precioContado === null ? (
+                            <span className="inline-flex rounded-md bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">
+                              Pendiente
+                            </span>
+                          ) : formatoPesos(item.precioContado)}
                         </td>
                         <td className="px-5 py-4">
                           <div className="flex justify-end gap-2">

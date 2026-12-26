@@ -465,4 +465,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS "InvoiceReminderDelivery_invoiceId_dueDate_rec
 CREATE INDEX IF NOT EXISTS "InvoiceReminderDelivery_state_nextAttempt_dueDate_idx"
  ON "InvoiceReminderDelivery" ("state", "nextAttempt", "dueDate");
 CREATE INDEX IF NOT EXISTS "InvoiceReminderDelivery_state_leaseUntil_idx" ON "InvoiceReminderDelivery" ("state", "leaseUntil");
+-- Preserve financed prices in the existing price column. Cash prices start unknown.
+ALTER TABLE IF EXISTS "ListaPrecio"
+ ADD COLUMN IF NOT EXISTS "precioContado" DOUBLE PRECISION;
 COMMIT;

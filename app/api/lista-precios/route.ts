@@ -17,8 +17,9 @@ function serializeItem(item: PriceListItem) {
     id: item.id,
     marca: item.marca,
     referencia: item.referencia,
-    precio: item.precio,
-    comisionVendedor: item.comisionVendedor,
+    precio: item.precioFinanciado,
+    precioFinanciado: item.precioFinanciado,
+    precioContado: item.precioContado,
     createdAt: item.createdAt.toISOString(),
     updatedAt: item.updatedAt.toISOString(),
   };
@@ -40,13 +41,15 @@ async function requireUser() {
 function validarDatos(body: Record<string, unknown>) {
   const marca = normalizarTextoListaPrecio(body.marca);
   const referencia = normalizarTextoListaPrecio(body.referencia);
-  const precio = normalizarPrecioLista(body.precio);
-  const comisionVendedor =
-    body.comisionVendedor === undefined ||
-    body.comisionVendedor === null ||
-    String(body.comisionVendedor).trim() === ""
-      ? 0
-      : normalizarPrecioLista(body.comisionVendedor);
+  const precioFinanciado = normalizarPrecioLista(
+    Object.hasOwn(body, "precioFinanciado") ? body.precioFinanciado : body.precio
+  );
+  const valorContado = body.precioContado;
+  const precioContado = valorContado === undefined
+    ? undefined
+    : valorContado === null || (typeof valorContado === "string" && valorContado.trim() === "")
+      ? null
+      : normalizarPrecioLista(valorContado);
 
   if (!marca) {
     return { ok: false as const, error: "La marca es obligatoria" };
@@ -56,20 +59,17 @@ function validarDatos(body: Record<string, unknown>) {
     return { ok: false as const, error: "La referencia es obligatoria" };
   }
 
-  if (!Number.isFinite(precio) || precio < 0) {
-    return { ok: false as const, error: "El precio es obligatorio" };
+  if (!Number.isFinite(precioFinanciado)) {
+    return { ok: false as const, error: "El precio financiado es obligatorio y debe ser válido" };
   }
 
-  if (!Number.isFinite(comisionVendedor) || comisionVendedor < 0) {
-    return {
-      ok: false as const,
-      error: "La comision del vendedor debe ser un valor valido",
-    };
+  if (precioContado !== undefined && precioContado !== null && !Number.isFinite(precioContado)) {
+    return { ok: false as const, error: "El precio de contado debe ser un valor válido" };
   }
 
   return {
     ok: true as const,
-    data: { marca, referencia, precio, comisionVendedor },
+    data: { marca, referencia, precioFinanciado, precioContado },
   };
 }
 

@@ -8,6 +8,7 @@ import {
   DashboardSidebar,
   type NavigationItem,
 } from "@/app/dashboard/_components/operations-dashboard";
+import { formatoPesos } from "@/lib/monthly-reports-view";
 
 type SessionProps = {
   perfilNombre: string;
@@ -18,12 +19,19 @@ type PriceListItem = {
   id: number;
   marca: string;
   referencia: string;
-  precio: number;
+  precioFinanciado: number;
+  precioContado: number | null;
   updatedAt: string;
 };
 
-function formatoPesos(value: number) {
-  return `$ ${Number(value || 0).toLocaleString("es-CO")}`;
+function PrecioContado({ valor }: { valor: number | null }) {
+  return valor === null ? (
+    <span className="inline-block rounded-md bg-amber-50 px-2 py-1 text-sm font-bold text-amber-900">
+      Pendiente
+    </span>
+  ) : (
+    formatoPesos(valor)
+  );
 }
 
 function normalizarBusqueda(value: string) {
@@ -305,9 +313,10 @@ export default function ListaPreciosVendedorWorkspace({
                   <table className="w-full min-w-[720px]">
                     <thead className="bg-slate-50">
                       <tr className="text-left text-[10px] font-black uppercase tracking-[0.16em] text-slate-500">
-                        <th className="w-[28%] px-6 py-4">Marca</th>
-                        <th className="px-6 py-4">Referencia</th>
-                        <th className="w-[200px] px-6 py-4 text-right">Precio</th>
+                        <th scope="col" className="w-[22%] px-6 py-4">Marca</th>
+                        <th scope="col" className="px-6 py-4">Referencia</th>
+                        <th scope="col" className="w-[200px] px-6 py-4 text-right">Precio financiado</th>
+                        <th scope="col" className="w-[200px] px-6 py-4 text-right">Precio de contado</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -319,8 +328,11 @@ export default function ListaPreciosVendedorWorkspace({
                           <td className="px-6 py-4 text-sm font-semibold text-slate-700">
                             {item.referencia}
                           </td>
-                          <td className="px-6 py-4 text-right text-base font-black text-slate-950">
-                            {formatoPesos(item.precio)}
+                          <td className="whitespace-nowrap px-6 py-4 text-right text-base font-black tabular-nums text-slate-950">
+                            {formatoPesos(item.precioFinanciado)}
+                          </td>
+                          <td className="whitespace-nowrap px-6 py-4 text-right text-base font-black tabular-nums text-slate-950">
+                            <PrecioContado valor={item.precioContado} />
                           </td>
                         </tr>
                       ))}
@@ -331,19 +343,28 @@ export default function ListaPreciosVendedorWorkspace({
                 <div className="divide-y divide-slate-100 md:hidden">
                   {itemsFiltrados.map((item) => (
                     <article key={item.id} className="px-5 py-5">
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-black uppercase tracking-[0.16em] text-red-600">
-                            {item.marca}
-                          </p>
-                          <h3 className="mt-1 break-words text-sm font-bold text-slate-800">
-                            {item.referencia}
-                          </h3>
-                        </div>
-                        <p className="shrink-0 text-base font-black text-slate-950">
-                          {formatoPesos(item.precio)}
+                      <div className="min-w-0">
+                        <p className="text-xs font-black uppercase tracking-[0.16em] text-red-600">
+                          {item.marca}
                         </p>
+                        <h3 className="mt-1 break-words text-sm font-bold text-slate-800">
+                          {item.referencia}
+                        </h3>
                       </div>
+                      <dl className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 min-[375px]:grid-cols-2">
+                        <div className="min-w-0">
+                          <dt className="text-xs font-semibold text-slate-600">Precio financiado</dt>
+                          <dd className="mt-1 break-words text-base font-black tabular-nums text-slate-950">
+                            {formatoPesos(item.precioFinanciado)}
+                          </dd>
+                        </div>
+                        <div className="min-w-0">
+                          <dt className="text-xs font-semibold text-slate-600">Precio de contado</dt>
+                          <dd className="mt-1 break-words text-base font-black tabular-nums text-slate-950">
+                            <PrecioContado valor={item.precioContado} />
+                          </dd>
+                        </div>
+                      </dl>
                     </article>
                   ))}
                 </div>
