@@ -1,5 +1,6 @@
 /** Canonical approved content for the two public CRM notices and Markdown record.
- * Text and contact were approved by the user on 28 November 2026.
+ * Base text and contact were approved on 28 November 2026; the scoped pilot
+ * disclosure was added with authorization on 25 December 2026.
  * These notices describe this CRM channel; they do not assert legal compliance.
  */
 export type CrmPolicySection = { title: string; paragraphs?: readonly string[]; items?: readonly string[] };
@@ -7,7 +8,7 @@ export type CrmPolicyDocument = { title: string; summary: string; sections: read
 
 export const CRM_PRIVACY_DRAFT = false;
 export const CRM_PRIVACY_CONTACT = "andres03bk@gmail.com";
-export const CRM_PRIVACY_VERSION = "28 de noviembre de 2026";
+export const CRM_PRIVACY_VERSION = "25 de diciembre de 2026";
 export const CRM_PRIVACY_REVIEW_NOTICE = "Borrador preparado para revisión y aprobación antes de su publicación definitiva.";
 
 export const crmPrivacyDocument: CrmPolicyDocument = {
@@ -36,6 +37,7 @@ export const crmPrivacyDocument: CrmPolicyDocument = {
       title: "Servicios que intervienen en el canal",
       paragraphs: [
         "WhatsApp y Meta intervienen en la transmisión de mensajes. Dapta y Kapso pueden intervenir en la conexión y gestión del canal, según la configuración utilizada. Railway proporciona infraestructura de alojamiento de la aplicación.",
+        "MOVIL AI procesa únicamente las consultas comerciales de los participantes que han autorizado el piloto, bajo control de CONECTAMOS y con la opción de solicitar intervención humana.",
         "La operación del canal puede implicar que estos proveedores procesen los datos necesarios para prestar sus servicios. Sus propias condiciones y avisos también pueden resultar aplicables.",
       ],
     },

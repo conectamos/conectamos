@@ -11,13 +11,15 @@ import { compileMetaTemplate } from "./crm-meta-templates";
 import { crmSignatureName, crmSignedText, crmSignatureRequestId } from "./crm-signature";
 import { CRM_ADVISOR_WELCOME_TEXT, renderCrmQuickReply } from "./crm-quick-replies";
 import { createMarketingMetaAdapter } from "./marketing-meta";
+import { isPilotActor, requirePilotActor, PILOT_ACTOR_KEY } from "./crm-pilot-auth";
+import { assertPilotMaySend } from "./crm-pilot-inbound";
 
 // Ported from FINSERPAY Attention: explicit SQL scopes, transaction revalidation,
 // append-only audit, request ledger and leased provider outbox. No financial joins.
 export interface CrmDb { $queryRawUnsafe<T = unknown>(sql: string, ...values: unknown[]): Promise<T> }
 export interface CrmDatabase extends CrmDb { $transaction<T>(fn: (tx: CrmDb) => Promise<T>, options?: {isolationLevel:"ReadCommitted";timeout:number;maxWait:number}): Promise<T> }
 type CampaignLookup = (adIds: readonly string[], requireComplete?: boolean) => Promise<ReadonlySet<string>>;
-type Options = { now?: () => Date; scope?: MetaScope; advisorWelcomeRequired?: boolean; automaticAssignmentFrom?: string; automaticAssignmentAdIds?: string; activeCampaignAdIds?: CampaignLookup };
+type Options = { now?: () => Date; scope?: MetaScope; advisorWelcomeRequired?: boolean; automaticAssignmentFrom?: string; automaticAssignmentAdIds?: string; activeCampaignAdIds?: CampaignLookup; pilotOnly?: boolean };
 type AssignmentPolicyRow = { mode: CrmAssignmentPolicy['mode']; version: number; updatedAt: Date|string; lastProfileId: number };
 type ConversationRow = Omit<CrmConversation,"channel"|"createdAt"|"updatedAt"|"lastInboundAt"|"waitingSince"|"lastContactAt"|"preview"> & {
   scope:string;phoneNumberId:string;wabaId:string;createdAt:Date|string;updatedAt:Date|string;closedAt:Date|string|null;
@@ -150,6 +152,13 @@ export async function assertTeamMember(tx:CrmDb,actor:CrmActor) {
 }
 const previewSql=`(SELECT CASE WHEN m.text<>'' THEN left(m.text,160) ELSE COALESCE(m.attachment->>'fileName',CASE m.attachment->>'kind' WHEN 'image' THEN 'Imagen' WHEN 'audio' THEN 'Audio' WHEN 'video' THEN 'Video' WHEN 'document' THEN 'Documento' WHEN 'sticker' THEN 'Sticker' ELSE '' END) END FROM "CrmMessage" m WHERE m."conversationId"=c.id ORDER BY m."sentAt" DESC,m.id DESC LIMIT 1)`;
 export async function loadConversation(tx:CrmDb,actor:CrmActor,id:string,lock=false):Promise<ConversationRow> {
+  if(isPilotActor(actor)){
+    const {intent}=requirePilotActor(actor),scope=getMetaAttentionScope();
+    if(!scope||id!==intent.conversationId)throw new CrmError("Conversación no autorizada para el piloto.",403,"PILOT_SCOPE");
+    const [row]=await tx.$queryRawUnsafe<ConversationRow[]>(`SELECT c.*,NULL AS preview,0 AS "unreadCount" FROM "CrmConversation" c
+      WHERE c.id=$1::uuid AND c."deletedAt" IS NULL AND c."phoneNumberId"=$2 AND c."wabaId"=$3 ${lock?'FOR UPDATE OF c':'FOR SHARE OF c'}`,crmUuid(id),scope.phoneNumberId,scope.wabaId);
+    if(!row)throw new CrmError("Conversación no autorizada para el piloto.",404,"PILOT_SCOPE");return row;
+  }
   if(lock)await assertTeamMember(tx,actor);
   const access=scoped(actor);const [row]=await tx.$queryRawUnsafe<ConversationRow[]>(`SELECT c.*,${previewSql} AS preview,${unreadCountSql('$4')} AS "unreadCount" FROM "CrmConversation" c WHERE ${access.sql} AND c.id=$3::uuid ${lock?'FOR UPDATE OF c':'FOR SHARE OF c'}`,...access.values,crmUuid(id),actor.key);
   if(!row)throw new CrmError("Conversación no encontrada o no autorizada.",404,"NOT_FOUND");return row;
@@ -387,7 +396,15 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
     .map(value=>value.trim()).filter(value=>/^[1-9]\d{0,9}$/.test(value))
     .map(Number).filter(profileId=>profileId<=2147483647));
   const welcomeEnabled=()=>options.advisorWelcomeRequired??process.env.CRM_ADVISOR_WELCOME_REQUIRED==='true';
-  const userTransaction=<T>(actor:CrmActor,fn:(tx:CrmDb,role:CrmAccessRole)=>Promise<T>,membershipWrite=false)=>transact(async tx=>{await requireSchema(tx);const role=await currentActor(tx,actor,now(),membershipWrite);return fn(tx,role);});
+  const userTransaction=<T>(actor:CrmActor,fn:(tx:CrmDb,role:CrmAccessRole)=>Promise<T>,membershipWrite=false,pilotOperation=false)=>transact(async tx=>{
+    await requireSchema(tx);
+    if(isPilotActor(actor)){
+      if(!options.pilotOnly||!pilotOperation)throw new CrmError("Operación no autorizada para el piloto.",403,"PILOT_SCOPE");
+      requirePilotActor(actor,now());return fn(tx,"advisor");
+    }
+    if(options.pilotOnly)throw new CrmError("Identidad técnica no autorizada.",403,"PILOT_SCOPE");
+    const role=await currentActor(tx,actor,now(),membershipWrite);return fn(tx,role);
+  });
   async function checkAutomaticMode(tx:CrmDb) {
     if(effectiveAssignmentPolicy(await assignmentPolicyRow(tx),now(),automaticAssignmentFrom).mode!=='automatic')
       throw new CrmError("Activa la asignación automática para repartir los pendientes de campañas.",409,"CRM_ASSIGNMENT_MANUAL");
@@ -631,6 +648,11 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
     async deleteQuickReply(actor:CrmActor,id:string,requestId:string) {assertManager(actor);return userTransaction(actor,async (tx,role)=>{assertAdmin(role);const request=await requestLedger(tx,actor,requestId,{action:"quick_reply_delete",id:crmUuid(id)});if(!request.replay){await tx.$queryRawUnsafe(`UPDATE "CrmQuickReply" SET active=false WHERE id=$1::uuid RETURNING id`,id);await audit(tx,actor,"QUICK_REPLY_DELETED",null);await tx.$queryRawUnsafe(`SELECT pg_notify('conectamos_crm_changes','{"kind":"team"}')::text AS notified`);}return {quickReplies:await quickReplies(tx)};});},
     async media(actor:CrmActor,conversationId:string,messageId:string) {return userTransaction(actor,async tx=>{const c=await loadConversation(tx,actor,conversationId);const [m]=await tx.$queryRawUnsafe<MessageRow[]>(`SELECT * FROM "CrmMessage" WHERE id=$1::uuid AND "conversationId"=$2::uuid`,crmUuid(messageId),crmUuid(conversationId));if(!m?.attachment)throw new CrmError("Archivo no encontrado.",404,"NOT_FOUND");return {bytes:m.attachmentBytes?new Uint8Array(m.attachmentBytes):null,mediaId:m.attachment.mediaId||null,mimeType:m.attachment.mimeType,fileName:m.attachment.fileName,kind:m.attachment.kind,sha256:m.attachment.sha256,phoneNumberId:c.phoneNumberId,wabaId:c.wabaId};});},
     async queueReply(actor:CrmActor,conversationId:string,input:CrmReplyInput):Promise<CrmReply> {const requestId=crmUuid(input.requestId),rawText=crmText(input.text,input.template?16000:4096,true);if(!Number.isSafeInteger(input.version)||input.version<1)throw new CrmError("Versión inválida.");
+      if(isPilotActor(actor)){
+        const {intent}=requirePilotActor(actor,now());
+        if(input.attachment||input.template||conversationId!==intent.conversationId||requestId!==intent.requestId||input.version!==intent.version||input.replyToMessageId!==intent.inboundMessageId||rawText!==intent.text)
+          throw new CrmError("La respuesta no coincide con la solicitud autorizada del piloto.",403,"PILOT_SCOPE");
+      }
       let attachment:Attachment|null=null,bytes:Uint8Array|null=null;
       if(input.attachment){const a=input.attachment;bytes=a.bytes;if(!(bytes instanceof Uint8Array)||bytes.byteLength<1||bytes.byteLength>16777216||a.size!==bytes.byteLength||a.sha256!==createHash('sha256').update(bytes).digest('hex'))throw new CrmError("El archivo no coincide con su contenido.");
         attachment={kind:a.kind,mimeType:crmText(a.mimeType,120),fileName:a.fileName?crmText(a.fileName,160):null,sha256:a.sha256,size:a.size};}
@@ -655,7 +677,12 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         if(prior){if(prior.fingerprint!==fingerprint)throw new CrmError("El intento de envío ya contiene otros datos.",409,"IDEMPOTENCY_CONFLICT");return serializeReply(prior);}
         if(c.version!==input.version)throw new CrmError("La conversación cambió. Actualiza antes de enviar.",409,"VERSION_CONFLICT");
         const at=now(),can=capability(c,at);if(c.status==='closed'||!can.canReply&&!input.template)throw new CrmError(can.reason!,409,"WINDOW_CLOSED");
-        await settleExpiredReplyLeases(tx,conversationId,at,null,true);
+        if(isPilotActor(actor)){
+          const {config,intent}=requirePilotActor(actor,at);
+          await assertPilotMaySend(tx,config,intent,at);
+          const [unsettled]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmReply" WHERE "conversationId"=$1::uuid AND status IN ('queued','sending','uncertain') LIMIT 1`,conversationId);
+          if(unsettled)throw new CrmError("Hay un envío sin confirmar. Se requiere revisión humana.",409,"PILOT_UNRESOLVED");
+        }else await settleExpiredReplyLeases(tx,conversationId,at,null,true);
         // An older unknown outcome remains reconcilable, without blocking a distinct new message.
         const [unresolved]=await tx.$queryRawUnsafe<{agedDuplicate:boolean}[]>(`SELECT
           status='uncertain' AND COALESCE("sendStartedAt","createdAt")<=$2::timestamptz AS "agedDuplicate"
@@ -670,6 +697,10 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         // Browser multipart encodes the welcome's line breaks as CRLF.
         if(welcome&&(input.template||attachment||text.replace(/\r\n/g,"\n")!==crmSignedText(authorName,welcome,4096)))throw new CrmError("Envía primero la bienvenida del asesor. Después podrás responder con tu mensaje o archivo.",409,"WELCOME_REQUIRED");
         let replyToWamid:string|null=null;if(input.replyToMessageId){const [source]=await tx.$queryRawUnsafe<MessageRow[]>(`SELECT * FROM "CrmMessage" WHERE id=$1::uuid AND "conversationId"=$2::uuid`,crmUuid(input.replyToMessageId),conversationId);if(!source?.wamid||['queued','sending','failed','uncertain'].includes(source.deliveryStatus))throw new CrmError("El mensaje citado ya no está disponible.",409,"INVALID_REPLY_CONTEXT");replyToWamid=source.wamid;}
+        if(isPilotActor(actor)){
+          const [duplicate]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmReply" WHERE "actorKey"=$1 AND "conversationId"=$2::uuid AND "replyToWamid"=$3 LIMIT 1`,PILOT_ACTOR_KEY,conversationId,replyToWamid);
+          if(duplicate)throw new CrmError("Ya existe una respuesta automática para esta entrada.",409,"PILOT_DUPLICATE_INBOUND");
+        }
         const messageId=randomUUID(),id=randomUUID();
         await tx.$queryRawUnsafe(`INSERT INTO "CrmMessage"(id,"conversationId",scope,direction,text,author,"authorProfileId","sentAt","deliveryStatus",attachment,"attachmentBytes","replyToWamid") VALUES($1::uuid,$2::uuid,$3,'outbound',$4,$5,$6,$7::timestamptz,'queued',$8::jsonb,$9::bytea,$10) RETURNING id`,messageId,conversationId,c.scope,text,authorName,actor.profileId,at,attachment?JSON.stringify(attachment):null,bytes?Buffer.from(bytes):null,replyToWamid);
         const [reply]=await tx.$queryRawUnsafe<ReplyRow[]>(`INSERT INTO "CrmReply"(id,"conversationId","requestId","actorKey","userId","profileId","authorName",fingerprint,"conversationVersion","phoneNumberId","wabaId","contactId",text,attachment,"attachmentBytes","replyToWamid","messageId","createdAt","updatedAt",template)
@@ -684,7 +715,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         }
         if(welcome)await audit(tx,actor,"ADVISOR_WELCOME_QUEUED",conversationId,{replyId:id});
         await audit(tx,actor,"REPLY_QUEUED",conversationId,{replyId:id});return serializeReply(reply);
-      });
+      },false,true);
     },
     reply:(actor:CrmActor,id:string,requestId:string)=>userTransaction(actor,async tx=>serializeReply(await loadReply(tx,actor,id,requestId))),
     getReply:(actor:CrmActor,id:string,requestId:string)=>userTransaction(actor,async tx=>{
@@ -701,6 +732,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       return {...serializeReply(row),canStartNew};
     }),
     async claimReply(actor:CrmActor,id:string,requestId:string) {return userTransaction(actor,async tx=>{let row=await loadReply(tx,actor,id,requestId,true);const c=await loadConversation(tx,actor,id,true),at=now();
+      if(isPilotActor(actor)&&requestId!==requirePilotActor(actor,at).intent.requestId)throw new CrmError("Intento técnico no autorizado.",403,"PILOT_SCOPE");
       if(row.leaseUntil&&new Date(row.leaseUntil)<=at&&['queued','sending'].includes(row.status)){
         await settleExpiredReplyLeases(tx,id,at,row.id);
         row=await loadReply(tx,actor,id,requestId,true);
@@ -708,12 +740,19 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       if(row.status!=='queued'||row.leaseUntil&&new Date(row.leaseUntil)>at)return {claimed:false,reply:{...serializeReply(row),leaseToken:null},lastInboundAt:c.lastInboundAt?iso(c.lastInboundAt):null};
       const [claimed]=await tx.$queryRawUnsafe<ReplyRow[]>(`UPDATE "CrmReply" SET "leaseToken"=$2::uuid,"leaseUntil"=$3::timestamptz,attempts=attempts+1,"updatedAt"=$4::timestamptz WHERE id=$1::uuid RETURNING *`,row.id,randomUUID(),new Date(at.getTime()+CRM_REPLY_LEASE_MS),at);
       return {claimed:true,reply:serializeReply(claimed),lastInboundAt:c.lastInboundAt?iso(c.lastInboundAt):null};
-    });},
+    },false,true);},
     async setUploadedMedia(actor:CrmActor,id:string,leaseToken:string,mediaId:string){if(!/^\d{5,30}$/.test(mediaId))throw new CrmError("Archivo Meta inválido.");return userTransaction(actor,async tx=>{const {row}=await ownedReply(tx,actor,id,leaseToken);if(row.status!=='queued'||row.sendStartedAt||!row.attachment)throw new CrmError("El envío no admite un archivo nuevo.",409);const [updated]=await tx.$queryRawUnsafe<ReplyRow[]>(`UPDATE "CrmReply" SET "uploadedMediaId"=$2,"updatedAt"=$3::timestamptz WHERE id=$1::uuid RETURNING *`,id,mediaId,now());return serializeReply(updated);});},
     async beforeSend(actor:CrmActor,id:string,leaseToken:string){return userTransaction(actor,async tx=>{
       const {row,conversation}=await ownedReply(tx,actor,id,leaseToken);
       if(row.status!=='queued'||row.sendStartedAt||conversation.version!==row.conversationVersion)throw new CrmError("La conversación cambió antes del envío.",409,"VERSION_CONFLICT");
       const can=capability(conversation,now());if(conversation.status==='closed'||!can.canReply&&!row.template)throw new CrmError(can.reason!,409,"WINDOW_CLOSED");
+      if(isPilotActor(actor)){
+        const {config,intent}=requirePilotActor(actor,now());
+        const [source]=await tx.$queryRawUnsafe<{wamid:string|null}[]>(`SELECT wamid FROM "CrmMessage" WHERE id=$1::uuid AND "conversationId"=$2::uuid AND direction='inbound'`,intent.inboundMessageId,intent.conversationId);
+        if(row.attachment||row.template||!source?.wamid||row.replyToWamid!==source.wamid||row.requestId!==intent.requestId||row.conversationVersion!==intent.version)
+          throw new CrmError("Intento técnico no autorizado.",403,"PILOT_SCOPE");
+        await assertPilotMaySend(tx,config,intent,now(),row.messageId,row.id);
+      }
       if(row.template&&(row.attachment||compileMetaTemplate(row.template).text!==row.text))throw new CrmError("La plantilla guardada no coincide.",409);
       if(row.attachment&&['audio','sticker'].includes(row.attachment.kind)){
         const signatureId=row.attachment.signatureRequestId;
@@ -729,7 +768,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       }
       await tx.$queryRawUnsafe(`UPDATE "CrmReply" SET status='sending',"sendStartedAt"=$2::timestamptz,"updatedAt"=$2::timestamptz WHERE id=$1::uuid RETURNING id`,id,now());
       await tx.$queryRawUnsafe(`UPDATE "CrmMessage" SET "deliveryStatus"='sending' WHERE id=$1::uuid RETURNING id`,row.messageId);
-    });},
+    },false,true);},
     async acceptReply(id:string,leaseToken:string,providerId:string){strictWamid(providerId);return transact(async tx=>{const row=await systemReply(tx,id);if(row.wamid===providerId&&row.acceptedAt)return serializeReply(row);if(row.leaseToken!==crmUuid(leaseToken)||!row.sendStartedAt)throw new CrmError("Confirmación de envío no autorizada.",409);return accepted(tx,row,providerId);});},
     async failReply(id:string,leaseToken:string,input:{code:string;uncertain:boolean}) {return transact(async tx=>{const row=await systemReply(tx,id);if(row.acceptedAt||row.wamid)return serializeReply(row);if(row.leaseToken!==crmUuid(leaseToken))return {...serializeReply(row),leaseToken:null};const state=input.uncertain?'uncertain':'failed';
       const [updated]=await tx.$queryRawUnsafe<ReplyRow[]>(`UPDATE "CrmReply" SET status=$2,"errorCode"=$3,"leaseToken"=NULL,"leaseUntil"=NULL,"updatedAt"=$4::timestamptz WHERE id=$1::uuid RETURNING *`,id,state,safeCode(input.code),now());await tx.$queryRawUnsafe(`UPDATE "CrmMessage" SET "deliveryStatus"=$2,"errorCode"=$3 WHERE id=$1::uuid RETURNING id`,row.messageId,state,safeCode(input.code));await audit(tx,row.actorKey,`REPLY_${state.toUpperCase()}`,row.conversationId,{replyId:id,code:safeCode(input.code)});return serializeReply(updated);
