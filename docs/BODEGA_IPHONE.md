@@ -10,6 +10,8 @@ En **Ingresar equipos**, selecciona el **Proveedor de compra** tanto para una co
 
 Al confirmar el despacho, una sola transacción registra el préstamo aprobado, el ingreso directo a la sede y el historial de envío y recepción. El inventario de destino queda con estado `BODEGA`, estado financiero `DEUDA` e `IPHONE ANGIE` en **DEBO A**. El registro conserva capacidad, condición y batería. El costo enviado queda registrado en el préstamo y activa **Por recuperar de las sedes** inmediatamente. Los envíos pendientes de versiones anteriores aún pueden recibirse desde Préstamos. Una devolución de un préstamo activo vuelve a Bodega iPhone y conserva el historial. Para reasignar el equipo, la devolución se confirma antes de un nuevo despacho.
 
+La tabla y la exportación a Excel muestran **Sede destino actual** para los envíos vigentes. Los equipos disponibles, devueltos o archivados figuran como **Sin envío activo** y sus movimientos anteriores permanecen en el historial.
+
 ## Saldos y trazabilidad
 
 | Dato | Fuente |

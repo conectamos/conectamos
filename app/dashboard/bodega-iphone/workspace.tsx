@@ -7,7 +7,7 @@ import { formatoNumero, formatoPesos } from "@/lib/monthly-reports-view";
 import WarehouseDialog, { type SedeOption, type WarehouseAction } from "./warehouse-dialog";
 import {
   available, conditionLabels, dateLabel, dueLabels, dueStatus, exportInventory, financialLabels, iphoneRequest,
-  physicalLabels, purchaseSupplierLabel,
+  physicalLabels, purchaseSupplierLabel, sedeDestinoActual,
 } from "./warehouse-view";
 import styles from "./warehouse.module.css";
 
@@ -323,12 +323,14 @@ export default function IphoneWarehouse() {
                   </label></th>}
                   <th scope="col">Referencia</th><th scope="col">IMEI</th>
                   <th scope="col">Condición y batería</th><th scope="col">Color</th>
-                  <th scope="col">Ubicación / sede</th><th scope="col">Proveedor de compra</th>
+                  <th scope="col">Ubicación / estado</th><th scope="col" className={styles.destination}>Sede destino actual</th><th scope="col">Proveedor de compra</th>
                   <th scope="col">Pago al proveedor</th><th scope="col">Vencimiento</th>
                   <th scope="col" className={styles.receivable}>Por recuperar de sede</th><th scope="col">Acciones</th>
                 </tr></thead>
                 <tbody>{rows.map((item) => {
                   const due = dueStatus(item, data.hoy);
+                  const destino = sedeDestinoActual(item);
+                  const enBodega = item.archivado || available(item);
                   return <tr key={item.id} data-selected={selection.has(item.id) || undefined}>
                     {!showArchived && <td className={styles.selectionColumn}><label className={styles.checkboxControl}>
                       <input type="checkbox" checked={selection.has(item.id)} onChange={() => toggleItem(item.id)} aria-label={`Seleccionar ${item.imei}`} />
@@ -345,9 +347,10 @@ export default function IphoneWarehouse() {
                     </td>
                     <td>{item.color}</td>
                     <td><div className={styles.location}><DashboardIcon name="pin" /><div>
-                      <strong>{item.sedeNombre || "Bodega iPhone"}</strong>
-                      {(item.archivado || item.estadoFisico !== "DISPONIBLE") && <small>{item.archivado ? "Eliminado" : physicalLabels[item.estadoFisico]}</small>}
+                      <strong>{enBodega ? "Bodega iPhone" : physicalLabels[item.estadoFisico]}</strong>
+                      {enBodega && (item.archivado || item.estadoFisico !== "DISPONIBLE") && <small>{item.archivado ? "Eliminado" : physicalLabels[item.estadoFisico]}</small>}
                     </div></div></td>
+                    <td className={styles.destination}>{destino ? <strong>{destino}</strong> : <small>Sin envío activo</small>}</td>
                     <td className={styles.supplierName}>{purchaseSupplierLabel(item.proveedor)}</td>
                     <td><span className={styles.badge} data-payment={item.estadoFinanciero}>{financialLabels[item.estadoFinanciero]}</span>
                       {item.saldo > 0 && <small>Saldo {formatoPesos(item.saldo)}</small>}
@@ -357,7 +360,7 @@ export default function IphoneWarehouse() {
                       {(due === "proxima" || due === "vencida") && <span className={styles.badge} data-due={due}>{dueLabels[due]}</span>}
                     </td>
                     <td className={styles.receivable}>
-                      {item.prestamoId != null && item.estadoFisico !== "PENDIENTE_RECEPCION" ? <>
+                      {destino != null && item.prestamoId != null && item.estadoFisico !== "PENDIENTE_RECEPCION" ? <>
                         <strong>{formatoPesos(item.porRecuperar)}</strong>
                         <small>iPhone Angie · Envío #{item.prestamoId}</small>
                       </> : "—"}

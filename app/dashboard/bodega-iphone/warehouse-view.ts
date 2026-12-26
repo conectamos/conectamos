@@ -41,6 +41,11 @@ export function available(item: IphoneItem) {
   return !item.archivado && (item.estadoFisico === "DISPONIBLE" || item.estadoFisico === "DEVUELTO");
 }
 
+export function sedeDestinoActual(item: IphoneItem): string | null {
+  if (item.archivado || item.estadoFisico === "DISPONIBLE" || item.estadoFisico === "DEVUELTO") return null;
+  return item.sedeNombre?.trim() || (item.sedeId != null ? `Sede #${item.sedeId}` : null);
+}
+
 export function purchaseSupplierLabel(supplier: string | null) {
   const name = supplier?.trim();
   return name && !esNombreIphoneAngie(name) ? name : "Sin confirmar";
@@ -80,7 +85,8 @@ export async function exportInventory(items: IphoneItem[], today: string) {
     Color: item.color,
     "Costo (COP)": item.costo,
     "Fecha de ingreso": item.fechaIngreso,
-    Sede: item.sedeNombre || "Bodega iPhone",
+    Sede: sedeDestinoActual(item) || "Bodega iPhone",
+    "Sede destino actual": sedeDestinoActual(item) ?? "Sin envío activo",
     "Estado físico": item.archivado ? "Eliminado" : physicalLabels[item.estadoFisico],
     "Proveedor de compra": purchaseSupplierLabel(item.proveedor),
     "Estado de pago al proveedor": financialLabels[item.estadoFinanciero],
@@ -95,7 +101,7 @@ export async function exportInventory(items: IphoneItem[], today: string) {
     Observaciones: item.observaciones ?? "",
   }));
   const sheet = utils.json_to_sheet(rows);
-  sheet["!cols"] = [19, 28, 14, 12, 14, 18, 16, 18, 21, 25, 28, 27, 27, 28, 30, 19, 24, 25, 15, 28, 38].map((wch) => ({ wch }));
+  sheet["!cols"] = [19, 28, 14, 12, 14, 18, 16, 18, 21, 25, 25, 28, 27, 27, 28, 30, 19, 24, 25, 15, 28, 38].map((wch) => ({ wch }));
   if (sheet["!ref"]) sheet["!autofilter"] = { ref: sheet["!ref"] };
   const book = utils.book_new();
   utils.book_append_sheet(book, sheet, "Bodega iPhone");

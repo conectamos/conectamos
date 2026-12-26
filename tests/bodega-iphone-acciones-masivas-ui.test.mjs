@@ -79,9 +79,9 @@ function button(tree, label) {
   return control(tree, node => node.type === 'button' && normalizedText(node) === label);
 }
 
-function probe(type, action) {
+function probe(type, action, items = fixtures) {
   const calls = [], closed = [], success = [], states = [], refs = [];
-  const data = { items: fixtures, hoy: '2026-12-26', sedes: [{ id: 2, nombre: 'SEDE 1' }, { id: 3, nombre: 'SEDE 2' }], proveedores: [{ id: 5, nombre: 'Proveedor QA' }] };
+  const data = { items, hoy: '2026-12-26', sedes: [{ id: 2, nombre: 'SEDE 1' }, { id: 3, nombre: 'SEDE 2' }], proveedores: [{ id: 5, nombre: 'Proveedor QA' }] };
   if (type === 'workspace') states[0] = { data };
   let cursor = 0, refCursor = 0, idCursor = 0;
   const react = {
@@ -251,4 +251,69 @@ test('los saldos archivados permanecen en los indicadores y en la vista de equip
   assert.match(normalizedText(archivedRow), /Saldo \$ 420\.000/);
   assert.equal(button(archivedRow, 'Pagar al proveedor').props.disabled, false);
   assert.equal(button(archivedRow, 'Restaurar').props.disabled, false);
+});
+
+const destinationFixtures = [
+  item(7),
+  item(8, { estadoFisico: 'DEVUELTO', prestamoId: 91, enviado: true }),
+  item(9, { estadoFisico: 'PENDIENTE_RECEPCION', sedeId: 3, sedeNombre: 'SEDE 2', prestamoId: 92, enviado: true, puedeEliminar: false }),
+  sent[0],
+  item(10, { estadoFisico: 'VENDIDO', sedeId: 2, sedeNombre: 'SEDE 1', prestamoId: 93, enviado: true, puedeEditar: false, puedeEliminar: false }),
+  item(11, { archivado: true, estadoFisico: 'DEVUELTO', prestamoId: 94, enviado: true, puedeEditar: false, puedeEliminar: false }),
+];
+
+function inventoryCell(tree, imei, heading) {
+  const headers = elements(tree).filter(node => node.type === 'th' && node.props.scope === 'col');
+  const column = headers.findIndex(header => normalizedText(header) === heading);
+  assert.notEqual(column, -1, 'Columna no encontrada: ' + heading);
+  const row = control(tree, node => node.type === 'tr' && normalizedText(node).includes(imei));
+  return normalizedText(elements(row).filter(node => node.type === 'td' || node.type === 'th')[column]);
+}
+
+test('la tabla identifica la sede destino de los envíos actuales y distingue los traslados cerrados', () => {
+  const warehouse = probe('workspace', undefined, destinationFixtures);
+  let tree = warehouse.render();
+  const [available, returned, pending, inBranch, soldAtBranch, archivedReturned] = destinationFixtures;
+  const destination = record => inventoryCell(tree, record.imei, 'Sede destino actual');
+  assert.equal(destination(available), 'Sin envío activo');
+  assert.equal(destination(returned), 'Sin envío activo');
+  assert.match(destination(pending), /SEDE 2/);
+  assert.match(destination(inBranch), /SEDE 1/);
+  assert.match(destination(soldAtBranch), /SEDE 1/);
+  assert.doesNotMatch(inventoryCell(tree, returned.imei, 'Por recuperar de sede'), /Envío\s*#?\s*91/);
+  assert.match(inventoryCell(tree, inBranch.imei, 'Por recuperar de sede'), /Envío\s*#?\s*21/);
+
+  button(tree, 'Equipos eliminados').props.onClick();
+  tree = warehouse.render();
+  assert.equal(destination(archivedReturned), 'Sin envío activo');
+  assert.doesNotMatch(inventoryCell(tree, archivedReturned.imei, 'Por recuperar de sede'), /Envío\s*#?\s*94/);
+});
+
+test('la exportación distingue la sede destino actual del historial del envío', async () => {
+  let exportedRows, exportedFilename;
+  const view = load(folder + 'warehouse-view.ts', {
+    '@/lib/bodega-iphone-domain': domain, '@/lib/credit-date-utils': dates,
+    xlsx: {
+      utils: {
+        json_to_sheet(rows) { exportedRows = rows; return { '!ref': 'A1:B7' }; },
+        book_new() { return {}; },
+        book_append_sheet() {},
+      },
+      writeFile(_book, filename) { exportedFilename = filename; },
+    },
+  });
+  const historicDestination = { sedeId: 2, sedeNombre: 'SEDE 1' };
+  assert.equal(view.sedeDestinoActual({ ...destinationFixtures[1], ...historicDestination }), null);
+  assert.equal(view.sedeDestinoActual({ ...sent[0], archivado: true }), null);
+  await view.exportInventory(destinationFixtures, '2026-12-26');
+  const [available, returned, pending, inBranch, soldAtBranch, archivedReturned] = exportedRows;
+  assert.equal(available['Sede destino actual'], 'Sin envío activo');
+  assert.equal(returned['Sede destino actual'], 'Sin envío activo');
+  assert.match(pending['Sede destino actual'], /SEDE 2/);
+  assert.match(inBranch['Sede destino actual'], /SEDE 1/);
+  assert.match(soldAtBranch['Sede destino actual'], /SEDE 1/);
+  assert.equal(archivedReturned['Sede destino actual'], 'Sin envío activo');
+  assert.equal(returned['Envío a sede'], 91);
+  assert.equal(archivedReturned['Envío a sede'], 94);
+  assert.equal(exportedFilename, 'bodega-iphone-2026-12-26.xlsx');
 });

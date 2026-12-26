@@ -185,6 +185,7 @@
 .receivable strong { white-space: nowrap; }
 .location { display: flex; align-items: flex-start; gap: 5px; }
 .location svg { width: 14px; height: 14px; flex-shrink: 0; color: #64748b; }
+.destination { min-width: 100px; max-width: 170px; overflow-wrap: anywhere; }
 .dueDate { display: block; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dueDate + .badge { margin-top: 4px; }
 .badge { display: inline-flex; border-radius: 6px; padding: 3px 6px; font-size: 12px; font-weight: 750; }
