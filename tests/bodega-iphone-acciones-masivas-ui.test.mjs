@@ -80,7 +80,7 @@ function button(tree, label) {
 }
 
 function probe(type, action, items = fixtures) {
-  const calls = [], closed = [], success = [], states = [], refs = [];
+  const calls = [], closed = [], success = [], states = [], refs = [], exports = [];
   const data = { items, hoy: '2026-12-26', sedes: [{ id: 2, nombre: 'SEDE 1' }, { id: 3, nombre: 'SEDE 2' }], proveedores: [{ id: 5, nombre: 'Proveedor QA' }] };
   if (type === 'workspace') states[0] = { data };
   let cursor = 0, refCursor = 0, idCursor = 0;
@@ -102,6 +102,7 @@ function probe(type, action, items = fixtures) {
       return Response.json({ ok: true, cantidad: body.ids?.length || 0 });
     },
   });
+  view.exportInventory = async records => { exports.push(records.map(record => record.imei)); };
   const imports = {
     react, 'react/jsx-runtime': jsx, '@/lib/bodega-iphone-domain': domain,
     '@/lib/monthly-reports-view': formatting,
@@ -120,7 +121,7 @@ function probe(type, action, items = fixtures) {
     FormData: class { constructor(form) { this.values = form.values; } get(name) { return this.values[name] ?? null; } },
   }).default;
   return {
-    calls, closed, success,
+    calls, closed, success, exports,
     render() {
       cursor = refCursor = idCursor = 0;
       return resolve(component({ action, ...data, today: data.hoy, onProveedoresChange() {}, onClose: () => closed.push(true), onSuccess: value => success.push(value) }));
@@ -287,6 +288,54 @@ test('la tabla identifica la sede destino de los envíos actuales y distingue lo
   tree = warehouse.render();
   assert.equal(destination(archivedReturned), 'Sin envío activo');
   assert.doesNotMatch(inventoryCell(tree, archivedReturned.imei, 'Por recuperar de sede'), /Envío\s*#?\s*94/);
+});
+
+test('el filtro de sede muestra los envíos actuales de cada sede y excluye los traslados devueltos', () => {
+  const [available, returned, pending, inBranch, soldAtBranch, archivedReturned] = destinationFixtures;
+  const returnedFromBranch = { ...returned, sedeId: 2, sedeNombre: 'SEDE 1' };
+  const formerBranch = item(12, { estadoFisico: 'EN_SEDE', sedeId: 80, sedeNombre: 'SEDE ANTIGUA', prestamoId: 95, enviado: true });
+  const warehouse = probe('workspace', undefined, [
+    available, returnedFromBranch, pending, inBranch, soldAtBranch, archivedReturned, formerBranch,
+  ]);
+  const siteFilter = tree => control(control(tree, node => node.type === 'label' &&
+    elements(node).some(child => child.type === 'span' && normalizedText(child) === 'Sede destino')),
+  node => node.type === 'select');
+  const filterAt = (tree, optionLabel) => {
+    const select = siteFilter(tree);
+    const option = control(select, node => node.type === 'option' && normalizedText(node) === optionLabel);
+    select.props.onChange({ target: { value: String(option.props.value) } });
+    return warehouse.render();
+  };
+  const visibleImeis = tree => elements(tree).filter(node => node.type === 'code').map(normalizedText);
+
+  let tree = warehouse.select([available]);
+  assert.equal(siteFilter(tree).props.value, '');
+  assert.match(normalizedText(siteFilter(tree)), /Todos los equipos/);
+  tree = filterAt(tree, 'SEDE 1');
+  assert.deepEqual(visibleImeis(tree), [inBranch.imei, soldAtBranch.imei]);
+  button(tree, 'Exportar a Excel').props.onClick();
+  assert.deepEqual(warehouse.exports, [[inBranch.imei, soldAtBranch.imei]]);
+  control(tree, node => node.type === 'input' && node.props['aria-label'] === 'Seleccionar equipos de esta página').props.onChange();
+  assert.match(normalizedText(warehouse.render()), /2 seleccionados/);
+
+  tree = filterAt(warehouse.render(), 'SEDE 2');
+  assert.deepEqual(visibleImeis(tree), [pending.imei]);
+  assert.doesNotMatch(normalizedText(tree), /seleccionados/);
+
+  tree = filterAt(tree, 'SEDE ANTIGUA');
+  assert.deepEqual(visibleImeis(tree), [formerBranch.imei]);
+
+  tree = filterAt(tree, 'Sin envío activo');
+  assert.deepEqual(visibleImeis(tree), [available.imei, returned.imei]);
+
+  const search = control(tree, node => node.type === 'input' && node.props.type === 'search');
+  search.props.onChange({ target: { value: inBranch.imei } });
+  assert.match(normalizedText(warehouse.render()), /No hay equipos que coincidan con los filtros/);
+  button(warehouse.render(), 'Limpiar filtros').props.onClick();
+  assert.deepEqual(visibleImeis(warehouse.render()), [
+    available, returned, pending, inBranch, soldAtBranch, formerBranch,
+  ].map(record => record.imei));
+  assert.deepEqual(warehouse.calls, []);
 });
 
 test('la exportación distingue la sede destino actual del historial del envío', async () => {

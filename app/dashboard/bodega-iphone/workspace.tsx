@@ -87,8 +87,11 @@ function FilterPanel({ filters, items, sedes, update, clear, exportControl }: {
   const colors = [...new Set(items.map((item) => item.color))].sort((a, b) => a.localeCompare(b, "es"));
   const sites = new Map(sedes.map((sede) => [sede.id, sede.nombre]));
   for (const item of items) {
-    if (item.sedeId != null && item.sedeNombre) sites.set(item.sedeId, item.sedeNombre);
+    const destination = sedeDestinoActual(item);
+    if (destination && item.sedeId != null && !sites.has(item.sedeId)) sites.set(item.sedeId, destination);
   }
+  const selectedSiteId = Number(filters.site);
+  if (selectedSiteId > 0 && !sites.has(selectedSiteId)) sites.set(selectedSiteId, `Sede #${selectedSiteId}`);
 
   return (
     <div className={styles.filterPanel} role="group" aria-label="Filtros de inventario">
@@ -101,13 +104,17 @@ function FilterPanel({ filters, items, sedes, update, clear, exportControl }: {
               onChange={(event) => update("query", event.target.value)} />
           </span>
         </label>
+        <label className={styles.destinationFilter}>
+          <span>Sede destino</span>
+          <select value={filters.site} onChange={(event) => update("site", event.target.value)}>
+            <option value="">Todos los equipos</option>
+            <option value="sin-envio">Sin envío activo</option>
+            {[...sites].sort((a, b) => a[1].localeCompare(b[1], "es")).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>
         <label className={styles.conditionFilter}><span className={styles.srOnly}>Condición</span><select value={filters.condition} onChange={(event) => update("condition", event.target.value)}>
           <option value="">Condición</option>
           {CONDICIONES_IPHONE.map((condition) => <option key={condition} value={condition}>{conditionLabels[condition]}</option>)}
-        </select></label>
-        <label><span className={styles.srOnly}>Sede</span><select value={filters.site} onChange={(event) => update("site", event.target.value)}>
-          <option value="">Sede</option><option value="bodega">Bodega iPhone</option>
-          {[...sites].sort((a, b) => a[1].localeCompare(b[1], "es")).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select></label>
         <label><span className={styles.srOnly}>Pago al proveedor</span><select value={filters.financial} onChange={(event) => update("financial", event.target.value)}>
           <option value="">Pago al proveedor</option>{Object.entries(financialLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
@@ -136,16 +143,19 @@ function FilterPanel({ filters, items, sedes, update, clear, exportControl }: {
 
 function visibleItems(items: IphoneItem[], filters: Filters, today: string) {
   const query = filters.query.trim().toLocaleLowerCase("es-CO");
-  return items.filter((item) =>
-    (!query || item.imei.includes(query) || item.referencia.toLocaleLowerCase("es-CO").includes(query)) &&
-    (!filters.condition || item.condicion === filters.condition) &&
-    (!filters.color || item.color === filters.color) &&
-    (!filters.site || (filters.site === "bodega" ? item.sedeId == null : String(item.sedeId) === filters.site)) &&
-    (!filters.financial || item.estadoFinanciero === filters.financial) &&
-    (!filters.due || dueStatus(item, today) === filters.due) &&
-    (!filters.from || (item.vencimiento != null && item.vencimiento >= filters.from)) &&
-    (!filters.to || (item.vencimiento != null && item.vencimiento <= filters.to))
-  );
+  return items.filter((item) => {
+    const site = sedeDestinoActual(item) ? String(item.sedeId) : "sin-envio";
+    return (
+      (!query || item.imei.includes(query) || item.referencia.toLocaleLowerCase("es-CO").includes(query)) &&
+      (!filters.condition || item.condicion === filters.condition) &&
+      (!filters.color || item.color === filters.color) &&
+      (!filters.site || site === filters.site) &&
+      (!filters.financial || item.estadoFinanciero === filters.financial) &&
+      (!filters.due || dueStatus(item, today) === filters.due) &&
+      (!filters.from || (item.vencimiento != null && item.vencimiento >= filters.from)) &&
+      (!filters.to || (item.vencimiento != null && item.vencimiento <= filters.to))
+    );
+  });
 }
 
 function EquipmentActionButton({ label, icon, imei, tone = "neutral", disabledReason, onClick }: {

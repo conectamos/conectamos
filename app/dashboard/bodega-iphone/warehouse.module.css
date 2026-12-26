@@ -125,9 +125,10 @@
 }
 
 .filterPanel { padding: 0 18px 14px; border-bottom: 1px solid var(--line); }
-.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.filters { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 .filters label { flex: 1 1 112px; }
 .filters .search { flex: 2 1 232px; }
+.filters .destinationFilter { flex-basis: 170px; }
 .filters .conditionFilter { flex-basis: 190px; }
 .filters .button { white-space: nowrap; font-size: 13px; }
 .exportButton { margin-left: auto; }
@@ -327,7 +328,7 @@
 }
 
 @media (max-width: 345px) {
-  .filters label, .filters > button { flex-basis: 100%; }
+  .filters label, .filters .destinationFilter, .filters > button { flex-basis: 100%; }
   .paymentList li { display: grid; }
   .paymentList li label { width: 100%; }
   .supplierControls { grid-template-columns: minmax(0, 1fr); }
