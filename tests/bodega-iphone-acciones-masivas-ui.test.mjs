@@ -79,11 +79,29 @@ function button(tree, label) {
   return control(tree, node => node.type === 'button' && normalizedText(node) === label);
 }
 
-function probe(type, action, items = fixtures) {
+function moneyField(tree, name) {
+  const label = control(tree, node => node.type === 'label' && elements(node).some(child =>
+    child.type === 'input' && child.props.type === 'hidden' && child.props.name === name));
+  assert.match(normalizedText(label), /\$/);
+  const input = control(label, node => node.type === 'input' && node.props.type === 'text');
+  assert.equal(input.props.inputMode, 'decimal');
+  const raw = control(label, node => node.type === 'input' && node.props.name === name && node.props.type === 'hidden');
+  return { input, raw };
+}
+
+function enterMoney(field, value, inputType = 'insertFromPaste') {
+  const validity = [];
+  const input = { value, selectionStart: value.length, setCustomValidity: message => validity.push(message) };
+  field.input.props.onChange({ currentTarget: input, target: input, nativeEvent: { inputType, data: value.at(-1) } });
+  return validity.at(-1);
+}
+
+function probe(type, action, items = fixtures, historyEvents = null) {
   const calls = [], closed = [], success = [], states = [], refs = [], exports = [];
   const data = { items, hoy: '2026-12-26', sedes: [{ id: 2, nombre: 'SEDE 1' }, { id: 3, nombre: 'SEDE 2' }], proveedores: [{ id: 5, nombre: 'Proveedor QA' }] };
   if (type === 'workspace') states[0] = { data };
   let cursor = 0, refCursor = 0, idCursor = 0;
+  let historyLoaded = false;
   const react = {
     useState(initial) {
       const index = cursor++;
@@ -91,11 +109,17 @@ function probe(type, action, items = fixtures) {
       return [states[index], next => { states[index] = typeof next === 'function' ? next(states[index]) : next; }];
     },
     useRef(value) { return refs[refCursor++] ??= { current: value }; },
-    useEffect() {},
+    useEffect(effect, dependencies) {
+      if (historyEvents && dependencies?.length && !historyLoaded) {
+        historyLoaded = true;
+        effect();
+      }
+    },
     useId() { return 'qa-' + idCursor++; },
   };
   const view = load(folder + 'warehouse-view.ts', { '@/lib/bodega-iphone-domain': domain, '@/lib/credit-date-utils': dates }, {
     fetch: async (url, options) => {
+      if (historyEvents && url.includes('?historial=')) return Response.json({ eventos: historyEvents });
       if (options?.method !== 'POST') return Response.json(data);
       const body = JSON.parse(options.body);
       calls.push({ url, body });
@@ -252,6 +276,96 @@ test('los saldos archivados permanecen en los indicadores y en la vista de equip
   assert.match(normalizedText(archivedRow), /Saldo \$ 420\.000/);
   assert.equal(button(archivedRow, 'Pagar al proveedor').props.disabled, false);
   assert.equal(button(archivedRow, 'Restaurar').props.disabled, false);
+});
+
+test('todos los importes de ingreso, edición y edición masiva tienen formato de pesos colombianos', async () => {
+  const intake = probe('dialog', { type: 'intake' });
+  let tree = intake.render();
+  assert.equal(moneyField(tree, 'costo').input.props.value, '');
+  assert.equal(moneyField(tree, 'valorDeuda').input.props.value, '');
+  assert.equal(enterMoney(moneyField(tree, 'costo'), '$ 2.100.000,05'), '');
+  tree = intake.render();
+  assert.equal(moneyField(tree, 'costo').input.props.value, '2.100.000,05');
+  assert.equal(moneyField(tree, 'costo').raw.props.value, '2100000.05');
+  assert.equal(enterMoney(moneyField(tree, 'valorDeuda'), '1500000', 'insertText'), '');
+  tree = intake.render();
+  assert.equal(moneyField(tree, 'valorDeuda').input.props.value, '1.500.000');
+  assert.equal(moneyField(tree, 'valorDeuda').raw.props.value, '1500000');
+
+  const unlocked = item(13, { costo: 2100000.05, deuda: 0, saldo: 0, fechaDeuda: null, vencimiento: null, estadoFinanciero: 'CANCELADO' });
+  const edit = probe('dialog', { type: 'edit', item: unlocked });
+  assert.equal(moneyField(edit.render(), 'costo').input.props.value, '2.100.000,05');
+  assert.equal(moneyField(edit.render(), 'costo').raw.props.value, '2100000.05');
+  const locked = probe('dialog', { type: 'edit', item: stock[0] });
+  assert.equal(moneyField(locked.render(), 'costo').input.props.readOnly, true);
+
+  const batch = probe('dialog', { type: 'editBatch', items: [unlocked] });
+  tree = batch.toggleField('costo');
+  assert.equal(enterMoney(moneyField(tree, 'costo'), '$ 980.000,75'), '');
+  tree = batch.render();
+  const cost = moneyField(tree, 'costo');
+  assert.equal(cost.input.props.value, '980.000,75');
+  assert.equal(cost.raw.props.value, '980000.75');
+  await batch.submit({ costo: cost.raw.props.value });
+  assert.deepEqual(batch.calls[0].body.cambios, { costo: '980000.75' });
+});
+
+test('el pago al proveedor muestra pesos con separadores y conserva los centavos de cada equipo', async () => {
+  const first = item(14, { saldo: 2100000, deuda: 2100000 });
+  const second = item(15, { saldo: 850000.25, deuda: 850000.25 });
+  const dialog = probe('dialog', { type: 'payment', items: [first, second] });
+  let tree = dialog.render();
+  assert.equal(moneyField(tree, `pago-${first.id}`).input.props.value, '2.100.000');
+  assert.equal(moneyField(tree, `pago-${second.id}`).input.props.value, '850.000,25');
+
+  assert.equal(enterMoney(moneyField(tree, `pago-${first.id}`), '$ 1.050.000,50'), '');
+  tree = dialog.render();
+  assert.equal(enterMoney(moneyField(tree, `pago-${second.id}`), '0,01', 'insertText'), '');
+  tree = dialog.render();
+  const firstPayment = moneyField(tree, `pago-${first.id}`);
+  const secondPayment = moneyField(tree, `pago-${second.id}`);
+  assert.match(firstPayment.input.props.value, /^1\.050\.000,5(?:0)?$/);
+  assert.equal(secondPayment.input.props.value, '0,01');
+  assert.equal(domain.leerCentavosIphone(firstPayment.raw.props.value, 'el pago'), 105000050);
+  assert.equal(secondPayment.raw.props.value, '0.01');
+  await dialog.submit({
+    [`pago-${first.id}`]: firstPayment.raw.props.value, [`pago-${second.id}`]: secondPayment.raw.props.value,
+    fecha: '2026-12-26', referencia: 'Transferencia QA', observaciones: 'Pago parcial',
+  });
+  assert.equal(dialog.calls.length, 1);
+  assert.equal(dialog.calls[0].body.accion, 'pagar');
+  assert.deepEqual(dialog.calls[0].body.pagos, [
+    { id: first.id, valor: firstPayment.raw.props.value }, { id: second.id, valor: '0.01' },
+  ]);
+  assert.deepEqual(dialog.success, ['2 pagos registrados.']);
+});
+
+test('el pago rechaza importes negativos, cero o superiores al saldo del equipo', async () => {
+  const record = item(16, { saldo: 2100000, deuda: 2100000 });
+  const dialog = probe('dialog', { type: 'payment', items: [record] });
+  const field = moneyField(dialog.render(), `pago-${record.id}`);
+  assert.ok(enterMoney(field, '-1000'));
+  assert.ok(enterMoney(field, '0'));
+  assert.ok(enterMoney(moneyField(dialog.render(), `pago-${record.id}`), '$ 2.100.000,01'));
+  for (const value of ['0', '2100000.01', '-1000']) {
+    await dialog.submit({ [`pago-${record.id}`]: value, fecha: '2026-12-26', referencia: 'QA', observaciones: 'Prueba' });
+    assert.equal(dialog.calls.length, 0);
+    assert.equal(dialog.success.length, 0);
+    assert.ok(normalizedText(control(dialog.render(), node => node.type === 'p' && node.props.role === 'alert')));
+  }
+});
+
+test('el historial muestra los valores monetarios como COP y conserva los identificadores numéricos', async () => {
+  const record = item(17);
+  const history = probe('dialog', { type: 'history', item: record }, [record], [
+    { tipo: 'INGRESO', fecha: '2026-12-26T12:00:00Z', usuario: 'QA', detalle: { costo: 2100000, valor: 1800000.25, bateria: 87 } },
+    { tipo: 'PAGO_PROVEEDOR', fecha: '2026-12-26T13:00:00Z', usuario: 'QA', detalle: { valor: 750000.05 } },
+    { tipo: 'ENVIO', fecha: '2026-12-26T14:00:00Z', usuario: 'QA', detalle: { costo: 2100000, prestamoId: 14000, sedeId: 2 } },
+  ]);
+  history.render();
+  await new Promise(resolve => setImmediate(resolve));
+  const monetaryHistory = elements(history.render()).filter(node => node.type === 'dd').map(normalizedText);
+  assert.deepEqual(monetaryHistory, ['$ 2.100.000', '$ 1.800.000,25', '87', '$ 750.000,05', '$ 2.100.000', '14000', '2']);
 });
 
 const destinationFixtures = [

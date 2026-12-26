@@ -82,11 +82,19 @@ function Dialog({ title, busy, wide, onClose, children }: {
   );
 }
 
-function CopAmountField({ label, name, initialValue, readOnly }: {
+function validatePaymentAmount(amount: string, balance: number) {
+  const cents = leerCentavosIphone(amount, "el pago");
+  if (cents > leerCentavosIphone(balance, "el saldo", true)) {
+    throw new Error(`El pago no puede superar el saldo de ${formatoPesos(balance)}.`);
+  }
+}
+
+function CopAmountField({ label, name, initialValue, readOnly, balance }: {
   label: string;
-  name: "costo" | "valorDeuda";
+  name: "costo" | "valorDeuda" | `pago-${number}`;
   initialValue?: number;
   readOnly?: boolean;
+  balance?: number;
 }) {
   const [amount, setAmount] = useState(initialValue === undefined ? "" : String(initialValue));
 
@@ -111,8 +119,9 @@ function CopAmountField({ label, name, initialValue, readOnly }: {
     const nextAmount = normalizePaymentAmountInput(typed, amount, pasted);
     try {
       if (nextAmount) {
-        const isCost = name === "costo";
-        leerCentavosIphone(nextAmount.replace(/\.$/, ""), isCost ? "costo" : "la deuda", isCost);
+        const value = nextAmount.replace(/\.$/, "");
+        if (balance !== undefined) validatePaymentAmount(value, balance);
+        else leerCentavosIphone(value, name === "costo" ? "costo" : "la deuda", name === "costo");
       }
       input.setCustomValidity("");
     } catch (error) {
@@ -399,7 +408,8 @@ function detailList(details: Record<string, unknown>) {
   return entries.length > 0 && (
     <dl className={styles.eventData}>
       {entries.map(([key, value]) => (
-        <div key={key}><dt>{detailLabels[key] ?? key.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll("_", " ")}</dt><dd>{showDetail(value)}</dd></div>
+        <div key={key}><dt>{detailLabels[key] ?? key.replace(/([a-z])([A-Z])/g, "$1 $2").replaceAll("_", " ")}</dt>
+          <dd>{(key === "costo" || key === "valor") && typeof value === "number" ? formatoPesos(value) : showDetail(value)}</dd></div>
       ))}
     </dl>
   );
@@ -577,13 +587,19 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
           await iphonePost({ accion: "enviar", ids: action.items.map((item) => item.id), sedeId: Number(value("sede")) });
           onSuccess(action.items.length === 1 ? "Equipo ingresado en la sede." : `${action.items.length} equipos ingresados en la sede.`);
           break;
-        case "payment":
+        case "payment": {
+          const pagos = action.items.map((item) => {
+            const valor = value(`pago-${item.id}`);
+            validatePaymentAmount(valor, item.saldo);
+            return { id: item.id, valor };
+          });
           await iphonePost(withKey({
-            accion: "pagar", pagos: action.items.map((item) => ({ id: item.id, valor: value(`pago-${item.id}`) })),
+            accion: "pagar", pagos,
             fecha: value("fecha"), referencia: value("referencia"), observaciones: value("observaciones"),
           }));
           onSuccess(action.items.length === 1 ? "Pago registrado." : `${action.items.length} pagos registrados.`);
           break;
+        }
       }
     });
   }
@@ -639,8 +655,7 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
                       {item.proveedor && <span>{item.proveedor}</span>}
                       <span>Saldo {formatoPesos(item.saldo)}</span>
                     </div>
-                    <label>Valor del pago (COP)<input name={`pago-${item.id}`} type="number" min=".01" max={item.saldo}
-                      step=".01" defaultValue={item.saldo} required /></label>
+                    <CopAmountField label="Valor del pago (COP)" name={`pago-${item.id}`} initialValue={item.saldo} balance={item.saldo} />
                   </li>
                 ))}</ul>
                 <div className={styles.formGrid}>
