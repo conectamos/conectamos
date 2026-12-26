@@ -213,6 +213,9 @@ export default function IphoneWarehouse() {
   const rows = filtered.slice((currentPage - 1) * perPage, currentPage * perPage);
   const checked = filtered.filter((item) => selection.has(item.id));
   const exceedsLimit = checked.length > LIMITE_LOTE_IPHONE;
+  const editableCount = checked.filter((item) => item.puedeEditar).length;
+  const returnableCount = checked.filter((item) => item.puedeRegresar).length;
+  const removableCount = checked.filter((item) => item.puedeEliminar).length;
   const allHaveBalance = checked.every((item) => item.saldo > 0);
   const oneSupplier = new Set(checked.map((item) => item.proveedorId)).size <= 1;
   const allPageChecked = rows.length > 0 && rows.every((item) => selection.has(item.id));
@@ -288,12 +291,22 @@ export default function IphoneWarehouse() {
             </button>} />
           {!showArchived && checked.length > 0 && <div className={styles.selection}>
             <strong>{formatoNumero(checked.length)} seleccionados</strong>
+            <button type="button" className={styles.button} disabled={exceedsLimit || editableCount !== checked.length}
+              title={editableCount !== checked.length ? "Todos los equipos seleccionados deben permitir la edición." : undefined}
+             onClick={() => setAction({ type: "editBatch", items: checked })}><DashboardIcon name="settings" /> Editar selección</button>
             <button type="button" className={styles.button} disabled={exceedsLimit || !checked.every(available) || data.sedes.length === 0}
               onClick={() => setAction({ type: "dispatch", items: checked })}><DashboardIcon name="send" /> Enviar a sede</button>
+            <button type="button" className={`${styles.button} ${styles.selectionReturn}`} disabled={exceedsLimit || returnableCount !== checked.length}
+              title={returnableCount !== checked.length ? "Todos los equipos seleccionados deben permitir la devolución." : undefined}
+              onClick={() => setAction({ type: "returnBatch", items: checked })}><DashboardIcon name="inventory" /> Devolver a bodega</button>
+            <button type="button" className={`${styles.button} ${styles.supplierRemove}`} disabled={exceedsLimit || removableCount !== checked.length}
+              title={removableCount !== checked.length ? "Todos los equipos seleccionados deben estar disponibles para eliminar." : undefined}
+              onClick={() => setAction({ type: "archiveBatch", items: checked })}><DashboardIcon name="close" /> Eliminar selección</button>
             <button type="button" className={styles.button} disabled={exceedsLimit || !allHaveBalance || !oneSupplier}
               onClick={() => setAction({ type: "payment", items: checked })}><DashboardIcon name="wallet" /> Pagar al proveedor</button>
             <button type="button" className={styles.textButton} onClick={() => setSelection(new Set())}>Limpiar selección</button>
-            {exceedsLimit && <span>Puedes enviar o pagar hasta {LIMITE_LOTE_IPHONE} equipos por operación.</span>}
+            <span className={styles.selectionEligibility}>{formatoNumero(editableCount)} editables · {formatoNumero(returnableCount)} para devolver · {formatoNumero(removableCount)} para eliminar.</span>
+            {exceedsLimit && <span>Puedes gestionar hasta {LIMITE_LOTE_IPHONE} equipos por operación.</span>}
             {!checked.every(available) && <span>Selecciona solo equipos en bodega para enviarlos.</span>}
             {!allHaveBalance && <span>Selecciona solo equipos con saldo para pagar.</span>}
             {allHaveBalance && !oneSupplier && <span>Registra un pago separado para cada proveedor.</span>}

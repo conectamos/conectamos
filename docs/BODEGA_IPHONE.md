@@ -28,6 +28,8 @@ El indicador **Total cancelado al proveedor** suma el costo de los ingresos marc
 
 Los lotes aplican sus cambios en una sola transacción. La clave de solicitud hace idempotentes las altas y los pagos. Cada fila muestra las acciones **Editar**, **Enviar a sede**, **Devolver a bodega** y **Eliminar**, según el estado del equipo. **Editar** permite corregir los datos descriptivos de los equipos disponibles y los equipos en sede que siguen en stock, con actualización de su ficha vinculada. El costo y la fecha de ingreso quedan fijados al registrar una obligación o efectuar el primer envío.
 
+Al seleccionar hasta 200 equipos aparecen **Editar selección**, **Devolver a bodega** y **Eliminar selección**. La edición masiva aplica los campos marcados y conserva los demás datos de cada ficha. Los equipos seleccionados deben cumplir las reglas de la acción. Si falla la validación o cambia el estado de uno, el lote se revierte completo.
+
 **Devolver a bodega** confirma que ya llegó el equipo desde la sede. El regreso de un equipo en stock con cobro vigente cierra el préstamo y deja de sumar su costo a **Por recuperar de las sedes**. La compra y sus pagos conservan su estado. Los cobros aprobados, los pagos pendientes de aprobación y las ventas requieren sus flujos existentes.
 
 **Eliminar** archiva los equipos disponibles o devueltos cuando no tienen un envío activo. El IMEI queda reservado. En **Equipos eliminados** se conservan la ficha, las obligaciones y los pagos al proveedor, el historial de traslados y la opción de restaurar. Las deudas pendientes permanecen en los indicadores financieros y se pueden pagar desde la ficha archivada. Los indicadores históricos conservan las obligaciones y traslados de los equipos archivados.

@@ -1,16 +1,16 @@
 import { EntidadOperativaInactivaError } from "@/lib/active-operational-entities";
 import { getSessionUser } from "@/lib/auth";
 import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
-import { archivarIphone, restaurarIphone } from "@/lib/bodega-iphone-archivo";
+import { archivarIphone, archivarIphones, restaurarIphone } from "@/lib/bodega-iphone-archivo";
 import {
-  editarIphone, esquemaCompraIphoneDisponible, esquemaIphoneDisponible, historialIphone, imeisExistentesIphone,
+  editarIphone, editarIphones, esquemaCompraIphoneDisponible, esquemaIphoneDisponible, historialIphone, imeisExistentesIphone,
   ingresarIphones, leerObligacionIphone, leerPagosIphone, leerProveedorCompraIphone, listarIphones, pagarObligacionesIphone,
 } from "@/lib/bodega-iphone-data";
 import {
-  IphoneError, leerClaveIphone, leerCuerpoIphone, leerFichaIphone, leerIdIphone,
+  IphoneError, leerClaveIphone, leerCuerpoIphone, leerFichaIphone, leerIdIphone, leerIdsIphone,
   leerImeisIphone, leerLoteIphone,
 } from "@/lib/bodega-iphone-domain";
-import { enviarIphones, listarSedesIphone, regresarIphone } from "@/lib/bodega-iphone-logistica";
+import { enviarIphones, listarSedesIphone, regresarIphone, regresarIphones } from "@/lib/bodega-iphone-logistica";
 import {
   agregarProveedorIphone, editarProveedorIphone, esquemaProveedoresIphoneDisponible,
   listarProveedoresIphone, quitarProveedorIphone,
@@ -32,6 +32,9 @@ function errorIphone(error: unknown) {
   const dbError = error as { code?: string; meta?: { code?: string } } | undefined;
   if (dbError?.code === "P2002" || dbError?.meta?.code === "23505") {
     return json({ error: "El inventario cambió. Revisa los IMEI y vuelve a intentar." }, 409);
+  }
+  if (dbError?.code === "P2034" || ["40P01", "40001"].some((code) => dbError?.code === code || dbError?.meta?.code === code)) {
+    return json({ error: "Otro usuario está actualizando el inventario. Actualiza la lista y vuelve a intentar." }, 409);
   }
   console.error("ERROR BODEGA IPHONE:", error);
   return json({ error: "No se pudo completar la operación. Conserva los datos y vuelve a intentar." }, 500);
@@ -82,10 +85,16 @@ export async function POST(request: Request) {
         return json(await enviarIphones(leerLoteIphone(body.ids, leerIdIphone), leerIdIphone(body.sedeId), actor));
       case "editar":
         return json(await editarIphone(leerIdIphone(body.id), leerFichaIphone(body), actor, leerProveedorCompraIphone(body)));
+      case "editar-lote":
+        return json(await editarIphones(leerIdsIphone(body.ids), body.cambios, actor));
       case "regresar":
         return json(await regresarIphone(leerIdIphone(body.id), user));
+      case "regresar-lote":
+        return json(await regresarIphones(leerIdsIphone(body.ids), user));
       case "eliminar":
         return json(await archivarIphone(leerIdIphone(body.id), actor));
+      case "eliminar-lote":
+        return json(await archivarIphones(leerIdsIphone(body.ids), actor));
       case "restaurar":
         return json(await restaurarIphone(leerIdIphone(body.id), actor));
       case "pagar":

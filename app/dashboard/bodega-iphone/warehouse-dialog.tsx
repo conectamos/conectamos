@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
-import { CONDICIONES_IPHONE, LIMITE_LOTE_IPHONE, leerCentavosIphone, type IphoneEvento, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
+import { CONDICIONES_IPHONE, LIMITE_LOTE_IPHONE, leerCentavosIphone, type IphoneCondicion, type IphoneEvento, type IphoneFicha, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
 import { extraerImeisMasivos, revisarEntradasImeis } from "@/lib/inventory-imeis";
 import { formatoFechaHora, formatoPesos } from "@/lib/monthly-reports-view";
 import { formatPaymentAmountInput, normalizePaymentAmountInput } from "@/lib/proveedores-pagos";
@@ -14,10 +14,12 @@ import intakeStyles from "./warehouse-intake.module.css";
 
 export type SedeOption = { id: number; nombre: string };
 type EquipmentChange = "return" | "archive" | "restore";
+type BatchEquipmentChange = "returnBatch" | "archiveBatch";
+type BatchEditField = keyof IphoneFicha;
 export type WarehouseAction =
   | { type: "intake" }
   | { type: "edit" | "history" | EquipmentChange; item: IphoneItem }
-  | { type: "dispatch" | "payment"; items: IphoneItem[] };
+  | { type: "dispatch" | "payment" | "editBatch" | BatchEquipmentChange; items: IphoneItem[] };
 
 const equipmentChanges = {
   return: { accion: "regresar", title: "Devolver a Bodega iPhone", button: "Confirmar devolución", success: "Equipo recibido en Bodega iPhone." },
@@ -25,8 +27,21 @@ const equipmentChanges = {
   restore: { accion: "restaurar", title: "Restaurar al inventario activo", button: "Restaurar equipo", success: "Equipo restaurado al inventario activo." },
 } as const;
 
+const batchEquipmentChanges = {
+  returnBatch: { accion: "regresar-lote", title: "Devolver selección a Bodega iPhone", button: "Confirmar devolución" },
+  archiveBatch: { accion: "eliminar-lote", title: "Eliminar selección del inventario activo", button: "Eliminar selección" },
+} as const;
+
 function isEquipmentChange(type: WarehouseAction["type"]): type is EquipmentChange {
   return type === "return" || type === "archive" || type === "restore";
+}
+
+function isBatchEquipmentChange(type: WarehouseAction["type"]): type is BatchEquipmentChange {
+  return type === "returnBatch" || type === "archiveBatch";
+}
+
+function financialFieldsLocked(item: IphoneItem) {
+  return item.enviado || item.deuda > 0 || Boolean(item.vencimiento);
 }
 
 function Dialog({ title, busy, wide, onClose, children }: {
@@ -121,7 +136,7 @@ function CopAmountField({ label, name, initialValue, readOnly }: {
 
 function EquipmentFields({ item, today, intake = false }: { item?: IphoneItem; today: string; intake?: boolean }) {
   const [condition, setCondition] = useState(item?.condicion || "NUEVO");
-  const locked = Boolean(item && (item.enviado || item.deuda > 0 || item.vencimiento));
+  const locked = Boolean(item && financialFieldsLocked(item));
   const full = intake ? intakeStyles.full : undefined;
 
   return (
@@ -162,6 +177,103 @@ function EquipmentFields({ item, today, intake = false }: { item?: IphoneItem; t
       </div>
       {locked && <p className={styles.hint}>El costo y la fecha de ingreso se conservan después de un despacho o al registrar una obligación.</p>}
       <label>Observaciones <span className={styles.hint}>(opcional)</span><textarea name="observaciones" rows={2} maxLength={1000} defaultValue={item?.observaciones ?? ""} /></label>
+    </>
+  );
+}
+
+function BatchEquipmentList({ items, type }: { items: IphoneItem[]; type: "editBatch" | BatchEquipmentChange }) {
+  return (
+    <ul className={styles.batchItems} aria-label="Equipos seleccionados">
+      {items.map((item) => (
+        <li key={item.id}>
+          <div>
+            <strong>{item.referencia}</strong><code>{item.imei}</code>
+            <small>{item.sedeNombre ?? "Bodega iPhone"}</small>
+          </div>
+          {type === "returnBatch" && <div>
+            <small>Por recuperar de sede</small><strong>{formatoPesos(item.porRecuperar)} COP</strong>
+          </div>}
+          {type === "archiveBatch" && <div>
+            <small>{item.proveedor ?? "Proveedor sin registrar"}</small><strong>{formatoPesos(item.saldo)} COP</strong>
+          </div>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function BatchEditFields({ items, selected, toggleField }: {
+  items: IphoneItem[]; selected: BatchEditField[]; toggleField: (field: BatchEditField) => void;
+}) {
+  const [condition, setCondition] = useState<IphoneCondicion | "">("");
+  const locked = items.some(financialFieldsLocked);
+  const editingCondition = selected.includes("condicion");
+  const batteryCanBeEmpty = editingCondition ? condition === "NUEVO" : items.every((item) => item.condicion === "NUEVO");
+
+  function field(name: BatchEditField, label: string, control: ReactNode, full = false) {
+    const checked = selected.includes(name);
+    return (
+      <div className={`${styles.batchEditField} ${full ? styles.batchEditFull : ""}`}>
+        <label className={styles.batchEditToggle}>
+          <input type="checkbox" checked={checked} onChange={() => toggleField(name)} /> Cambiar {label}
+        </label>
+        {checked && control}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <p>Se actualizarán {items.length} {items.length === 1 ? "equipo" : "equipos"}. Activa únicamente los campos que deseas cambiar.</p>
+      <BatchEquipmentList items={items} type="editBatch" />
+      <fieldset className={`${styles.fieldGroup} ${styles.batchEditGrid}`}>
+        <legend>Campos a modificar</legend>
+        {field("referencia", "referencia", <IphoneReferenceField />, true)}
+        {field("capacidad", "capacidad", <label>Nueva capacidad<input name="capacidad" placeholder="Ej. 128 GB" maxLength={40} required /></label>)}
+        {field("color", "color", <label>Nuevo color<input name="color" maxLength={80} required /></label>)}
+        {field("condicion", "condición", <label>Nueva condición
+          <select name="condicion" value={condition} required onChange={(event) => setCondition(event.target.value as IphoneCondicion | "")}>
+            <option value="" disabled>Seleccionar condición</option>
+            {CONDICIONES_IPHONE.map((option) => <option key={option} value={option}>{conditionLabels[option]}</option>)}
+          </select>
+        </label>)}
+        {field("bateria", "batería", <label>Nueva batería (%)
+          <input type="number" name="bateria" min={0} max={100} step={1} required={!batteryCanBeEmpty}
+            placeholder={batteryCanBeEmpty ? "En blanco si está sellado" : "0 a 100"} />
+          {batteryCanBeEmpty && <small>Deja el campo vacío para equipos nuevos sellados.</small>}
+        </label>)}
+        {!locked && <>
+          {field("costo", "costo", <CopAmountField label="Nuevo costo (COP)" name="costo" />)}
+          {field("fechaIngreso", "fecha de ingreso", <label>Nueva fecha de ingreso<input name="fechaIngreso" type="date" required /></label>)}
+        </>}
+        {field("observaciones", "observaciones", <label>Nuevas observaciones
+          <textarea name="observaciones" rows={2} maxLength={1000} />
+          <small>Deja el campo vacío para borrar las observaciones de los equipos seleccionados.</small>
+        </label>, true)}
+      </fieldset>
+      {editingCondition && condition && condition !== "NUEVO" && !selected.includes("bateria") && items.some((item) => item.bateria == null) &&
+        <p className={styles.hint}>Hay equipos sin porcentaje registrado. Selecciona también la batería.</p>}
+      {locked && <p className={styles.hint}>El costo y la fecha de ingreso se conservan si algún equipo tiene un despacho o una obligación registrada.</p>}
+    </>
+  );
+}
+
+function BatchEquipmentConfirmation({ type, items }: { type: BatchEquipmentChange; items: IphoneItem[] }) {
+  const returning = type === "returnBatch";
+  const total = items.reduce((amount, item) => amount + (returning ? item.porRecuperar : item.saldo), 0);
+  return (
+    <>
+      {returning ? (
+        <p>Confirma la devolución de {items.length} {items.length === 1 ? "equipo que ya se encuentra" : "equipos que ya se encuentran"} físicamente en Bodega iPhone.</p>
+      ) : (
+        <p>Se retirarán {items.length} {items.length === 1 ? "equipo" : "equipos"} del inventario activo. Podrás consultar el historial y restaurarlos desde Equipos eliminados.</p>
+      )}
+      <BatchEquipmentList items={items} type={type} />
+      {returning ? (
+        <p>Se cerrará el saldo de las sedes con <strong>iPhone Angie</strong> por un total de <strong>{formatoPesos(total)} COP</strong>.</p>
+      ) : total > 0 && (
+        <p>El saldo pendiente total de <strong>{formatoPesos(total)} COP</strong> con los proveedores se conserva y podrás pagarlo desde Equipos eliminados.</p>
+      )}
     </>
   );
 }
@@ -335,6 +447,7 @@ function History({ item }: { item: IphoneItem }) {
 const titles = {
   intake: "Ingresar equipos", edit: "Editar equipo", dispatch: "Enviar a sede", payment: "Registrar pago a proveedor", history: "Historial del IMEI",
   return: equipmentChanges.return.title, archive: equipmentChanges.archive.title, restore: equipmentChanges.restore.title,
+  editBatch: "Editar selección", returnBatch: batchEquipmentChanges.returnBatch.title, archiveBatch: batchEquipmentChanges.archiveBatch.title,
 };
 
 export default function WarehouseDialog({ action, today, sedes, proveedores, onProveedoresChange, onClose, onSuccess }: {
@@ -343,6 +456,7 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
 }) {
   const [imei, setImei] = useState("");
   const [bulk, setBulk] = useState(false);
+  const [batchFields, setBatchFields] = useState<BatchEditField[]>([]);
   const [preview, setPreview] = useState<ReturnType<typeof revisarEntradasImeis> | null>(null);
   const [proveedorId, setProveedorId] = useState("");
   const [busy, setBusy] = useState<"review" | "send" | "catalog" | null>(null);
@@ -364,6 +478,11 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
     if (next === bulk) return;
     setBulk(next);
     changeImei("");
+  }
+
+  function toggleBatchField(field: BatchEditField) {
+    setBatchFields((current) => current.includes(field) ? current.filter((key) => key !== field) : [...current, field]);
+    setError("");
   }
 
   async function run(operation: NonNullable<typeof busy>, callback: () => Promise<void>) {
@@ -425,6 +544,27 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
           onSuccess("Cambios guardados.");
           break;
         }
+        case "editBatch": {
+          if (batchFields.length === 0) throw new Error("Selecciona al menos un campo para modificar.");
+          const cambios = Object.fromEntries(batchFields.map((field) => [field,
+            field === "bateria" ? (value(field) === "" ? null : Number(value(field)))
+              : field === "observaciones" ? value(field) || null : value(field),
+          ]));
+          const result = await iphonePost<{ cantidad: number }>({ accion: "editar-lote", ids: action.items.map((item) => item.id), cambios });
+          onSuccess(result.cantidad === 1 ? "Equipo actualizado." : `${result.cantidad} equipos actualizados.`);
+          break;
+        }
+        case "returnBatch":
+        case "archiveBatch": {
+          const { accion } = batchEquipmentChanges[action.type];
+          const result = await iphonePost<{ cantidad: number }>({ accion, ids: action.items.map((item) => item.id) });
+          if (action.type === "returnBatch") {
+            onSuccess(result.cantidad === 1 ? "Equipo recibido en Bodega iPhone." : `${result.cantidad} equipos recibidos en Bodega iPhone.`);
+          } else {
+            onSuccess(result.cantidad === 1 ? "Equipo retirado del inventario activo." : `${result.cantidad} equipos retirados del inventario activo.`);
+          }
+          break;
+        }
         case "return":
         case "archive":
         case "restore": {
@@ -478,6 +618,8 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
               </>
             )}
             {isEquipmentChange(action.type) && "item" in action && <EquipmentConfirmation type={action.type} item={action.item} />}
+            {action.type === "editBatch" && <BatchEditFields items={action.items} selected={batchFields} toggleField={toggleBatchField} />}
+            {isBatchEquipmentChange(action.type) && "items" in action && <BatchEquipmentConfirmation type={action.type} items={action.items} />}
             {action.type === "dispatch" && (
               <>
                 <ul className={styles.compactList}>{action.items.map((item) => <li key={item.id}>{item.referencia} <code>{item.imei}</code></li>)}</ul>
@@ -512,10 +654,11 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
           {error && <p className={styles.error} role="alert">{error}</p>}
           <footer className={intake ? `${styles.dialogFooter} ${intakeStyles.entryFooter}` : styles.dialogFooter}>
             <button type="button" className={styles.button} disabled={Boolean(busy)} onClick={onClose}>Cancelar</button>
-            <button type="submit" className={`${styles.button} ${action.type === "archive" ? styles.supplierRemove : styles.primary}`}
-              disabled={Boolean(busy) || (intake && (!previewOk || !purchaseSupplierSelected))}>
-              {busy === "send" ? "Guardando…" : isEquipmentChange(action.type) ? equipmentChanges[action.type].button : action.type === "dispatch" ? "Confirmar envío"
-                  : intake ? (bulk ? "Guardar equipos" : "Guardar equipo") : "Confirmar"}
+            <button type="submit" className={`${styles.button} ${action.type === "archive" || action.type === "archiveBatch" ? styles.supplierRemove : styles.primary}`}
+              disabled={Boolean(busy) || (intake && (!previewOk || !purchaseSupplierSelected)) || (action.type === "editBatch" && batchFields.length === 0)}>
+              {busy === "send" ? "Guardando…" : isEquipmentChange(action.type) ? equipmentChanges[action.type].button
+                : isBatchEquipmentChange(action.type) ? batchEquipmentChanges[action.type].button : action.type === "editBatch" ? "Guardar cambios"
+                  : action.type === "dispatch" ? "Confirmar envío" : intake ? (bulk ? "Guardar equipos" : "Guardar equipo") : "Confirmar"}
             </button>
           </footer>
         </form>

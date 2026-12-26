@@ -2,7 +2,7 @@ import type { Prisma } from "@/app/generated/prisma/client";
 import prisma from "@/lib/prisma";
 import {
   IPHONE_ANGIE, IphoneError, leerCentavosIphone, leerCuerpoIphone, leerFechaIphone,
-  leerIdIphone, leerLoteIphone, leerTextoIphone,
+  leerCambiosFichaIphone, leerIdIphone, leerIdsIphone, leerLoteIphone, leerTextoIphone, validarBateriaIphone,
   type IphoneActor, type IphoneEvento, type IphoneFicha, type IphoneItem, type IphoneTraslado,
 } from "@/lib/bodega-iphone-domain";
 import { proveedorActivoIphone } from "@/lib/bodega-iphone-proveedores";
@@ -245,6 +245,39 @@ export async function puedeArchivarIphone(db: QueryDb, equipoId: number) {
   return equipo?.puedeEliminar === true;
 }
 
+export async function bloquearLoteIphones(db: QueryDb, ids: number[], incluirTraslados = false) {
+  const ordenados = leerIdsIphone(ids);
+  const equipos = await db.$queryRaw<{ id: number }[]>`
+    SELECT id FROM "BodegaIphoneEquipo"
+    WHERE id IN (SELECT value::integer FROM jsonb_array_elements_text(${JSON.stringify(ordenados)}::jsonb))
+    ORDER BY id FOR NO KEY UPDATE
+  `;
+  if (equipos.length !== ordenados.length) throw new IphoneError("Alguno de los equipos seleccionados no existe.", 404);
+  if (incluirTraslados) {
+    const traslados = await db.$queryRaw<{ inventarioSedeId: number | null; prestamoId: number }[]>`
+      SELECT "inventarioSedeId", "prestamoId" FROM "BodegaIphoneTraslado"
+      WHERE "equipoId" IN (SELECT value::integer FROM jsonb_array_elements_text(${JSON.stringify(ordenados)}::jsonb))
+        AND "estado" IN ('PENDIENTE', 'RECIBIDO')
+    `;
+    const inventarios = traslados.flatMap((traslado) => traslado.inventarioSedeId == null ? [] : [traslado.inventarioSedeId]);
+    const prestamos = traslados.map((traslado) => traslado.prestamoId);
+    // Los cobros masivos de sede bloquean primero InventarioSede y después PrestamoSede.
+    // Bloquear todo el lote en el mismo orden evita esperar por filas de inventario
+    // después de haber tomado un préstamo de otro equipo.
+    if (inventarios.length) await db.$queryRaw`
+      SELECT id FROM "InventarioSede"
+      WHERE id IN (SELECT value::integer FROM jsonb_array_elements_text(${JSON.stringify(inventarios)}::jsonb))
+      ORDER BY id FOR UPDATE
+    `;
+    if (prestamos.length) await db.$queryRaw`
+      SELECT id FROM "PrestamoSede"
+      WHERE id IN (SELECT value::integer FROM jsonb_array_elements_text(${JSON.stringify(prestamos)}::jsonb))
+      ORDER BY id FOR NO KEY UPDATE
+    `;
+  }
+  return ordenados;
+}
+
 export async function historialIphone(id: number): Promise<IphoneEvento[]> {
   const filas = await prisma.$queryRaw<(Omit<IphoneEvento, "fecha"> & { fecha: Date })[]>`
     SELECT h.tipo, h.usuario, h.fecha, h.detalle FROM (
@@ -262,79 +295,102 @@ export async function historialIphone(id: number): Promise<IphoneEvento[]> {
   return filas.map((fila) => ({ ...fila, fecha: new Date(fila.fecha).toISOString() }));
 }
 
-export async function editarIphone(id: number, ficha: IphoneFicha, actor: IphoneActor, proveedorCompraId?: number) {
-  return prisma.$transaction(async (tx) => {
-    const [actual] = await tx.$queryRaw<(IphoneFicha & { archivado: boolean })[]>`
-      SELECT "referencia", "capacidad", "condicion", "bateria", "color", "costo"::float8 AS costo,
-        to_char("fechaIngreso", 'YYYY-MM-DD') AS "fechaIngreso", "observaciones", "archivado"
-      FROM "BodegaIphoneEquipo" WHERE "id" = ${id} FOR NO KEY UPDATE
-    `;
-    if (!actual) throw new IphoneError("Equipo no encontrado.", 404);
-    if (actual.archivado) throw new IphoneError("Restaura el equipo para editarlo.", 409);
+async function editarEquipoIphone(
+  tx: Prisma.TransactionClient, id: number, campos: Partial<IphoneFicha>, actor: IphoneActor, proveedorCompraId?: number,
+) {
+  const [actual] = await tx.$queryRaw<(IphoneFicha & { archivado: boolean })[]>`
+    SELECT "referencia", "capacidad", "condicion", "bateria", "color", "costo"::float8 AS costo,
+      to_char("fechaIngreso", 'YYYY-MM-DD') AS "fechaIngreso", "observaciones", "archivado"
+    FROM "BodegaIphoneEquipo" WHERE "id" = ${id} FOR NO KEY UPDATE
+  `;
+  if (!actual) throw new IphoneError("Equipo no encontrado.", 404);
+  if (actual.archivado) throw new IphoneError("Restaura el equipo para editarlo.", 409);
+  const ficha = { ...actual, ...campos };
+  validarBateriaIphone(ficha.condicion, ficha.bateria);
 
-    const [envio] = await tx.$queryRaw<IphoneTraslado[]>`
-      SELECT "id", "equipoId", "prestamoId", "inventarioSedeId", "estado"
-      FROM "BodegaIphoneTraslado"
-      WHERE "equipoId" = ${id} AND "estado" IN ('PENDIENTE', 'RECIBIDO')
-    `;
-    // El inventario se bloquea antes del préstamo, igual que en el cobro de sede.
-    // Esta fila también es el punto de sincronización con la venta del IMEI.
-    if (envio?.inventarioSedeId != null) {
-      await tx.$queryRaw`SELECT id FROM "InventarioSede" WHERE id = ${envio.inventarioSedeId} FOR UPDATE`;
-    }
-    const prestamo = envio ? (await tx.$queryRaw<{ estado: string }[]>`
-      SELECT "estado" FROM "PrestamoSede" WHERE id = ${envio.prestamoId} FOR NO KEY UPDATE
-    `)[0] : null;
-    const [equipo] = await consultarIphones(tx, false, id);
-    if (!equipo?.puedeEditar) {
-      throw new IphoneError("El equipo no está disponible para editar. Revisa su venta, envío o devolución.", 409);
-    }
-    if ((equipo.enviado || equipo.deuda > 0) &&
-      (actual.costo !== ficha.costo || actual.fechaIngreso !== ficha.fechaIngreso)) {
-      throw new IphoneError("El costo y la fecha de ingreso están vinculados a una obligación o a un envío.", 409);
-    }
-    const proveedorRegistradoId = equipo.proveedorId;
-    if (proveedorCompraId !== undefined && proveedorRegistradoId !== null && proveedorCompraId !== proveedorRegistradoId) {
-      throw new IphoneError("El equipo ya tiene un proveedor de compra registrado.", 409);
-    }
-    const proveedor = proveedorCompraId !== undefined && proveedorRegistradoId === null
-      ? await proveedorActivoIphone(tx, proveedorCompraId) : null;
-    const cambios = Object.fromEntries((Object.keys(ficha) as (keyof IphoneFicha)[])
-      .filter((campo) => ficha[campo] !== actual[campo])
-      .map((campo) => [campo, { antes: actual[campo], despues: ficha[campo] }]));
-    if (proveedor) cambios.proveedor = { antes: null, despues: proveedor.nombre };
-    if (!Object.keys(cambios).length) return { ok: true };
+  const [envio] = await tx.$queryRaw<IphoneTraslado[]>`
+    SELECT "id", "equipoId", "prestamoId", "inventarioSedeId", "estado"
+    FROM "BodegaIphoneTraslado"
+    WHERE "equipoId" = ${id} AND "estado" IN ('PENDIENTE', 'RECIBIDO')
+  `;
+  // El inventario se bloquea antes del préstamo, igual que en el cobro de sede.
+  // Esta fila también es el punto de sincronización con la venta del IMEI.
+  if (envio?.inventarioSedeId != null) {
+    await tx.$queryRaw`SELECT id FROM "InventarioSede" WHERE id = ${envio.inventarioSedeId} FOR UPDATE`;
+  }
+  const prestamo = envio ? (await tx.$queryRaw<{ estado: string }[]>`
+    SELECT "estado" FROM "PrestamoSede" WHERE id = ${envio.prestamoId} FOR NO KEY UPDATE
+  `)[0] : null;
+  const [equipo] = await consultarIphones(tx, false, id);
+  if (!equipo?.puedeEditar) {
+    throw new IphoneError("El equipo no está disponible para editar. Revisa su venta, envío o devolución.", 409);
+  }
+  if ((equipo.enviado || equipo.deuda > 0) &&
+    (actual.costo !== ficha.costo || actual.fechaIngreso !== ficha.fechaIngreso)) {
+    throw new IphoneError("El costo y la fecha de ingreso están vinculados a una obligación o a un envío.", 409);
+  }
+  const proveedorRegistradoId = equipo.proveedorId;
+  if (proveedorCompraId !== undefined && proveedorRegistradoId !== null && proveedorCompraId !== proveedorRegistradoId) {
+    throw new IphoneError("El equipo ya tiene un proveedor de compra registrado.", 409);
+  }
+  const proveedor = proveedorCompraId !== undefined && proveedorRegistradoId === null
+    ? await proveedorActivoIphone(tx, proveedorCompraId) : null;
+  const cambios = Object.fromEntries((Object.keys(campos) as (keyof IphoneFicha)[])
+    .filter((campo) => ficha[campo] !== actual[campo])
+    .map((campo) => [campo, { antes: actual[campo], despues: ficha[campo] }]));
+  if (proveedor) cambios.proveedor = { antes: null, despues: proveedor.nombre };
+  if (!Object.keys(cambios).length) return { ok: true };
 
+  await tx.$executeRaw`
+    UPDATE "BodegaIphoneEquipo" SET "referencia" = ${ficha.referencia}, "capacidad" = ${ficha.capacidad},
+      "condicion" = ${ficha.condicion}, "bateria" = ${ficha.bateria}::smallint, "color" = ${ficha.color},
+      "costo" = ${ficha.costo}::numeric, "fechaIngreso" = ${ficha.fechaIngreso}::date, "observaciones" = ${ficha.observaciones},
+      "proveedorCompraId" = COALESCE(${proveedor?.id ?? null}::integer, "proveedorCompraId"),
+      "proveedorCompra" = COALESCE(${proveedor?.nombre ?? null}::text, "proveedorCompra")
+    WHERE "id" = ${id}
+  `;
+
+  if (envio?.inventarioSedeId != null &&
+    (cambios.referencia || cambios.color || cambios.capacidad || cambios.condicion || cambios.bateria)) {
+    const incluye = (campo: keyof IphoneFicha) => Object.prototype.hasOwnProperty.call(campos, campo);
     await tx.$executeRaw`
-      UPDATE "BodegaIphoneEquipo" SET "referencia" = ${ficha.referencia}, "capacidad" = ${ficha.capacidad},
-        "condicion" = ${ficha.condicion}, "bateria" = ${ficha.bateria}::smallint, "color" = ${ficha.color},
-        "costo" = ${ficha.costo}::numeric, "fechaIngreso" = ${ficha.fechaIngreso}::date, "observaciones" = ${ficha.observaciones},
-        "proveedorCompraId" = COALESCE(${proveedor?.id ?? null}::integer, "proveedorCompraId"),
-        "proveedorCompra" = COALESCE(${proveedor?.nombre ?? null}::text, "proveedorCompra")
-      WHERE "id" = ${id}
+      UPDATE "InventarioSede"
+      SET referencia = CASE WHEN ${incluye("referencia")} THEN ${ficha.referencia} ELSE referencia END,
+        color = CASE WHEN ${incluye("color")} THEN ${ficha.color} ELSE color END,
+        "capacidadIphone" = CASE WHEN ${incluye("capacidad")} THEN ${ficha.capacidad} ELSE "capacidadIphone" END,
+        "condicionIphone" = CASE WHEN ${incluye("condicion")} THEN ${ficha.condicion} ELSE "condicionIphone" END,
+        "bateriaIphone" = CASE WHEN ${incluye("bateria")} THEN ${ficha.bateria}::smallint ELSE "bateriaIphone" END,
+        "updatedAt" = CURRENT_TIMESTAMP
+      WHERE id = ${envio.inventarioSedeId}
     `;
-
-    if (envio?.inventarioSedeId != null &&
-      (cambios.referencia || cambios.color || cambios.capacidad || cambios.condicion || cambios.bateria)) {
-      await tx.$executeRaw`
-        UPDATE "InventarioSede"
-        SET referencia = ${ficha.referencia}, color = ${ficha.color},
-          "capacidadIphone" = ${ficha.capacidad}, "condicionIphone" = ${ficha.condicion},
-          "bateriaIphone" = ${ficha.bateria}::smallint, "updatedAt" = CURRENT_TIMESTAMP
-        WHERE id = ${envio.inventarioSedeId}
-      `;
-    }
-    if (envio && prestamo && prestamo.estado !== "PAGADO" && (cambios.referencia || cambios.color)) {
-      await tx.prestamoSede.update({
-        where: { id: envio.prestamoId }, data: { referencia: ficha.referencia, color: ficha.color },
-      });
-    }
-    await agregarEventoIphone(tx, id, "EDICION", actor, {
-      ...cambios,
-      ...(envio ? { prestamoId: envio.prestamoId, inventarioSedeId: envio.inventarioSedeId } : {}),
+  }
+  if (envio && prestamo && prestamo.estado !== "PAGADO" && (cambios.referencia || cambios.color)) {
+    await tx.prestamoSede.update({
+      where: { id: envio.prestamoId },
+      data: {
+        ...(campos.referencia === undefined ? {} : { referencia: ficha.referencia }),
+        ...(campos.color === undefined ? {} : { color: ficha.color }),
+      },
     });
-    return { ok: true };
+  }
+  await agregarEventoIphone(tx, id, "EDICION", actor, {
+    ...cambios,
+    ...(envio ? { prestamoId: envio.prestamoId, inventarioSedeId: envio.inventarioSedeId } : {}),
   });
+  return { ok: true };
+}
+
+export async function editarIphone(id: number, ficha: IphoneFicha, actor: IphoneActor, proveedorCompraId?: number) {
+  return prisma.$transaction((tx) => editarEquipoIphone(tx, id, ficha, actor, proveedorCompraId));
+}
+
+export async function editarIphones(ids: number[], cambios: unknown, actor: IphoneActor) {
+  const campos = leerCambiosFichaIphone(cambios);
+  return prisma.$transaction(async (tx) => {
+    const equipos = await bloquearLoteIphones(tx, ids, true);
+    for (const id of equipos) await editarEquipoIphone(tx, id, campos, actor);
+    return { ok: true, cantidad: equipos.length };
+  }, { maxWait: 15_000, timeout: 60_000 });
 }
 
 export function leerPagosIphone(body: Record<string, unknown>) {

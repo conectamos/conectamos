@@ -115,27 +115,63 @@ export function leerCentavosIphone(valor: unknown, campo: string, admiteCero = f
   return centavos;
 }
 
-export function leerFichaIphone(body: Record<string, unknown>): IphoneFicha {
-  const condicion = CONDICIONES_IPHONE.find((opcion) => opcion === body.condicion);
+function leerCondicionIphone(valor: unknown) {
+  const condicion = CONDICIONES_IPHONE.find((opcion) => opcion === valor);
   if (!condicion) throw new IphoneError("Selecciona la condición del equipo.");
-  const bateria = body.bateria;
-  const sinBateria = bateria == null || bateria === "";
-  if (sinBateria && condicion !== "NUEVO") {
-    throw new IphoneError("La batería solo puede quedar vacía para equipos nuevos sellados.");
-  }
-  if (!sinBateria && (typeof bateria !== "number" || !Number.isInteger(bateria) || bateria < 0 || bateria > 100)) {
+  return condicion;
+}
+
+function leerBateriaIphone(valor: unknown): number | null {
+  if (valor == null || valor === "") return null;
+  if (typeof valor !== "number" || !Number.isInteger(valor) || valor < 0 || valor > 100) {
     throw new IphoneError("La batería debe ser un porcentaje entre 0 y 100. Solo puede quedar vacía para equipos nuevos sellados.");
   }
+  return valor;
+}
+
+export function validarBateriaIphone(condicion: IphoneCondicion, bateria: number | null) {
+  if (bateria == null && condicion !== "NUEVO") {
+    throw new IphoneError("La batería solo puede quedar vacía para equipos nuevos sellados.");
+  }
+}
+
+const lectoresFichaIphone = {
+  referencia: (valor) => leerTextoIphone(valor, "referencia", 160),
+  capacidad: (valor) => leerTextoIphone(valor, "capacidad", 40),
+  condicion: leerCondicionIphone,
+  bateria: leerBateriaIphone,
+  color: (valor) => leerTextoIphone(valor, "color", 80),
+  costo: (valor) => leerCentavosIphone(valor, "costo", true) / 100,
+  fechaIngreso: (valor) => leerFechaIphone(valor, "ingreso"),
+  observaciones: leerObservacionesIphone,
+} satisfies { [Campo in keyof IphoneFicha]: (valor: unknown) => IphoneFicha[Campo] };
+
+export function leerFichaIphone(body: Record<string, unknown>): IphoneFicha {
+  const condicion = lectoresFichaIphone.condicion(body.condicion);
+  const bateria = lectoresFichaIphone.bateria(body.bateria);
+  validarBateriaIphone(condicion, bateria);
   return {
-    referencia: leerTextoIphone(body.referencia, "referencia", 160),
-    capacidad: leerTextoIphone(body.capacidad, "capacidad", 40),
+    referencia: lectoresFichaIphone.referencia(body.referencia),
+    capacidad: lectoresFichaIphone.capacidad(body.capacidad),
     condicion,
-    bateria: typeof bateria === "number" ? bateria : null,
-    color: leerTextoIphone(body.color, "color", 80),
-    costo: leerCentavosIphone(body.costo, "costo", true) / 100,
-    fechaIngreso: leerFechaIphone(body.fechaIngreso, "ingreso"),
-    observaciones: leerObservacionesIphone(body.observaciones),
+    bateria,
+    color: lectoresFichaIphone.color(body.color),
+    costo: lectoresFichaIphone.costo(body.costo),
+    fechaIngreso: lectoresFichaIphone.fechaIngreso(body.fechaIngreso),
+    observaciones: lectoresFichaIphone.observaciones(body.observaciones),
   };
+}
+
+export function leerCambiosFichaIphone(valor: unknown): Partial<IphoneFicha> {
+  const cambios = leerCuerpoIphone(valor);
+  const campos = Object.keys(cambios);
+  if (!campos.length) throw new IphoneError("Selecciona al menos un campo para editar.");
+  if (campos.some((campo) => !Object.prototype.hasOwnProperty.call(lectoresFichaIphone, campo))) {
+    throw new IphoneError("La edición masiva contiene campos que no se pueden modificar.");
+  }
+  return Object.fromEntries(
+    (campos as (keyof IphoneFicha)[]).map((campo) => [campo, lectoresFichaIphone[campo](cambios[campo])]),
+  ) as Partial<IphoneFicha>;
 }
 
 export function leerImeisIphone(valor: unknown) {
@@ -161,6 +197,14 @@ export function leerLoteIphone<T>(valor: unknown, leer: (item: unknown) => T) {
     throw new IphoneError(`Selecciona entre 1 y ${LIMITE_LOTE_IPHONE} equipos.`);
   }
   return valor.map(leer);
+}
+
+export function leerIdsIphone(valor: unknown) {
+  const ids = leerLoteIphone(valor, leerIdIphone).sort((a, b) => a - b);
+  if (new Set(ids).size !== ids.length) {
+    throw new IphoneError("Cada equipo debe aparecer una sola vez en el lote.");
+  }
+  return ids;
 }
 
 export function leerClaveIphone(valor: unknown) {

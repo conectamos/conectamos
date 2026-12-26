@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import ts from 'typescript';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const require = createRequire(import.meta.url);
+const jsx = require('react/jsx-runtime');
+const folder = 'app/dashboard/bodega-iphone/';
+const css = { __esModule: true, default: new Proxy({}, { get: (_target, key) => String(key) }) };
+
+function load(file, imports = {}, globals = {}) {
+  const output = ts.transpileModule(readFileSync(join(root, file), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+  }).outputText;
+  const module = { exports: {} };
+  new Function('require', 'module', 'exports', ...Object.keys(globals), output)(name => {
+    assert.ok(name in imports, 'Dependencia inesperada: ' + name);
+    return imports[name];
+  }, module, module.exports, ...Object.values(globals));
+  return module.exports;
+}
+
+const dates = { shiftDateKey: date => date, normalizeDateKey: date => date };
+const imeis = { extraerImeisMasivos: () => [], revisarEntradasImeis: () => ({}) };
+const domain = load('lib/bodega-iphone-domain.ts', { '@/lib/credit-date-utils': dates, '@/lib/inventory-imeis': imeis });
+const formatting = load('lib/monthly-reports-view.ts');
+const payments = load('lib/proveedores-pagos.ts');
+
+function item(id, overrides = {}) {
+  return {
+    id, imei: String(350735531230000 + id), referencia: 'IPHONE QA ' + id, capacidad: '128 GB',
+    condicion: 'USADO', bateria: 87, color: 'NEGRO', costo: 1100000, fechaIngreso: '2026-12-26',
+    observaciones: 'Observación ' + id, estadoFisico: 'DISPONIBLE', sedeId: null, sedeNombre: null,
+    prestamoId: null, estadoFinanciero: 'PENDIENTE', proveedor: 'Proveedor QA', proveedorId: 5,
+    deuda: 100000, saldo: 100000, pagado: 0, fechaDeuda: '2026-12-26', vencimiento: '2027-01-10',
+    porRecuperar: 0, enviado: false, puedeEditar: true, puedeRegresar: false, puedeEliminar: true,
+    archivado: false, ...overrides,
+  };
+}
+const stock = [item(1), item(2, { saldo: 200000, deuda: 200000 })];
+const sent = [
+  item(3, { estadoFisico: 'EN_SEDE', sedeId: 2, sedeNombre: 'SEDE 1', prestamoId: 21, porRecuperar: 1100000, enviado: true, puedeRegresar: true, puedeEliminar: false }),
+  item(4, { estadoFisico: 'EN_SEDE', sedeId: 3, sedeNombre: 'SEDE 2', prestamoId: 22, porRecuperar: 850000, enviado: true, puedeRegresar: true, puedeEliminar: false }),
+];
+const sold = item(5, { estadoFisico: 'VENDIDO', enviado: true, puedeEditar: false, puedeRegresar: false, puedeEliminar: false });
+const archived = item(6, { archivado: true, puedeEditar: false, puedeEliminar: false, saldo: 420000, deuda: 420000 });
+const fixtures = [...stock, ...sent, sold, archived];
+
+function resolve(node) {
+  if (node == null || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map(resolve);
+  if (typeof node.type === 'function') return resolve(node.type(node.props));
+  return { ...node, props: { ...node.props, children: resolve(node.props?.children) } };
+}
+
+function elements(node) {
+  if (node == null || typeof node !== 'object') return [];
+  if (Array.isArray(node)) return node.flatMap(elements);
+  return [node, ...elements(node.props?.children)];
+}
+
+function textOf(node) {
+  if (node == null || typeof node === 'boolean') return '';
+  if (Array.isArray(node)) return node.map(textOf).join(' ');
+  return typeof node === 'object' ? textOf(node.props?.children) : String(node);
+}
+
+function normalizedText(node) { return textOf(node).replace(/\s+/g, ' ').trim(); }
+function control(tree, predicate) {
+  const node = elements(tree).find(predicate);
+  assert.ok(node, 'Control no encontrado');
+  return node;
+}
+function button(tree, label) {
+  return control(tree, node => node.type === 'button' && normalizedText(node) === label);
+}
+
+function probe(type, action) {
+  const calls = [], closed = [], success = [], states = [], refs = [];
+  const data = { items: fixtures, hoy: '2026-12-26', sedes: [{ id: 2, nombre: 'SEDE 1' }, { id: 3, nombre: 'SEDE 2' }], proveedores: [{ id: 5, nombre: 'Proveedor QA' }] };
+  if (type === 'workspace') states[0] = { data };
+  let cursor = 0, refCursor = 0, idCursor = 0;
+  const react = {
+    useState(initial) {
+      const index = cursor++;
+      if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial;
+      return [states[index], next => { states[index] = typeof next === 'function' ? next(states[index]) : next; }];
+    },
+    useRef(value) { return refs[refCursor++] ??= { current: value }; },
+    useEffect() {},
+    useId() { return 'qa-' + idCursor++; },
+  };
+  const view = load(folder + 'warehouse-view.ts', { '@/lib/bodega-iphone-domain': domain, '@/lib/credit-date-utils': dates }, {
+    fetch: async (url, options) => {
+      if (options?.method !== 'POST') return Response.json(data);
+      const body = JSON.parse(options.body);
+      calls.push({ url, body });
+      return Response.json({ ok: true, cantidad: body.ids?.length || 0 });
+    },
+  });
+  const imports = {
+    react, 'react/jsx-runtime': jsx, '@/lib/bodega-iphone-domain': domain,
+    '@/lib/monthly-reports-view': formatting,
+    '@/app/dashboard/_components/dashboard-icon': { __esModule: true, default: () => null },
+    './warehouse.module.css': css, './warehouse-view': view,
+  };
+  const file = type === 'workspace' ? 'workspace.tsx' : 'warehouse-dialog.tsx';
+  if (type === 'workspace') imports['./warehouse-dialog'] = { __esModule: true, default: props => jsx.jsx('div', { 'data-dialog': true, action: props.action }) };
+  else Object.assign(imports, {
+    '@/lib/inventory-imeis': imeis, '@/lib/proveedores-pagos': payments,
+    './iphone-reference-field': { __esModule: true, default: () => jsx.jsx('input', { name: 'referencia', required: true }) },
+    './supplier-selector': { __esModule: true, default: () => null, isPurchaseSupplierName: () => true },
+    './warehouse-intake.module.css': css,
+  });
+  const component = load(folder + file, imports, {
+    FormData: class { constructor(form) { this.values = form.values; } get(name) { return this.values[name] ?? null; } },
+  }).default;
+  return {
+    calls, closed, success,
+    render() {
+      cursor = refCursor = idCursor = 0;
+      return resolve(component({ action, ...data, today: data.hoy, onProveedoresChange() {}, onClose: () => closed.push(true), onSuccess: value => success.push(value) }));
+    },
+    select(items) {
+      for (const record of items) {
+        const tree = this.render();
+        control(tree, node => node.type === 'input' && node.props['aria-label'] === 'Seleccionar ' + record.imei).props.onChange();
+      }
+      return this.render();
+    },
+    toggleField(label) {
+      const field = control(this.render(), node => node.type === 'label' && normalizedText(node) === 'Cambiar ' + label);
+      control(field, node => node.type === 'input' && node.props.type === 'checkbox').props.onChange();
+      return this.render();
+    },
+    async submit(values = {}) {
+      const form = control(this.render(), node => node.type === 'form');
+      await form.props.onSubmit({ preventDefault() {}, currentTarget: { values } });
+    },
+  };
+}
+
+test('la selección muestra las tres acciones masivas y comprueba todos los equipos', () => {
+  const warehouse = probe('workspace');
+  let tree = warehouse.select(stock);
+  assert.equal(button(tree, 'Editar selección').props.disabled, false);
+  assert.equal(button(tree, 'Devolver a bodega').props.disabled, true);
+  assert.equal(button(tree, 'Eliminar selección').props.disabled, false);
+  button(tree, 'Editar selección').props.onClick();
+  assert.deepEqual(control(warehouse.render(), node => node.props?.['data-dialog']).props.action, { type: 'editBatch', items: stock });
+  assert.deepEqual(warehouse.calls, []);
+
+  const returns = probe('workspace');
+  tree = returns.select(sent);
+  assert.equal(button(tree, 'Editar selección').props.disabled, false);
+  assert.equal(button(tree, 'Devolver a bodega').props.disabled, false);
+  assert.equal(button(tree, 'Eliminar selección').props.disabled, true);
+  button(tree, 'Devolver a bodega').props.onClick();
+  assert.deepEqual(control(returns.render(), node => node.props?.['data-dialog']).props.action, { type: 'returnBatch', items: sent });
+
+  const archive = probe('workspace');
+  tree = archive.select(stock);
+  button(tree, 'Eliminar selección').props.onClick();
+  assert.deepEqual(control(archive.render(), node => node.props?.['data-dialog']).props.action, { type: 'archiveBatch', items: stock });
+
+  const mixed = probe('workspace');
+  tree = mixed.select([stock[0], sent[0]]);
+  assert.equal(button(tree, 'Editar selección').props.disabled, false);
+  assert.equal(button(tree, 'Devolver a bodega').props.disabled, true);
+  assert.equal(button(tree, 'Eliminar selección').props.disabled, true);
+  tree = mixed.select([sold]);
+  assert.equal(button(tree, 'Editar selección').props.disabled, true);
+  assert.equal(button(tree, 'Devolver a bodega').props.disabled, true);
+  assert.equal(button(tree, 'Eliminar selección').props.disabled, true);
+  assert.match(normalizedText(tree), /2 editables · 1 para devolver · 1 para eliminar/);
+});
+
+test('editar selección envía únicamente los campos activos y conserva la información financiera protegida', async () => {
+  const selected = [stock[0], sent[0]];
+  const dialog = probe('dialog', { type: 'editBatch', items: selected });
+  let tree = dialog.render();
+  assert.equal(button(tree, 'Guardar cambios').props.disabled, true);
+  assert.ok(selected.every(record => normalizedText(tree).includes(record.imei)));
+  assert.doesNotMatch(normalizedText(tree), /Cambiar costo|Cambiar fecha de ingreso/);
+  assert.match(normalizedText(tree), /El costo y la fecha de ingreso se conservan/);
+  dialog.toggleField('color');
+  tree = dialog.toggleField('observaciones');
+  assert.equal(button(tree, 'Guardar cambios').props.disabled, false);
+  await dialog.submit({ color: 'AZUL', observaciones: '', referencia: 'Ignorada', costo: '987654', bateria: '91' });
+  assert.deepEqual(dialog.calls, [{ url: '/api/bodega-iphone', body: { accion: 'editar-lote', ids: selected.map(record => record.id), cambios: { color: 'AZUL', observaciones: null } } }]);
+  assert.deepEqual(dialog.success, ['2 equipos actualizados.']);
+
+  const free = item(7, { deuda: 0, saldo: 0, fechaDeuda: null, vencimiento: null, estadoFinanciero: 'CANCELADO' });
+  const unlocked = probe('dialog', { type: 'editBatch', items: [free] });
+  assert.match(normalizedText(unlocked.render()), /Cambiar costo/);
+  assert.match(normalizedText(unlocked.render()), /Cambiar fecha de ingreso/);
+});
+
+test('la condición y la batería admiten una limpieza explícita en equipos nuevos, y la cancelación no envía solicitudes', async () => {
+  const dialog = probe('dialog', { type: 'editBatch', items: stock });
+  dialog.toggleField('condición');
+  let tree = dialog.toggleField('batería');
+  const condition = control(tree, node => node.type === 'select' && node.props.name === 'condicion');
+  condition.props.onChange({ target: { value: 'NUEVO' } });
+  tree = dialog.render();
+  assert.equal(control(tree, node => node.type === 'input' && node.props.name === 'bateria').props.required, false);
+  await dialog.submit({ condicion: 'NUEVO', bateria: '' });
+  assert.deepEqual(dialog.calls[0].body.cambios, { condicion: 'NUEVO', bateria: null });
+
+  const cancelled = probe('dialog', { type: 'editBatch', items: stock });
+  cancelled.toggleField('color');
+  button(cancelled.render(), 'Cancelar').props.onClick();
+  assert.equal(cancelled.closed.length, 1);
+  assert.deepEqual(cancelled.calls, []);
+});
+
+test('los diálogos masivos identifican los equipos y conservan la deuda correspondiente', async () => {
+  const cancelReturn = probe('dialog', { type: 'returnBatch', items: sent });
+  let tree = cancelReturn.render();
+  assert.match(normalizedText(tree), /físicamente en Bodega iPhone/);
+  assert.match(normalizedText(tree), /iPhone Angie por un total de \$ 1\.950\.000 COP/);
+  assert.ok(sent.every(record => normalizedText(tree).includes(record.imei)));
+  button(tree, 'Cancelar').props.onClick();
+  assert.deepEqual(cancelReturn.calls, []);
+  const returning = probe('dialog', { type: 'returnBatch', items: sent });
+  await returning.submit();
+  assert.deepEqual(returning.calls[0].body, { accion: 'regresar-lote', ids: [3, 4] });
+  assert.deepEqual(returning.success, ['2 equipos recibidos en Bodega iPhone.']);
+
+  const archiving = probe('dialog', { type: 'archiveBatch', items: stock });
+  tree = archiving.render();
+  assert.match(normalizedText(tree), /consultar el historial y restaurarlos desde Equipos eliminados/);
+  assert.match(normalizedText(tree), /saldo pendiente total de \$ 300\.000 COP con los proveedores se conserva/);
+  assert.ok(stock.every(record => normalizedText(tree).includes(record.imei)));
+  await archiving.submit();
+  assert.deepEqual(archiving.calls[0].body, { accion: 'eliminar-lote', ids: [1, 2] });
+  assert.deepEqual(archiving.success, ['2 equipos retirados del inventario activo.']);
+});
+
+test('los saldos archivados permanecen en los indicadores y en la vista de equipos eliminados', () => {
+  const warehouse = probe('workspace');
+  let tree = warehouse.render();
+  assert.match(normalizedText(tree), /Pendiente \$ 1\.020\.000 6 equipos/);
+  button(tree, 'Equipos eliminados').props.onClick();
+  tree = warehouse.render();
+  const archivedRow = control(tree, node => node.type === 'tr' && normalizedText(node).includes(archived.imei));
+  assert.match(normalizedText(archivedRow), /Saldo \$ 420\.000/);
+  assert.equal(button(archivedRow, 'Pagar al proveedor').props.disabled, false);
+  assert.equal(button(archivedRow, 'Restaurar').props.disabled, false);
+});
