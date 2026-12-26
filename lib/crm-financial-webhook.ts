@@ -1,7 +1,7 @@
 import "server-only";
 import type { CrmDb } from "./crm-storage";
 import type { MetaInboundMessage, MetaScope,MetaWebhookEvents } from "./crm-meta";
-import type { FinancialConsentGuard, createFinancialConsentGate } from "./crm-financial-consent";
+import type { FinancialConsentGuard, createFinancialConsentGate,VerifiedFinancialButton } from "./crm-financial-consent";
 import {financialLinkEcho,financialContinuationEcho} from "./crm-financial-link-redaction";
 
 type Gate = ReturnType<typeof createFinancialConsentGate>;
@@ -48,9 +48,29 @@ export function financialWebhookBatch(events:MetaWebhookEvents,raw:Uint8Array):b
   return false;
 }
 
+export type NativeReuseWebhookPartition={
+  selectWebhookMessages:(events:MetaWebhookEvents,raw:Uint8Array,signature:string|null)=>Promise<ReadonlySet<string>>;
+  ingestSelectedWebhook:(raw:Uint8Array,signature:string|null,messageId:string)=>Promise<boolean>;
+};
+
+/** Preserve the provider's message order. Only specifically correlated native buttons
+ * use the narrow transaction; ordinary messages, status and echo events keep normal CRM. */
+export async function ingestNativeReuseBatch(events:MetaWebhookEvents,raw:Uint8Array,signature:string|null,native:NativeReuseWebhookPartition,
+  ordinary:(events:MetaWebhookEvents)=>Promise<unknown>){
+  const selected=await native.selectWebhookMessages(events,raw,signature);
+  if(!selected.size){await ordinary(events);return;}
+  let pending:MetaInboundMessage[]=[];
+  for(const message of events.messages){
+    if(!selected.has(message.id)){pending.push(message);continue;}
+    if(pending.length){await ordinary({...events,messages:pending,statuses:[],echoes:[],ignored:0});pending=[];}
+    if(!await native.ingestSelectedWebhook(raw,signature,message.id))pending.push(message);
+  }
+  if(pending.length||events.statuses.length||events.echoes?.length)await ordinary({...events,messages:pending});
+}
+
 /** Called only during the existing CRM ingest transaction; the raw webhook never leaves this closure. */
 export function createFinancialIngestHook(raw:Uint8Array, signature:string|null,
-  resolve:FinancialWebhookAuthority, now=Date.now):FinancialIngestHook {
+  resolve:FinancialWebhookAuthority, now=Date.now,permitDecision?:(tx:CrmDb,current:Readonly<CurrentInbound>,event:VerifiedFinancialButton)=>Promise<boolean>):FinancialIngestHook {
   const original=new Uint8Array(raw);
   return async (tx,conversationId,messageId,message,scope)=>{
     if(!financialButtonCandidate(message))return;
@@ -67,13 +87,15 @@ export function createFinancialIngestHook(raw:Uint8Array, signature:string|null,
     if(!current||!Number.isSafeInteger(current.version))return;
     const age=now()-new Date(current.lastInboundAt).getTime();
     if(!Number.isFinite(age)||age<0||age>=86_400_000)return;
-    const resolved=await resolve(tx,Object.freeze({...current,scope:Object.freeze({...scope})}));
+    const verifiedCurrent=Object.freeze({...current,scope:Object.freeze({...scope})});
+    const resolved=await resolve(tx,verifiedCurrent);
     if(!resolved)return;
     const {gate,guard}=resolved;
     if(guard.conversationId!==conversationId||guard.sourceVersion!==current.version||guard.recipient!==current.contactId||
       guard.scope.wabaId!==scope.wabaId||guard.scope.phoneNumberId!==scope.phoneNumberId)return;
     const matching=gate.parseWebhook(original,signature).filter(event=>event.inboundWamid===message.id);
     if(matching.length!==1)return;
+    if(permitDecision&&!await permitDecision(tx,verifiedCurrent,matching[0]))return;
     await gate.recordDecision(tx,guard,matching[0]);
   };
 }

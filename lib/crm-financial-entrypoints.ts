@@ -10,6 +10,7 @@ import type { FinancialWebhookAuthority } from "./crm-financial-webhook";
 import type { FinancialLinkDigestResolver } from "./crm-financial-link-redaction";
 import { FINANCIAL_CONTINUATION_DISPLAY,FINANCIAL_CONTINUATION_MARKER,financialContinuationDigest,validateFinancialContinuationLink,
   type FinancialContinuationEvidence,type FinancialContinuationMessage,type createFinancialContinuationGuard } from "./crm-financial-continuation";
+import {financialLegacyModeAllowed} from "./crm-financial-native-mode";
 
 type ConsentGate=ReturnType<typeof createFinancialConsentGate>;
 type LinkGate=ReturnType<typeof createFinancialConsentLinkGuard>;
@@ -49,9 +50,8 @@ const sameBinding=(a:Binding,b:Binding)=>a.kind===b.kind&&a.caseRef===b.caseRef&
   a.payloadDigest===b.payloadDigest&&a.displayText===b.displayText&&a.linkDeliveryRef===b.linkDeliveryRef&&
   JSON.stringify(a.returnEvidence)===JSON.stringify(b.returnEvidence)&&JSON.stringify(a.continuationEvidence)===JSON.stringify(b.continuationEvidence);
 
-/** Only the native approved challenge and one capture link can reach this dedicated sender. */
-export function createFinancialSender(outbox:FinancialOutboxAuthority,adapter:Adapter,now=Date.now) {
-  async function dispatch(binding:Binding,send:(attempt:MetaSendInput,beforeSend:()=>Promise<void>)=>Promise<MetaSendReceipt>){
+function createFinancialDispatch(outbox:FinancialOutboxAuthority){
+  return async function dispatch(binding:Binding,send:(attempt:MetaSendInput,beforeSend:()=>Promise<void>)=>Promise<MetaSendReceipt>){
     const expected=Object.freeze({...binding});
     const reservation=await outbox.reserveAndClaim(expected);
     if(!reservation||!sameBinding(reservation.binding,expected)||reservation.attempt.recipient!==expected.recipient)throw invalid();
@@ -69,7 +69,12 @@ export function createFinancialSender(outbox:FinancialOutboxAuthority,adapter:Ad
       await outbox.fail(fixed,posting);
       throw invalid();
     }
-  }
+  };
+}
+
+/** Native-only sender has no text, link, continuation or return method. */
+export function createFinancialNativeConsentSender(outbox:FinancialOutboxAuthority,adapter:Pick<Adapter,"sendFinancialConsent">,now=Date.now){
+  const dispatch=createFinancialDispatch(outbox);
   async function sendConsent(db:CrmDb,gate:ConsentGate,guard:FinancialConsentGuard) {
     if(outbox.mayPrepareConsent&&!await outbox.mayPrepareConsent(guard))throw invalid();
     const prepared:PreparedConsent=await gate.prepare(db,guard);
@@ -88,6 +93,12 @@ export function createFinancialSender(outbox:FinancialOutboxAuthority,adapter:Ad
       originalWamid:result.receipt.providerMessageId,recipient:result.receipt.recipient,acceptedAt:result.sentAt??new Date(now()).toISOString()}))throw invalid();
     return {caseRef:guard.caseRef,consentRef:prepared.consentRef,actDigest:prepared.actDigest,status:"accepted" as const};
   }
+  return Object.freeze({sendConsent});
+}
+
+/** Full financial sender is available only in the separately approved legacy composition. */
+export function createFinancialSender(outbox:FinancialOutboxAuthority,adapter:Adapter,now=Date.now) {
+  const dispatch=createFinancialDispatch(outbox),native=createFinancialNativeConsentSender(outbox,adapter,now);
   async function sendLink(db:CrmDb,gate:LinkGate,guard:FinancialConsentGuard,origin:string,referenceKey:string,message:FinancialCaptureLinkMessage) {
     if(message.caseRef!==guard.caseRef||!/^[a-f0-9]{64}$/.test(referenceKey)||!validateFinancialCaptureLink(origin,message.link))throw invalid();
     const reservation=await gate.reserveAndPass(db,message,async(link,deliveryRef)=>{
@@ -130,7 +141,7 @@ export function createFinancialSender(outbox:FinancialOutboxAuthority,adapter:Ad
     });
     return reservation?{deliveryRef:reservation.deliveryRef,deliveryStatus:"accepted" as const}:null;
   }
-  return Object.freeze({sendConsent,sendLink,sendReturn,sendContinuation});
+  return Object.freeze({sendConsent:native.sendConsent,sendLink,sendReturn,sendContinuation});
 }
 
 export type FinancialLinkReceiver=(message:FinancialCaptureLinkMessage)=>Promise<{
@@ -162,10 +173,13 @@ export type FinancialRuntime={
   pollConsent?:(request:ConsentPollRequest)=>Promise<import("./crm-financial-consent").FinancialConsentReceipt|null>;
 };
 
+export type FinancialNativeConsentRuntime=Pick<FinancialRuntime,"approvedActDigest"|"reuseActEnabled"|"webhookAuthority"|"resolveConsentIssueKey"|"signConsentIssueKey"|"issueConsent"|
+  "resolveConsentPollKey"|"signConsentPollKey"|"signConsentReceiptKey"|"pollConsent">&{nativeReuseOnly?:true;nativeReuseCaseRef?:string};
+
 /** Composition root: the source of transactional remissions, approval, revocation and dedicated
  * outbox bindings is deliberately required before enabling this runtime. No env flag makes one up. */
 export function configuredFinancialRuntime(authority?:FinancialRuntime):FinancialRuntime|null{
-  if(process.env.CRM_FINANCIAL_CAPTURE_ENABLED!=="true")return null;
+  if(process.env.CRM_FINANCIAL_CAPTURE_ENABLED!=="true"||!financialLegacyModeAllowed(process.env))return null;
   if(!authority||authority.approvedActDigest!==APPROVED_FINANCIAL_ACT_DIGEST||
     !approvedFinancialAct(APPROVED_FINANCIAL_ACT_DIGEST))return null;
   const reuseActEnabled=authority.reuseActEnabled===true&&process.env.CRM_FINANCIAL_REUSE_ACT_ENABLED==="true";

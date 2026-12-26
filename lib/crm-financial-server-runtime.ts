@@ -14,6 +14,7 @@ import {createCrmStore,type CrmDatabase} from "./crm-storage";
 import {createFinancialIngestHook,financialWebhookBatch} from "./crm-financial-webhook";
 import {createFinancialDatabaseConnection} from "./crm-financial-db";
 import type {MfinSigningKey} from "./crm-financial-envelope";
+import {financialLegacyModeAllowed} from "./crm-financial-native-mode";
 
 const channels=["movil-consent-to-conectamos","conectamos-consent-issued-to-movil","movil-consent-poll-to-conectamos",
   "conectamos-consent-poll-to-movil","conectamos-consent-to-movil","finser-link-to-conectamos","finser-continuation-to-conectamos",
@@ -60,10 +61,8 @@ function matchesIssue(resolved:ResolvedFinancialAuthority,request:NativeConsentR
 export function createFinancialServerRuntime(provision:FinancialServerProvision):FinancialRuntime|null{
   const configuredScope=getMetaAttentionScope(provision.env),storeScope=getMetaAttentionScope();
   const reuseActEnabled=provision.env.CRM_FINANCIAL_REUSE_ACT_ENABLED==="true";
-  const consentOnlyScope=/^MFIN-[a-f0-9]{32}$/.test(provision.env.CRM_FINANCIAL_AUTHORITY_ADMISSION_CASE_REF??"")&&
-    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(provision.env.CRM_FINANCIAL_AUTHORITY_ADMISSION_CONVERSATION_ID??"");
-  if(provision.enabled!==true||provision.approvals?.institutional!==true||provision.approvals.privacy!==true||provision.approvals.dispatch!==true||
-    (provision.approvals.individualProof!==true&&(!reuseActEnabled||!consentOnlyScope))||!originAllowed(provision)||!separated(provision)||!configuredScope||!storeScope||
+  if(provision.enabled!==true||!financialLegacyModeAllowed(provision.env)||provision.approvals?.institutional!==true||provision.approvals.privacy!==true||provision.approvals.dispatch!==true||
+    provision.approvals.individualProof!==true||!originAllowed(provision)||!separated(provision)||!configuredScope||!storeScope||
     configuredScope.wabaId!==storeScope.wabaId||configuredScope.phoneNumberId!==storeScope.phoneNumberId||
     provision.publicKey.asymmetricKeyType!=="ed25519"||!keyId.test(provision.issuerKeyId)||!keyId.test(provision.databaseRole)||!keyId.test(provision.webhookRole)||
     provision.databaseRole===provision.webhookRole||provision.mode==="institutional"&&!provision.webhookDatabase)return null;
@@ -163,7 +162,9 @@ export function createFinancialServerRuntime(provision:FinancialServerProvision)
 let installed:{url:string;webhookUrl:string;database:CrmDatabase;webhookDatabase:CrmDatabase}|undefined;
 /** Production entrypoint. Missing explicit private configuration leaves all financial routes off. */
 export function configuredFinancialRuntime(env=process.env):FinancialRuntime|null{
-  if(env.CRM_FINANCIAL_CAPTURE_ENABLED!=="true"||env.CRM_FINANCIAL_INSTALLATION_APPROVED!=="true")return null;
+  if(!financialLegacyModeAllowed(env)||env.CRM_FINANCIAL_CAPTURE_ENABLED!=="true"||env.CRM_FINANCIAL_INSTALLATION_APPROVED!=="true"||
+    env.CRM_FINANCIAL_INSTITUTIONAL_APPROVED!=="true"||env.CRM_FINANCIAL_PRIVACY_APPROVED!=="true"||env.CRM_FINANCIAL_DISPATCH_APPROVED!=="true"||
+    env.CRM_FINANCIAL_SOURCE_PROOF_APPROVED!=="true")return null;
   const dbConnection=createFinancialDatabaseConnection(env,"runtime"),webhookConnection=createFinancialDatabaseConnection(env,"webhook");
   if(!dbConnection||!webhookConnection||dbConnection.databaseIdentity!==webhookConnection.databaseIdentity||
     !env.CRM_FINANCIAL_DATABASE_ROLE||!env.CRM_FINANCIAL_WEBHOOK_ROLE||!env.CRM_FINANCIAL_ISSUER_KEY_ID||!env.CRM_FINANCIAL_ISSUER_PUBLIC_KEY)return null;
@@ -179,8 +180,7 @@ export function configuredFinancialRuntime(env=process.env):FinancialRuntime|nul
     recipientKey:env.CRM_FINANCIAL_RECIPIENT_KEY??"",linkKey:env.CRM_FINANCIAL_LINK_DIGEST_KEY??"",continuationKey:env.CRM_FINANCIAL_CONTINUATION_DIGEST_KEY??"",
     keys,approvals:{institutional:env.CRM_FINANCIAL_INSTITUTIONAL_APPROVED==="true",privacy:env.CRM_FINANCIAL_PRIVACY_APPROVED==="true",
       dispatch:env.CRM_FINANCIAL_DISPATCH_APPROVED==="true",individualProof:env.CRM_FINANCIAL_SOURCE_PROOF_APPROVED==="true"},env,adapter:createMetaAttentionAdapter({env})};
-  if(!provision.approvals.institutional||!provision.approvals.privacy||!provision.approvals.dispatch||
-    (!provision.approvals.individualProof&&env.CRM_FINANCIAL_REUSE_ACT_ENABLED!=="true")||!originAllowed({...provision,database:null as unknown as CrmDatabase})||!separated({...provision,database:null as unknown as CrmDatabase}))return null;
+  if(!originAllowed({...provision,database:null as unknown as CrmDatabase})||!separated({...provision,database:null as unknown as CrmDatabase}))return null;
   const {databaseIdentity:_,...databaseConfig}=dbConnection,{databaseIdentity:__,...webhookConfig}=webhookConnection;
   const url=databaseConfig.connectionString,webhookUrl=webhookConfig.connectionString;
   if(installed&&(installed.url!==url||installed.webhookUrl!==webhookUrl))return null; // rotation requires a controlled process restart

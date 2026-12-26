@@ -1,7 +1,7 @@
 import "server-only";
 import { readCrmBody } from "./crm-http";
 import { signMfinDelivery,verifyMfinDelivery,type MfinEndpoint } from "./crm-financial-envelope";
-import { type FinancialRuntime,type NativeConsentRequest,type ConsentPollRequest } from "./crm-financial-entrypoints";
+import { type FinancialNativeConsentRuntime,type NativeConsentRequest,type ConsentPollRequest } from "./crm-financial-entrypoints";
 import { approvedFinancialAct,APPROVED_FINANCIAL_REUSE_DIGEST } from "./crm-financial-consent";
 
 export const CONSENT_ISSUE_ENDPOINT={channel:"movil-consent-to-conectamos",path:"/api/mfin/financial-consent"} as const;
@@ -35,7 +35,7 @@ function response(endpoint:MfinEndpoint,key:{id:string;secret:Uint8Array},payloa
 }
 const validKey=(key:{id:string;secret:Uint8Array}|null)=>!!key&&/^[A-Za-z0-9_-]{1,64}$/.test(key.id)&&key.secret instanceof Uint8Array&&key.secret.length===32;
 
-export function createFinancialConsentIssuePost(context:()=>FinancialRuntime|null,now=()=>new Date()){
+export function createFinancialConsentIssuePost(context:()=>FinancialNativeConsentRuntime|null,now=()=>new Date()){
   return async(request:Request)=>{
     const service=context();if(!service?.issueConsent||!service.resolveConsentIssueKey||!service.signConsentIssueKey)return json(503,"FINANCIAL_CONSENT_DISABLED");
     try{
@@ -45,6 +45,8 @@ export function createFinancialConsentIssuePost(context:()=>FinancialRuntime|nul
       const verified=verifyMfinDelivery(CONSENT_ISSUE_ENDPOINT,{method:request.method,path:url.pathname,headers:request.headers,body:raw},
         (_channel,id)=>service.resolveConsentIssueKey!(id),issue,now());
       if(!verified)return json(401,"UNAUTHORIZED");
+      if(service.nativeReuseOnly===true&&verified.payload.actDigest!==APPROVED_FINANCIAL_REUSE_DIGEST)return json(503,"FINANCIAL_RISK_DISABLED");
+      if(service.nativeReuseOnly===true&&verified.payload.caseRef!==service.nativeReuseCaseRef)return json(409,"FINANCIAL_CONSENT_BLOCKED");
       if(verified.payload.actDigest===APPROVED_FINANCIAL_REUSE_DIGEST&&service.reuseActEnabled!==true)return json(409,"FINANCIAL_CONSENT_BLOCKED");
       if(Date.parse(verified.payload.expiresAt)<=now().getTime())return json(409,"FINANCIAL_CONSENT_BLOCKED");
       const signing=service.signConsentIssueKey();if(!signing||!validKey(signing))return json(503,"FINANCIAL_CONSENT_DISABLED");
@@ -56,7 +58,7 @@ export function createFinancialConsentIssuePost(context:()=>FinancialRuntime|nul
 }
 
 /** The pull response contains a nested authentic consent envelope for MOVIL's existing idempotent receiver. */
-export function createFinancialConsentPollPost(context:()=>FinancialRuntime|null,now=()=>new Date()){
+export function createFinancialConsentPollPost(context:()=>FinancialNativeConsentRuntime|null,now=()=>new Date()){
   return async(request:Request)=>{
     const service=context();if(!service?.pollConsent||!service.resolveConsentPollKey||!service.signConsentPollKey||!service.signConsentReceiptKey)return json(503,"FINANCIAL_CONSENT_POLL_DISABLED");
     try{
@@ -66,11 +68,13 @@ export function createFinancialConsentPollPost(context:()=>FinancialRuntime|null
       const verified=verifyMfinDelivery(CONSENT_POLL_ENDPOINT,{method:request.method,path:url.pathname,headers:request.headers,body:raw},
         (_channel,id)=>service.resolveConsentPollKey!(id),poll,now());
       if(!verified)return json(401,"UNAUTHORIZED");
+      if(service.nativeReuseOnly===true&&verified.payload.caseRef!==service.nativeReuseCaseRef)return json(409,"FINANCIAL_CONSENT_POLL_BLOCKED");
       const signing=service.signConsentPollKey(),receiptKey=service.signConsentReceiptKey();
       if(!signing||!validKey(signing)||!receiptKey||!validKey(receiptKey))return json(503,"FINANCIAL_CONSENT_POLL_DISABLED");
       const found=await service.pollConsent(verified.payload);
       if(found&&(found.caseRef!==verified.payload.caseRef||found.consentRef!==verified.payload.consentRef||
-        approvedFinancialAct(found.actDigest)?.version!==found.consentVersion||found.actDigest===APPROVED_FINANCIAL_REUSE_DIGEST&&service.reuseActEnabled!==true))return json(409,"FINANCIAL_CONSENT_POLL_BLOCKED");
+        approvedFinancialAct(found.actDigest)?.version!==found.consentVersion||found.actDigest===APPROVED_FINANCIAL_REUSE_DIGEST&&service.reuseActEnabled!==true||
+        service.nativeReuseOnly===true&&found.actDigest!==APPROVED_FINANCIAL_REUSE_DIGEST))return json(409,"FINANCIAL_CONSENT_POLL_BLOCKED");
       const delivery=found?signMfinDelivery(CONSENT_RECEIPT_ENDPOINT,receiptKey,found,now()):null;
       return response(CONSENT_POLL_RECEIPT_ENDPOINT,signing,{...verified.payload,event:delivery?{headers:Object.fromEntries(delivery.headers),body:Buffer.from(delivery.body).toString("utf8")}:null},now());
     }catch{return json(503,"FINANCIAL_CONSENT_POLL_UNAVAILABLE");}

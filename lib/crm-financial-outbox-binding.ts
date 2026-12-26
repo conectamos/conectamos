@@ -4,7 +4,7 @@ import type { FinancialTransportBinding } from "./crm-financial-entrypoints";
 import { FINANCIAL_LINK_DISPLAY } from "./crm-financial-entrypoints";
 import { FINANCIAL_CONTINUATION_DISPLAY,sameContinuationPermit,type FinancialContinuationPermit } from "./crm-financial-continuation";
 import { createHash,randomBytes } from "node:crypto";
-import { assertPilotMaySend } from "./crm-pilot-inbound";
+import { assertNativeReuseMaySend,assertPilotMaySend } from "./crm-pilot-inbound";
 import { PILOT_ACTOR_KEY,readPilotConfig } from "./crm-pilot-auth";
 
 type BoundReply={id:string;messageId:string;requestId:string;inboundId:string;text:string;sourceVersion:number};
@@ -88,7 +88,7 @@ export async function insertFinancialBinding(tx:CrmDb,binding:Readonly<Financial
  * This helper does not mark a row as sending or authorize a financial case itself.
  */
 export async function assertFinancialOutboxBinding(tx:CrmDb,binding:Readonly<FinancialTransportBinding>,
-  replyId:string,leaseToken:string,authorize:FinancialReservationAuthority,now=new Date()):Promise<void>{
+  replyId:string,leaseToken:string,authorize:FinancialReservationAuthority,now=new Date(),nativeReuseOnly=false):Promise<void>{
   const config=readPilotConfig(now);
   if(!config.ids.includes(binding.conversationId)||config.paused.includes(binding.conversationId))throw invalid();
   const [row]=await tx.$queryRawUnsafe<BoundReply[]>(`SELECT r.id,r."messageId",r."requestId",r.text,b."inboundId",b."sourceVersion"
@@ -113,6 +113,9 @@ export async function assertFinancialOutboxBinding(tx:CrmDb,binding:Readonly<Fin
   await assertFinancialSource(tx,binding,now);
   const authority=typeof authorize==="function"?await authorize(tx,binding,"posting"):null;
   if(!authorizedFinancialBinding(binding,authority)||authority.inboundId!==row.inboundId)throw invalid();
-  await assertPilotMaySend(tx,config,{conversationId:binding.conversationId,inboundMessageId:row.inboundId,
-    version:row.sourceVersion,requestId:row.requestId,text:row.text},now,row.messageId,row.id);
+  const intent={conversationId:binding.conversationId,inboundMessageId:row.inboundId,version:row.sourceVersion,requestId:row.requestId,text:row.text};
+  if(nativeReuseOnly){
+    if(binding.kind!=="financial-consent")throw invalid();
+    await assertNativeReuseMaySend(tx,config,intent,binding,now,row.messageId,row.id);
+  }else await assertPilotMaySend(tx,config,intent,now,row.messageId,row.id);
 }

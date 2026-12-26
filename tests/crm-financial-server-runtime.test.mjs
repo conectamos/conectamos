@@ -49,9 +49,11 @@ for(const {reuse,granted} of [{reuse:false,granted:true},{reuse:true,granted:tru
     CRM_FINANCIAL_AUTHORITY_ADMISSION_CASE_REF:caseRef,CRM_FINANCIAL_AUTHORITY_ADMISSION_CONVERSATION_ID:current.id};
   const previous=Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));Object.assign(process.env,env);
   t.after(()=>{for(const [k,v] of Object.entries(previous))if(v===undefined)delete process.env[k];else process.env[k]=v;});
-  await f.db.exec(`CREATE ROLE lab_authority_writer NOLOGIN; CREATE ROLE lab_dispatch NOLOGIN; CREATE ROLE lab_webhook NOLOGIN;
+  await f.db.exec(`CREATE ROLE lab_authority_writer LOGIN NOINHERIT; CREATE ROLE lab_dispatch LOGIN NOINHERIT; CREATE ROLE lab_webhook LOGIN NOINHERIT;
     GRANT crm_financial_authority_writer TO lab_authority_writer; GRANT crm_financial_runtime TO lab_dispatch; GRANT crm_financial_webhook TO lab_webhook;
     REVOKE INSERT,UPDATE,DELETE,TRUNCATE ON public."CrmFinancialAuthorityRevision" FROM lab_dispatch,lab_webhook;`);
+  const groups={lab_authority_writer:'crm_financial_authority_writer',lab_dispatch:'crm_financial_runtime',lab_webhook:'crm_financial_webhook'};
+  const role=async(login)=>{await f.db.exec('RESET ROLE; RESET SESSION AUTHORIZATION');if(login)await f.db.exec(`SET SESSION AUTHORIZATION ${login}; SET ROLE ${groups[login]}`);};
   // Exact candidate group grants; no ordinary directory privileges for webhook.
   const {publicKey,privateKey}=generateKeyPairSync('ed25519'),keys=Object.fromEntries(channels.map(channel=>[channel,{id:channel+'-lab',secret:randomBytes(32)}]));
   const recipientKey=randomBytes(32).toString('hex'),scopeRef=ref('V'),authorityRef=ref('A'),actorRef=ref('O');
@@ -61,7 +63,7 @@ for(const {reuse,granted} of [{reuse:false,granted:true},{reuse:true,granted:tru
   const signer=value=>sign(null,financialAuthoritySigningBytes(value),privateKey).toString(value.actDigest===APPROVED_FINANCIAL_REUSE_DIGEST?'base64url':'hex');
   const insert=async(value,signature=signer(value))=>f.db.query(`INSERT INTO "CrmFinancialAuthorityRevision"("caseRef",revision,"conversationId","issuerKeyId",snapshot,signature) VALUES($1,$2,$3::uuid,$4,$5::jsonb,$6)`,
     [value.caseRef,value.revision,value.conversationId,'lab-issuer',JSON.stringify(value),signature]);
-  await f.db.exec('SET ROLE lab_authority_writer');
+  await role('lab_authority_writer');
   await insert(snapshot);
   if(reuse){
     const {consentVersion:_,...legacySnapshot}=snapshot;
@@ -73,11 +75,11 @@ for(const {reuse,granted} of [{reuse:false,granted:true},{reuse:true,granted:tru
     assert.equal(parseFinancialAuthority(capture),null);await assert.rejects(insert(capture));
   }
   await assert.rejects(f.db.query('UPDATE "CrmFinancialAuthorityRevision" SET signature=$1',[signer(snapshot)]));
-  await f.db.exec('RESET ROLE');
+  await role();
   let posts=0,interactive;
   const provision={enabled:true,mode:'fixture',origin:'https://finser-fixture.invalid',database:db,webhookDatabase:db,databaseRole:'lab_dispatch',webhookRole:'lab_webhook',
     issuerKeyId:'lab-issuer',publicKey,referenceKey:randomBytes(32).toString('hex'),recipientKey,linkKey:randomBytes(32).toString('hex'),continuationKey:randomBytes(32).toString('hex'),
-    keys,approvals:{institutional:true,privacy:true,dispatch:true,individualProof:!reuse},env,now:f.now,
+    keys,approvals:{institutional:true,privacy:true,dispatch:true,individualProof:true},env,now:f.now,
     adapter:{async sendFinancialConsent(input,preflight){await preflight();posts++;interactive=input.interactive;return {providerMessageId:'wamid.LAB_RUNTIME_NATIVE',recipient:input.recipient};},
       async sendText(input,preflight){await preflight();posts++;return {providerMessageId:'wamid.LAB_RUNTIME_TEXT_'+posts,recipient:input.recipient};}}};
   assert.equal(createFinancialServerRuntime({...provision,recipientKey:provision.referenceKey}),null);
@@ -95,24 +97,19 @@ for(const {reuse,granted} of [{reuse:false,granted:true},{reuse:true,granted:tru
   };
   // Owner role is not a permissible runtime, even with valid signed grant.
   assert.equal(await runtime.issueConsent(issue),null);assert.equal(posts,0);
-  await f.db.exec('SET ROLE lab_dispatch');
+  await role('lab_dispatch');
   await assert.rejects(insert({...snapshot,revision:2}));
   if(reuse){
-    assert.equal(createFinancialServerRuntime({...provision,env:{...env,CRM_FINANCIAL_REUSE_ACT_ENABLED:'false'}}),null);
-    assert.equal(createFinancialServerRuntime({...provision,env:{...env,CRM_FINANCIAL_AUTHORITY_ADMISSION_CASE_REF:''}}),null);
-    const wrongCase=createFinancialServerRuntime({...provision,env:{...env,CRM_FINANCIAL_AUTHORITY_ADMISSION_CASE_REF:ref('')}});
-    assert.equal(await wrongCase.issueConsent(issue),null);
-    const wrongConversation=createFinancialServerRuntime({...provision,env:{...env,CRM_FINANCIAL_AUTHORITY_ADMISSION_CONVERSATION_ID:randomUUID()}});
-    assert.equal(await wrongConversation.issueConsent(issue),null);
+    assert.equal(createFinancialServerRuntime({...provision,approvals:{...provision.approvals,individualProof:false}}),null);
     const disabled=createFinancialServerRuntime({...provision,env:{...env,CRM_FINANCIAL_REUSE_ACT_ENABLED:'false'},approvals:{...provision.approvals,individualProof:true}});
     assert.equal(await disabled.issueConsent(issue),null);
-    await f.db.exec('RESET ROLE');await f.db.exec('ALTER TABLE "CrmFinancialConsentLinkDelivery" DISABLE TRIGGER financial_reuse_link_guard');
-    await f.db.exec('SET ROLE lab_dispatch');assert.equal(await runtime.issueConsent(issue),null);
-    await f.db.exec('RESET ROLE');await f.db.exec('ALTER TABLE "CrmFinancialConsentLinkDelivery" ENABLE TRIGGER financial_reuse_link_guard');
-    await f.db.exec('SET ROLE lab_dispatch');
+    await role();await f.db.exec('ALTER TABLE "CrmFinancialConsentLinkDelivery" DISABLE TRIGGER financial_reuse_link_guard');
+    await role('lab_dispatch');assert.equal(await runtime.issueConsent(issue),null);
+    await role();await f.db.exec('ALTER TABLE "CrmFinancialConsentLinkDelivery" ENABLE TRIGGER financial_reuse_link_guard');
+    await role('lab_dispatch');
   }else{
     const consentOnly=createFinancialServerRuntime({...provision,env:{...env,CRM_FINANCIAL_REUSE_ACT_ENABLED:'true'},approvals:{...provision.approvals,individualProof:false}});
-    assert.equal(await consentOnly.issueConsent(issue),null);
+    assert.equal(consentOnly,null);
   }
   const wrong=await post(signedRequest(CONSENT_ISSUE_ENDPOINT,{...issue,scopeRef:ref('V')}));assert.equal(wrong.status,409);
   assert.equal((await post(signedRequest(CONSENT_ISSUE_ENDPOINT,{...issue,actDigest:reuse?APPROVED_FINANCIAL_ACT_DIGEST:APPROVED_FINANCIAL_REUSE_DIGEST}))).status,409);
@@ -121,7 +118,7 @@ for(const {reuse,granted} of [{reuse:false,granted:true},{reuse:true,granted:tru
   assert.equal(issued.actDigest,actDigest);assert.equal(interactive.body.text,approved.text);
   assert.deepEqual(interactive.action.buttons.map(x=>x.reply.title),['SÍ AUTORIZO','NO AUTORIZO']);
   if(!reuse){ // A live historic risk challenge stays readable after additive schema installation.
-    await f.db.exec('RESET ROLE');await f.db.exec(reuseSql);await f.db.exec('SET ROLE lab_dispatch');
+    await role();await f.db.exec(reuseSql);await role('lab_dispatch');
   }
   const repeated=await readResponse(CONSENT_ISSUE_RECEIPT_ENDPOINT,await post(signedRequest(CONSENT_ISSUE_ENDPOINT,issue)));
   assert.deepEqual(repeated,issued);assert.equal(posts,1);
@@ -137,18 +134,13 @@ for(const {reuse,granted} of [{reuse:false,granted:true},{reuse:true,granted:tru
   const signature='sha256='+createHmac('sha256',env.CRM_WHATSAPP_APP_SECRET).update(raw).digest('hex');
   const events=createMetaAttentionAdapter({env,now:clock}).parseWebhook(raw,signature);
   assert.equal(financialWebhookBatch(events,raw),true);
-  await f.db.exec('SET ROLE lab_webhook');
+  await role('lab_webhook');
   await assert.rejects(f.db.query('SELECT "activeSessionKey" FROM "PerfilVendedor"'));
   await assert.rejects(f.db.query('UPDATE "Usuario" SET id=id'));
-  if(reuse){
-    const wrongScope=createFinancialServerRuntime({...provision,env:{...env,CRM_FINANCIAL_AUTHORITY_ADMISSION_CONVERSATION_ID:randomUUID()}});
-    await wrongScope.ingestWebhook(raw,signature);
-    assert.equal((await f.db.query('SELECT count(*)::integer AS n FROM "CrmFinancialConsentDecision"')).rows[0].n,0);
-  }
   await runtime.ingestWebhook(raw,signature);
   const [assigned]=(await f.db.query(`SELECT "assigneeProfileId" FROM "CrmConversation" WHERE "contactId"=$1`,[regular.from])).rows;
   assert.equal(assigned.assigneeProfileId,10); // same signed batch keeps ordinary assignment through narrow definer
-  await f.db.exec('SET ROLE lab_dispatch');
+  await role('lab_dispatch');
   const pulled=await readResponse(CONSENT_POLL_RECEIPT_ENDPOINT,await poll(signedRequest(CONSENT_POLL_ENDPOINT,pollRequest)));
   const nested=verifyMfinDelivery(CONSENT_RECEIPT_ENDPOINT,{method:'POST',path:CONSENT_RECEIPT_ENDPOINT.path,headers:new Headers(pulled.event.headers),body:Buffer.from(pulled.event.body)},
     (channel,id)=>keys[channel].id===id?keys[channel]:null,value=>value,f.now());
@@ -160,7 +152,7 @@ for(const {reuse,granted} of [{reuse:false,granted:true},{reuse:true,granted:tru
   const newSource=await latest(),permit={operation:'financial-continuation-link',continuationRef:ref('N'),draftRef:ref('B'),actDigest,
     authorizationDigest:nested.payload.authorizationDigest,source:'institutional-existing',draftBindingDigest:'2'.repeat(64),holderBindingDigest:'3'.repeat(64),assessmentBindingDigest:'4'.repeat(64)};
   const historicalRiskConsentDigest='6'.repeat(64),historicalProof=reuse?{historicalRiskConsentDigest}:{};
-  await f.db.exec('SET ROLE lab_authority_writer');
+  await role('lab_authority_writer');
   if(reuse){
     const captureFlow={...snapshot,...historicalProof,revision:2,operation:{kind:'continuation-link',consentRef:issued.consentRef,permit:{...permit,source:'capture-flow'}}};
     assert.equal(parseFinancialAuthority(captureFlow),null);await assert.rejects(insert(captureFlow));
@@ -170,47 +162,46 @@ for(const {reuse,granted} of [{reuse:false,granted:true},{reuse:true,granted:tru
     assert.equal(parseFinancialAuthority(newOnly),null);await assert.rejects(insert(newOnly));
   }
   await insert({...snapshot,...historicalProof,revision:2,sourceVersion:newSource.version,inboundId:newSource.inboundId,issuedAt:f.now().toISOString(),operation:{kind:'continuation-link',consentRef:issued.consentRef,permit}});
-  await f.db.exec('SET ROLE lab_dispatch');
+  await role('lab_dispatch');
   f.advance(1000);
   const continuation={caseRef,consentRef:issued.consentRef,continuationRef:permit.continuationRef,draftRef:permit.draftRef,
     link:'https://finser-fixture.invalid/precalificacion/movil-ai/continuar#'+randomBytes(32).toString('base64url'),expiresAt:expiry};
   if(reuse){
-    assert.equal(await runtime.receiveContinuation(continuation),null);assert.equal(posts,1);
     assert.equal(await runtime.receiveLink({caseRef,consentRef:issued.consentRef,formRef:ref('F'),link:continuation.link,expiresAt:expiry}),null);
     await assert.rejects(f.db.query(`INSERT INTO "CrmFinancialConsentLinkDelivery"("caseRef","consentRef","formRef","deliveryRef","actDigest","authorizationDigest","linkDigest","reservedAt","expiresAt")
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[caseRef,issued.consentRef,ref('F'),ref('D'),actDigest,nested.payload.authorizationDigest,'5'.repeat(64),f.now(),expiry]));
-    runtime=createFinancialServerRuntime({...provision,approvals:{...provision.approvals,individualProof:true}});assert.ok(runtime);
+    assert.equal(posts,1);
   }
   if(!granted){
     assert.equal(await runtime.receiveContinuation(continuation),null);assert.equal(posts,1);
     assert.equal((await f.db.query('SELECT count(*)::integer AS n FROM "CrmFinancialConsentContinuationDelivery"')).rows[0].n,0);
-    await f.db.exec('RESET ROLE');return;
+    await role();return;
   }
   assert.equal(await runtime.receiveContinuation({...continuation,draftRef:ref('B')}),null);
   const linked=await runtime.receiveContinuation(continuation);assert.equal(linked.deliveryStatus,'accepted');assert.equal(posts,2);
   assert.equal((await f.db.query('SELECT count(*)::integer AS n FROM "CrmFinancialConsentLinkDelivery"')).rows[0].n,0);
-  await f.db.exec('RESET ROLE');
+  await role();
   f.advance(1000);await f.ingest([f.inbound(first.from,{text:'Completé el formulario LAB.'})]);const afterLink=await latest();
   const body='Ya revisamos tus condiciones. ¿Quieres continuar con la solicitud?';
   const evidence={caseRef,scopeRef,consentRef:issued.consentRef,resultRef:ref('R'),resumeRef:ref('U'),authorityRef,authorityVersion:1,
     actVersion:1,actorRef,actDigest,authorizationDigest:nested.payload.authorizationDigest,
     bodyDigest:createHash('sha256').update(body).digest('hex'),expiresAt:expiry};
-  await f.db.exec('SET ROLE lab_authority_writer');
+  await role('lab_authority_writer');
   if(reuse)await assert.rejects(insert({...snapshot,historicalRiskConsentDigest:'7'.repeat(64),revision:3,sourceVersion:afterLink.version,inboundId:afterLink.inboundId,issuedAt:f.now().toISOString(),operation:{kind:'return',evidence}}));
   await insert({...snapshot,...historicalProof,revision:3,sourceVersion:afterLink.version,inboundId:afterLink.inboundId,issuedAt:f.now().toISOString(),operation:{kind:'return',evidence}});
-  await f.db.exec('SET ROLE lab_dispatch');
+  await role('lab_dispatch');
   assert.equal(await runtime.receiveReturn({...evidence,body,scopeRef:ref('V')}),null);
   if(reuse){
-    const consentOnly=createFinancialServerRuntime(provision);assert.equal(await consentOnly.receiveReturn({...evidence,body}),null);assert.equal(posts,2);
+    assert.equal(createFinancialServerRuntime({...provision,approvals:{...provision.approvals,individualProof:false}}),null);assert.equal(posts,2);
   }
   const returned=await readResponse(FINANCIAL_RETURN_RECEIPT_ENDPOINT,await createFinancialReturnPost(()=>runtime,f.now)(signedRequest(FINANCIAL_RETURN_ENDPOINT,{...evidence,body})));
   assert.equal(returned.status,'accepted');assert.equal(posts,3);
-  await f.db.exec('SET ROLE lab_authority_writer');
+  await role('lab_authority_writer');
   await insert({...snapshot,revision:4,issuedAt:f.now().toISOString(),operation:{kind:'revoked'}});
-  await f.db.exec('SET ROLE lab_dispatch');
+  await role('lab_dispatch');
   assert.equal(await runtime.issueConsent(issue),null);
   const after=await readResponse(CONSENT_POLL_RECEIPT_ENDPOINT,await poll(signedRequest(CONSENT_POLL_ENDPOINT,pollRequest)));
   assert.equal(after.event,null);
   assert.equal(posts,3);
-  await f.db.exec('RESET ROLE');
+  await role();
 });

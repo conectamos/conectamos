@@ -13,7 +13,7 @@ import { CRM_ADVISOR_WELCOME_TEXT, renderCrmQuickReply } from "./crm-quick-repli
 import { createMarketingMetaAdapter } from "./marketing-meta";
 import { MATEO_AUTO_ACTOR,MATEO_AUTO_DRAFT,MATEO_AUTO_NAME } from "./mateo-auto-contract";
 import { isPilotActor, requirePilotActor, PILOT_ACTOR_KEY, createPilotActor,readPilotConfig } from "./crm-pilot-auth";
-import { assertPilotMaySend,pilotQuotaRemaining } from "./crm-pilot-inbound";
+import { assertPilotMaySend,assertNativeReuseMaySend,pilotQuotaRemaining } from "./crm-pilot-inbound";
 import { financialButtonCandidate, type FinancialIngestHook } from "./crm-financial-webhook";
 import type { FinancialTransportBinding,FinancialTransportReservation,FinancialReturnReceipt } from "./crm-financial-entrypoints";
 import type { FinancialConsentGuard } from "./crm-financial-consent";
@@ -25,7 +25,7 @@ import { financialLinkEcho,financialContinuationEcho,redactFinancialCaptureText,
 export interface CrmDb { $queryRawUnsafe<T = unknown>(sql: string, ...values: unknown[]): Promise<T> }
 export interface CrmDatabase extends CrmDb { $transaction<T>(fn: (tx: CrmDb) => Promise<T>, options?: {isolationLevel:"ReadCommitted";timeout:number;maxWait:number}): Promise<T> }
 type CampaignLookup = (adIds: readonly string[], requireComplete?: boolean) => Promise<ReadonlySet<string>>;
-type Options = { now?: () => Date; scope?: MetaScope; advisorWelcomeRequired?: boolean; automaticAssignmentFrom?: string; automaticAssignmentAdIds?: string; activeCampaignAdIds?: CampaignLookup; pilotOnly?: boolean; financialWebhookRole?:string };
+type Options = { now?: () => Date; scope?: MetaScope; advisorWelcomeRequired?: boolean; automaticAssignmentFrom?: string; automaticAssignmentAdIds?: string; activeCampaignAdIds?: CampaignLookup; pilotOnly?: boolean; financialWebhookRole?:string; nativeReuseOnly?:boolean };
 type AssignmentPolicyRow = { mode: CrmAssignmentPolicy['mode']; version: number; updatedAt: Date|string; lastProfileId: number };
 type ConversationRow = Omit<CrmConversation,"channel"|"createdAt"|"updatedAt"|"lastInboundAt"|"waitingSince"|"lastContactAt"|"preview"> & {
   scope:string;phoneNumberId:string;wabaId:string;createdAt:Date|string;updatedAt:Date|string;closedAt:Date|string|null;
@@ -741,7 +741,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       });
     },
     async reserveFinancialReply(binding:Readonly<FinancialTransportBinding>,authorize:FinancialReservationAuthority):Promise<FinancialTransportReservation|null>{
-      if(!options.pilotOnly||typeof authorize!=="function")throw new CrmError("Reserva financiera no habilitada.",403,"PILOT_SCOPE");
+      if(!options.pilotOnly||typeof authorize!=="function"||options.nativeReuseOnly&&binding.kind!=="financial-consent")throw new CrmError("Reserva financiera no habilitada.",403,"PILOT_SCOPE");
       return transact(async tx=>{
         await requireSchema(tx);const at=now(),config=readPilotConfig(at),conversationId=crmUuid(binding.conversationId),scope=getMetaAttentionScope();
         if(!scope||!config.ids.includes(conversationId)||config.paused.includes(conversationId))throw new CrmError("Conversación financiera fuera del piloto.",403,"PILOT_SCOPE");
@@ -755,7 +755,8 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         const intent={conversationId,inboundMessageId:crmUuid(approved.inboundId),version:binding.sourceVersion,requestId:randomUUID(),text:binding.displayText};
         const actor=createPilotActor(config,intent),c=await loadConversation(tx,actor,conversationId,true);
         if(c.version!==intent.version||c.contactId!==binding.recipient||c.status==="closed"||!capability(c,at).canReply)return null;
-        await assertPilotMaySend(tx,config,intent,at);
+        if(options.nativeReuseOnly)await assertNativeReuseMaySend(tx,config,intent,binding,at);
+        else await assertPilotMaySend(tx,config,intent,at);
         // The complete protected path consumes three distinct attempts. Recheck each later stage too.
         if(binding.kind==="financial-consent"&&await pilotQuotaRemaining(tx,conversationId,at,null,true)<3)return null;
         const [unsettled]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmReply" WHERE "conversationId"=$1::uuid AND status IN ('queued','sending','uncertain') LIMIT 1`,conversationId);
@@ -763,7 +764,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
         const [source]=await tx.$queryRawUnsafe<MessageRow[]>(`SELECT * FROM "CrmMessage" WHERE id=$1::uuid AND "conversationId"=$2::uuid AND direction='inbound'`,intent.inboundMessageId,conversationId);
         if(!source?.wamid)return null;
         const [duplicate]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmReply" WHERE "actorKey"=$1 AND "conversationId"=$2::uuid AND "replyToWamid"=$3 LIMIT 1`,PILOT_ACTOR_KEY,conversationId,source.wamid);
-        if(duplicate)return null;
+        if(duplicate&&!options.nativeReuseOnly)return null;
         const id=randomUUID(),messageId=randomUUID(),leaseToken=randomUUID(),authorName=crmSignatureName(actor.name);
         const fingerprint="financial:"+hash({kind:binding.kind,caseRef:binding.caseRef,consentRef:binding.consentRef,payloadDigest:binding.payloadDigest});
         await tx.$queryRawUnsafe(`INSERT INTO "CrmMessage"(id,"conversationId",scope,direction,text,author,"sentAt","deliveryStatus","replyToWamid")
@@ -783,7 +784,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       if(!options.pilotOnly||!reservation.leaseToken)throw new CrmError("Reserva financiera no habilitada.",403,"PILOT_SCOPE");
       return transact(async tx=>{
         await requireSchema(tx);const at=now(),replyId=crmUuid(reservation.attempt.attemptId),lease=crmUuid(reservation.leaseToken);
-        await assertFinancialOutboxBinding(tx,binding,replyId,lease,authorize,at);
+        await assertFinancialOutboxBinding(tx,binding,replyId,lease,authorize,at,options.nativeReuseOnly===true);
         const [row]=await tx.$queryRawUnsafe<{messageId:string}[]>(`UPDATE "CrmReply" SET status='sending',"sendStartedAt"=$2::timestamptz,"updatedAt"=$2::timestamptz
           WHERE id=$1::uuid AND "leaseToken"=$3::uuid AND status='queued' AND "sendStartedAt" IS NULL AND fingerprint LIKE 'financial:%' RETURNING "messageId"`,replyId,at,lease);
         if(!row)throw new CrmError("Reserva financiera cambió antes del envío.",409,"PILOT_SCOPE");
@@ -907,7 +908,10 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       }
       return transact(async tx=>{await requireSchema(tx);
       if(options.financialWebhookRole){
-        const [identity]=await tx.$queryRawUnsafe<{valid:boolean}[]>(`SELECT current_user::text=$1 AND pg_has_role(current_user,'crm_financial_webhook','MEMBER') AND NOT pg_has_role(current_user,'crm_financial_authority_writer','MEMBER') AS valid`,options.financialWebhookRole);
+        const [identity]=await tx.$queryRawUnsafe<{valid:boolean}[]>(`SELECT session_user::text=$1 AND current_user::text='crm_financial_webhook'
+          AND p.rolcanlogin AND NOT(p.rolinherit OR p.rolsuper OR p.rolcreaterole OR p.rolcreatedb OR p.rolreplication OR p.rolbypassrls)
+          AND pg_has_role(session_user,'crm_financial_webhook','MEMBER') AND NOT pg_has_role(session_user,'crm_financial_authority_writer','MEMBER')
+          AND NOT pg_has_role(session_user,'crm_financial_runtime','MEMBER') AS valid FROM pg_roles p WHERE p.rolname=session_user`,options.financialWebhookRole);
         if(identity?.valid!==true)throw new CrmError("Credencial de ingreso financiero no autorizada.",503,"FINANCIAL_WEBHOOK_ROLE");
       }
       await teamLock(tx);const scope=scopeKey(s);let received=0,echoed=0,statuses=0;

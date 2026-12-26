@@ -80,7 +80,7 @@ type SnapshotRow={snapshot:unknown;signature:string;issuerKeyId:string;caseRef:s
 type CurrentRow={id:string;version:number;contactId:string;wabaId:string;phoneNumberId:string;lastInboundAt:Date|string;inboundId:string};
 export type ResolvedFinancialAuthority={snapshot:FinancialAuthoritySnapshot;guard:FinancialConsentGuard;inboundId:string};
 export type AuthorityOptions={issuerKeyId:string;publicKey:KeyObject;recipientKey:Uint8Array;consentReferenceKey:Uint8Array;runtimeRole:string;webhookRole:string;now:()=>Date;env:NodeJS.ProcessEnv;
-  reuseActEnabled?:boolean;individualProofApproved?:boolean;requireWebhookSchema?:boolean};
+  reuseActEnabled?:boolean;individualProofApproved?:boolean;requireWebhookSchema?:boolean;nativeReuseOnly?:Readonly<{caseRef:string;conversationId:string;active:()=>boolean}>};
 function authoritySignature(snapshot:FinancialAuthoritySnapshot,signature:string):Buffer|null{
   if(snapshot.actDigest!==APPROVED_FINANCIAL_REUSE_DIGEST)return /^[a-f0-9]{128}$/.test(signature)?Buffer.from(signature,"hex"):null;
   if(!/^[A-Za-z0-9_-]{86}$/.test(signature))return null;
@@ -99,23 +99,31 @@ export function readAuthorityPublicKey(base64:string):KeyObject|null{
   }catch{return null;}
 }
 
-export function createFinancialAuthorityResolver(options:AuthorityOptions){
-  async function roleAllowed(tx:CrmDb,kind:"runtime"|"webhook"){
-    const [role]=await tx.$queryRawUnsafe<{role:string;canRead:boolean;canWrite:boolean;writerMember:boolean}[]>(`SELECT current_user::text role,
+export async function financialServiceRoleAllowed(tx:CrmDb,kind:"runtime"|"webhook",expectedLogin:string){
+    const group=kind==="runtime"?"crm_financial_runtime":"crm_financial_webhook",other=kind==="runtime"?"crm_financial_webhook":"crm_financial_runtime";
+    const [role]=await tx.$queryRawUnsafe<{role:string;login:string;safe:boolean;member:boolean;otherMember:boolean;canRead:boolean;canWrite:boolean;writerMember:boolean}[]>(`SELECT current_user::text role,session_user::text login,
+      (p.rolcanlogin AND NOT(p.rolinherit OR p.rolsuper OR p.rolcreaterole OR p.rolcreatedb OR p.rolreplication OR p.rolbypassrls)) AS safe,
+      pg_has_role(session_user,$1,'MEMBER') AS member,pg_has_role(session_user,$2,'MEMBER') AS "otherMember",
       has_table_privilege(current_user,'public."CrmFinancialAuthorityRevision"','SELECT') AS "canRead",
       (has_table_privilege(current_user,'public."CrmFinancialAuthorityRevision"','INSERT') OR has_table_privilege(current_user,'public."CrmFinancialAuthorityRevision"','UPDATE')
-      OR has_table_privilege(current_user,'public."CrmFinancialAuthorityRevision"','DELETE') OR has_table_privilege(current_user,'public."CrmFinancialAuthorityRevision"','TRUNCATE')) AS "canWrite",
-      pg_has_role(current_user,'crm_financial_authority_writer','MEMBER') AS "writerMember"`);
-    return role?.role===(kind==="runtime"?options.runtimeRole:options.webhookRole)&&role.canRead===true&&role.canWrite===false&&role.writerMember===false;
-  }
+      OR has_table_privilege(current_user,'public."CrmFinancialAuthorityRevision"','DELETE') OR has_table_privilege(current_user,'public."CrmFinancialAuthorityRevision"','TRUNCATE')
+      OR has_any_column_privilege(current_user,'public."CrmFinancialAuthorityRevision"','INSERT,UPDATE')) AS "canWrite",
+      (pg_has_role(session_user,'crm_financial_authority_writer','MEMBER') OR pg_has_role(current_user,'crm_financial_authority_writer','MEMBER')) AS "writerMember"
+      FROM pg_roles p WHERE p.rolname=session_user`,group,other);
+    return role?.role===group&&role.login===expectedLogin&&role.safe===true&&role.member===true&&role.otherMember===false&&role.canRead===true&&role.canWrite===false&&role.writerMember===false;
+}
+
+export function createFinancialAuthorityResolver(options:AuthorityOptions){
   async function resolve(tx:CrmDb,selector:{caseRef:string}|{conversationId:string},kind:"runtime"|"webhook",allowNewInbound=false):Promise<ResolvedFinancialAuthority|null>{
-    if(!await roleAllowed(tx,kind))return null;
+    const narrow=options.nativeReuseOnly;
+    if(narrow&&(!narrow.active()||("caseRef" in selector?selector.caseRef!==narrow.caseRef:selector.conversationId!==narrow.conversationId)))return null;
+    if(!await financialServiceRoleAllowed(tx,kind,kind==="runtime"?options.runtimeRole:options.webhookRole))return null;
     const now=options.now(),scope=getMetaAttentionScope(options.env);let config;
     try{config=readPilotConfig(now,options.env);}catch{return null;}
     if(!scope)return null;
     let conversationId="conversationId" in selector?selector.conversationId:null;
     if(!conversationId&&"caseRef" in selector){const [row]=await tx.$queryRawUnsafe<{conversationId:string}[]>(`SELECT "conversationId" FROM public."CrmFinancialAuthorityRevision" WHERE "caseRef"=$1 ORDER BY revision DESC LIMIT 1`,selector.caseRef);conversationId=row?.conversationId??null;}
-    if(!conversationId||!config.ids.includes(conversationId)||config.paused.includes(conversationId))return null;
+    if(!conversationId||narrow&&conversationId!==narrow.conversationId||!config.ids.includes(conversationId)||config.paused.includes(conversationId))return null;
     // Lock authority revision insertion and current CRM source in the same transaction.
     const [locked]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM public."CrmConversation" WHERE id=$1::uuid AND "deletedAt" IS NULL FOR UPDATE`,conversationId);
     if(!locked)return null;
@@ -135,6 +143,7 @@ export function createFinancialAuthorityResolver(options:AuthorityOptions){
     const snapshot=valid[0];
     if("caseRef" in selector&&selector.caseRef!==snapshot.caseRef)return null;
     const reuse=snapshot.actDigest===APPROVED_FINANCIAL_REUSE_DIGEST;
+    if(narrow&&(!narrow.active()||!reuse||snapshot.operation.kind!=="consent"||snapshot.revision!==1||snapshot.caseRef!==narrow.caseRef||snapshot.conversationId!==narrow.conversationId))return null;
     if(reuse&&options.reuseActEnabled!==true||(reuse||options.requireWebhookSchema)&&!await financialReuseSchemaReady(tx)||
       options.individualProofApproved===false&&(!reuse||snapshot.operation.kind!=="consent"||
         snapshot.caseRef!==options.env.CRM_FINANCIAL_AUTHORITY_ADMISSION_CASE_REF||snapshot.conversationId!==options.env.CRM_FINANCIAL_AUTHORITY_ADMISSION_CONVERSATION_ID))return null;
@@ -164,6 +173,8 @@ export function createFinancialAuthorityResolver(options:AuthorityOptions){
       authorizedUntil:snapshot.expiresAt,windowExpiresAt:new Date(expiry).toISOString()}};
   }
   async function authorize(tx:CrmDb,binding:Readonly<FinancialTransportBinding>,phase:"reserve"|"posting"|"reconcile"){
+    const narrow=options.nativeReuseOnly;
+    if(narrow&&(!narrow.active()||binding.kind!=="financial-consent"||binding.caseRef!==narrow.caseRef||binding.conversationId!==narrow.conversationId||phase==="reconcile"))return null;
     const resolved=await resolve(tx,{caseRef:binding.caseRef},"runtime",phase==="reconcile");
     if(!resolved||resolved.guard.conversationId!==binding.conversationId||resolved.guard.recipient!==binding.recipient||
       (phase!=="reconcile"&&resolved.guard.sourceVersion!==binding.sourceVersion))return null;

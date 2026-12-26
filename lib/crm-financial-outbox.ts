@@ -10,16 +10,16 @@ import { getMetaAttentionScope } from "./crm-meta";
  * case and its exact source under the CRM transaction's conversation lock.
  * The pilot actor, quota lock, CrmReply, lease and status receipts are shared.
  */
-export function createDurableFinancialOutbox(database:CrmDatabase,authorize:FinancialReservationAuthority,now=()=>new Date()):FinancialOutboxAuthority{
+function createDurableFinancialOutboxCore(database:CrmDatabase,authorize:FinancialReservationAuthority,now:()=>Date,nativeReuseOnly=false){
   if(typeof authorize!=="function")throw Error("Autoridad financiera no disponible.");
   const scope=getMetaAttentionScope();
   if(!scope)throw Error("Canal financiero no disponible.");
-  const store=createCrmStore(database,{now,scope,pilotOnly:true});
+  const store=createCrmStore(database,{now,scope,pilotOnly:true,nativeReuseOnly});
   function lease(reservation:Readonly<FinancialTransportReservation>){
     if(!reservation.leaseToken)throw Error("Reserva financiera sin lease.");
     return reservation.leaseToken;
   }
-  return Object.freeze({
+  const outbox={
     mayPrepareConsent:(guard:Readonly<FinancialConsentGuard>)=>store.mayPrepareFinancialConsent(guard),
     reserveAndClaim:(binding:Readonly<FinancialTransportBinding>)=>store.reserveFinancialReply(binding,authorize),
     verifyAndMarkPosting:(reservation:Readonly<FinancialTransportReservation>,binding:Readonly<FinancialTransportBinding>)=>store.markFinancialPosting(reservation,binding,authorize),
@@ -33,6 +33,27 @@ export function createDurableFinancialOutbox(database:CrmDatabase,authorize:Fina
     async fail(reservation:Readonly<FinancialTransportReservation>,uncertain:boolean){
       await store.failReply(reservation.attempt.attemptId,lease(reservation),{code:uncertain?"FINANCIAL_ACK_PENDING":"FINANCIAL_BLOCKED",uncertain});
     },
-    reconcileReturn:(binding:Readonly<FinancialTransportBinding>)=>store.reconcileFinancialReturn(binding,authorize),
+  };
+  return {store,outbox};
+}
+
+export function createDurableFinancialOutbox(database:CrmDatabase,authorize:FinancialReservationAuthority,now=()=>new Date()):FinancialOutboxAuthority{
+  const {store,outbox}=createDurableFinancialOutboxCore(database,authorize,now);
+  return Object.freeze({...outbox,reconcileReturn:(binding:Readonly<FinancialTransportBinding>)=>store.reconcileFinancialReturn(binding,authorize)});
+}
+
+/** The dedicated acquisition exposes only consent reservation/posting, no return reconciliation. */
+export function createDurableNativeConsentOutbox(database:CrmDatabase,authorize:FinancialReservationAuthority,
+  scope:{caseRef:string;conversationId:string;active:()=>boolean},now=()=>new Date()):FinancialOutboxAuthority{
+  const allowed=(binding:Readonly<FinancialTransportBinding>)=>scope.active()&&binding.kind==="financial-consent"&&binding.caseRef===scope.caseRef&&binding.conversationId===scope.conversationId;
+  const {outbox}=createDurableFinancialOutboxCore(database,(tx,binding,phase)=>allowed(binding)&&phase!=="reconcile"?authorize(tx,binding,phase):Promise.resolve(null),now,true);
+  return Object.freeze({
+    mayPrepareConsent:(guard:Readonly<FinancialConsentGuard>)=>scope.active()&&guard.caseRef===scope.caseRef&&guard.conversationId===scope.conversationId?outbox.mayPrepareConsent(guard):Promise.resolve(false),
+    reserveAndClaim:(binding:Readonly<FinancialTransportBinding>)=>allowed(binding)?outbox.reserveAndClaim(binding):Promise.resolve(null),
+    verifyAndMarkPosting:(reservation:Readonly<FinancialTransportReservation>,binding:Readonly<FinancialTransportBinding>)=>{
+      if(!allowed(binding))throw Error("Reserva nativa fuera de alcance.");
+      return outbox.verifyAndMarkPosting(reservation,binding);
+    },
+    accept:outbox.accept,fail:outbox.fail,
   });
 }

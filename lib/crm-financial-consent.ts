@@ -192,6 +192,21 @@ export function createFinancialConsentGate(options:GateOptions) {
     }
     return events;
   }
+  /** Read-only routing correlation. Only a verified raw callback and the exact persisted
+   * challenge/dispatch can select a segregated webhook transaction; this grants no consent. */
+  async function matchesDispatchedButton(db:Sql,event:VerifiedFinancialButton):Promise<boolean>{
+    if(!enabled||!selected||!verifiedEvents.has(event)||event.scope.wabaId!==selected.wabaId||event.scope.phoneNumberId!==selected.phoneNumberId)return false;
+    let occurred:number;try{occurred=timestamp(event.occurredAt);}catch{return false;}
+    const now=clock(),row=await lookup(db);
+    if(!row||row.caseRef!==caseRef||row.conversationId!==conversationId||row.consentVersion!==version||row.act!==purpose||
+      row.policyText!==text||row.actDigest!==actDigest||row.scopeDigest!==scopeDigest(event.scope)||row.recipientDigest!==recipientDigest(event.scope,event.recipient)||
+      occurred>now||occurred>=dateMs(row.expiresAt)||now>=dateMs(row.expiresAt))return false;
+    const clicked=buttonDigest(event.buttonId),expected=event.decision==="granted"?row.yesButtonDigest:row.noButtonDigest;
+    if(!maskEqual(clicked,expected))return false;
+    const [dispatch]=await db.$queryRawUnsafe<Dispatch[]>(`SELECT "originalWamidDigest","acceptedAt" FROM public."CrmFinancialConsentDispatch" WHERE "consentRef"=$1`,row.consentRef);
+    return !!dispatch&&dispatch.originalWamidDigest===wamidDigest(event.scope,event.contextWamid)&&
+      dispatch.originalWamidDigest!==wamidDigest(event.scope,event.inboundWamid)&&Math.floor(occurred/1000)>=Math.floor(dateMs(dispatch.acceptedAt)/1000);
+  }
   /** Atomic append-only consume: the unique consent and inbound WAMID keys prevent concurrent double grants or a reversed decision. */
   async function recordDecision(db:Sql,authorized:FinancialConsentGuard,event:VerifiedFinancialButton):Promise<FinancialConsentReceipt|null>{
     if(!enabled||!verifiedEvents.has(event))return null;
@@ -223,5 +238,5 @@ export function createFinancialConsentGate(options:GateOptions) {
       AND c."consentVersion"=$3 AND c.act=$4 AND c."policyText"=$5 AND c."actDigest"=$6`,caseRef,conversationId,version,purpose,text,actDigest);
     return row?{eventRef:row.eventRef,caseRef:row.caseRef,consentRef:row.consentRef,consentVersion:row.consentVersion,decision:row.decision,occurredAt:new Date(dateMs(row.occurredAt)).toISOString(),actDigest:row.actDigest,authorizationDigest:row.authorizationDigest}:null;
   }
-  return Object.freeze({actDigest,consentVersion:version,prepare,bindDispatch,parseWebhook,recordDecision,readDecision});
+  return Object.freeze({actDigest,consentVersion:version,prepare,bindDispatch,parseWebhook,matchesDispatchedButton,recordDecision,readDecision});
 }

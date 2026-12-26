@@ -4,7 +4,7 @@ import {PrismaClient} from "@/app/generated/prisma/client";
 import {PrismaPg} from "@prisma/adapter-pg";
 import {canonicalFinancialAuthority,financialAuthoritySigningBytes,financialRecipientDigest,parseFinancialAuthority,readAuthorityPublicKey,type FinancialAuthoritySnapshot} from "./crm-financial-authority";
 import {APPROVED_FINANCIAL_REUSE_DIGEST,FINANCIAL_REUSE_VERSION} from "./crm-financial-consent";
-import {createFinancialDatabaseConnection} from "./crm-financial-db";
+import {createFinancialDatabaseConnection,financialDatabaseRoleIdentity} from "./crm-financial-db";
 import {readCrmBody} from "./crm-http";
 import {getMetaAttentionScope} from "./crm-meta";
 import {isMetaRecipient} from "./crm-meta-identity";
@@ -31,7 +31,7 @@ type AdmissionBase={version:1;requestRef:string;caseRef:string;conversationId:st
 export type FinancialAuthorityAdmissionRequest=AdmissionBase&({operation:"read-source"}|{operation:"register";source:FinancialAuthorityAdmissionSource;
   snapshot:FinancialAuthoritySnapshot;snapshotSignature:string});
 type Result={status:"source";source:FinancialAuthorityAdmissionSource}|{status:"registered"|"duplicate"};
-type RoleEvidence={role:string;login:boolean;safe:boolean;member:boolean;otherMember:boolean;canSelect:boolean;canInsert:boolean;canMutate:boolean;directoryReadOrWrite:boolean;sourceExecute:boolean;reuseReady:boolean};
+type RoleEvidence={sessionUser:string;currentUser:string;safeLogin:boolean;safeGroup:boolean;member:boolean;otherMember:boolean;canSelect:boolean;canInsert:boolean;canMutate:boolean;directoryReadOrWrite:boolean;loginDirectAccess:boolean;sourceExecute:boolean;reuseReady:boolean};
 type LockedSource={conversationId:string;sourceVersion:number;inboundId:string;recipient:string;lastInboundAt:Date|string};
 type RegistryRow={caseRef:string;conversationId:string;revision:number;issuerKeyId:string;snapshot:unknown;signature:string};
 
@@ -72,20 +72,28 @@ function parseRequest(v:unknown):FinancialAuthorityAdmissionRequest|null{
 }
 
 async function roleAllowed(tx:CrmDb,expected:string){
-  const [r]=await tx.$queryRawUnsafe<RoleEvidence[]>(`SELECT current_user::text role,p.rolcanlogin AS login,
-    NOT(p.rolsuper OR p.rolcreaterole OR p.rolcreatedb OR p.rolreplication OR p.rolbypassrls) AS safe,
-    pg_has_role(current_user,'crm_financial_authority_writer','MEMBER') AS member,
-    (pg_has_role(current_user,'crm_financial_runtime','MEMBER') OR pg_has_role(current_user,'crm_financial_webhook','MEMBER')) AS "otherMember",
+  const group=financialDatabaseRoleIdentity("authority").currentUser;
+  const [r]=await tx.$queryRawUnsafe<RoleEvidence[]>(`SELECT session_user::text AS "sessionUser",current_user::text AS "currentUser",
+    (login.rolcanlogin AND NOT(login.rolinherit OR login.rolsuper OR login.rolcreaterole OR login.rolcreatedb OR login.rolreplication OR login.rolbypassrls)) AS "safeLogin",
+    (NOT(grp.rolcanlogin OR grp.rolsuper OR grp.rolcreaterole OR grp.rolcreatedb OR grp.rolreplication OR grp.rolbypassrls)) AS "safeGroup",
+    (pg_has_role(session_user,$1,'MEMBER') AND NOT pg_has_role(session_user,$1,'USAGE') AND
+      (SELECT count(*) FROM pg_auth_members m WHERE m.member=login.oid)=1 AND
+      EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=login.oid AND m.roleid=grp.oid AND NOT m.admin_option)) AS member,
+    (pg_has_role(session_user,'crm_financial_runtime','MEMBER') OR pg_has_role(session_user,'crm_financial_webhook','MEMBER') OR
+      pg_has_role(current_user,'crm_financial_runtime','MEMBER') OR pg_has_role(current_user,'crm_financial_webhook','MEMBER')) AS "otherMember",
     has_table_privilege(current_user,'public."CrmFinancialAuthorityRevision"','SELECT') AS "canSelect",
     has_table_privilege(current_user,'public."CrmFinancialAuthorityRevision"','INSERT') AS "canInsert",
     (has_table_privilege(current_user,'public."CrmFinancialAuthorityRevision"','UPDATE,DELETE,TRUNCATE') OR has_any_column_privilege(current_user,'public."CrmFinancialAuthorityRevision"','UPDATE')) AS "canMutate",
     EXISTS(SELECT 1 FROM unnest(ARRAY['public."CrmConversation"','public."CrmMessage"','public."CrmContactAlias"']) AS names(name)
       WHERE has_any_column_privilege(current_user,name,'SELECT,INSERT,UPDATE,REFERENCES') OR has_table_privilege(current_user,name,'DELETE,TRUNCATE')) AS "directoryReadOrWrite",
+    (EXISTS(SELECT 1 FROM unnest(ARRAY['public."CrmConversation"','public."CrmMessage"','public."CrmContactAlias"','public."CrmFinancialAuthorityRevision"']) AS names(name)
+      WHERE has_any_column_privilege(session_user,name,'SELECT,INSERT,UPDATE,REFERENCES') OR has_table_privilege(session_user,name,'DELETE,TRUNCATE')) OR
+      has_function_privilege(session_user,'public.crm_financial_authority_admission_source(uuid,text,text,timestamp with time zone)','EXECUTE')) AS "loginDirectAccess",
     has_function_privilege(current_user,'public.crm_financial_authority_admission_source(uuid,text,text,timestamp with time zone)','EXECUTE') AS "sourceExecute",
     public.crm_financial_reuse_ready() AS "reuseReady"
-    FROM pg_roles p WHERE p.rolname=current_user`);
-  return r?.role===expected&&r.login===true&&r.safe===true&&r.member===true&&r.otherMember===false&&r.canSelect===true&&r.canInsert===true&&r.canMutate===false&&
-    r.directoryReadOrWrite===false&&r.sourceExecute===true&&r.reuseReady===true;
+    FROM pg_roles login CROSS JOIN pg_roles grp WHERE login.rolname=session_user AND grp.rolname=current_user`,group);
+  return r?.sessionUser===expected&&r.currentUser===group&&r.safeLogin===true&&r.safeGroup===true&&r.member===true&&r.otherMember===false&&r.canSelect===true&&r.canInsert===true&&r.canMutate===false&&
+    r.directoryReadOrWrite===false&&r.loginDirectAccess===false&&r.sourceExecute===true&&r.reuseReady===true;
 }
 
 type Provision={enabled:boolean;database:CrmDatabase;databaseRole:string;issuerKeyId:string;publicKey:KeyObject;recipientKey:string;caseRef:string;conversationId:string;
