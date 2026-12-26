@@ -30,7 +30,7 @@ export function pilotCustomerDailyLimit(conversationId:string,now:Date):number {
   return key===binding?18:PILOT_CUSTOMER_DAILY_LIMIT;
 }
 
-async function pilotQuotaRemaining(db:CrmDb,conversationId:string,now:Date,excludeReplyId:string|null,lock:boolean):Promise<number>{
+export async function pilotQuotaRemaining(db:CrmDb,conversationId:string,now:Date,excludeReplyId:string|null,lock:boolean):Promise<number>{
   if(lock)await db.$queryRawUnsafe(`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended($1::text,0::bigint))`,PILOT_ACTOR_KEY);
   const [row]=await db.$queryRawUnsafe<{total:number;customer:number}[]>(`SELECT count(*)::integer AS total,count(*) FILTER(WHERE "conversationId"=$2::uuid)::integer AS customer
     FROM "CrmReply" WHERE "actorKey"=$1 AND ("createdAt">=$3::timestamptz OR "sendStartedAt">=$3::timestamptz)

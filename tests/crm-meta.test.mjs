@@ -88,6 +88,23 @@ test("send validates closed service window before network",async()=>{
   await assert.rejects(adapter().sendText({...input,lastInboundAt:new Date(instant-24*3600_000).toISOString()},async()=>{}),{code:"SERVICE_WINDOW_CLOSED"});
   await assert.rejects(adapter({env:{...config,CRM_WHATSAPP_SEND_ENABLED:"false"}}).sendText(input,async()=>{}),{code:"META_SEND_DISABLED"});
 });
+test("dedicated financial challenge sends exact native buttons once after the normal provider preflight",async()=>{
+  const interactive={type:"button",body:{text:"LAB: decisión de prueba."},action:{buttons:[
+    {type:"reply",reply:{id:"fin-auth-yes:"+"1".repeat(32),title:"SÍ AUTORIZO"}},
+    {type:"reply",reply:{id:"fin-auth-no:"+"2".repeat(32),title:"NO AUTORIZO"}},
+  ]}};
+  let preflight=false;
+  const mock=transport((url,init)=>{if(url.pathname.endsWith("/messages")){assert.equal(preflight,true);
+    assert.equal(JSON.parse(init.body).type,"interactive");assert.deepEqual(JSON.parse(init.body).interactive,interactive);}});
+  const a=adapter({fetch:mock.fetch});
+  const changed=structuredClone(interactive);changed.action.buttons[0].reply.title="Autorizar";
+  await assert.rejects(a.sendFinancialConsent({...input,interactive:changed},async()=>{}),{code:"INVALID_FINANCIAL_CHALLENGE"});
+  assert.equal(mock.calls.length,0);
+  const sent=await a.sendFinancialConsent({...input,interactive},async()=>{preflight=true;});
+  assert.equal(sent.providerMessageId,receipt);assert.equal(mock.calls.filter(c=>c.init.method==="POST").length,1);
+  await assert.rejects(a.sendFinancialConsent({...input,interactive},async()=>{throw new Error("LAB revoked");}),/LAB revoked/);
+  assert.equal(mock.calls.filter(c=>c.init.method==="POST").length,1);
+});
 test("authorized send posts once, preserves reply context and checks authorization immediately before POST",async()=>{
   let authorized=false;const mock=transport((url)=>{if(url.pathname.endsWith("/messages"))assert.equal(authorized,true);});
   const sent=await adapter({fetch:mock.fetch}).sendText({...input,replyToId:"wamid.SOURCE_FIXTURE"},async()=>{authorized=true;});

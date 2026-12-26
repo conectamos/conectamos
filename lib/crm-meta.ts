@@ -618,6 +618,18 @@ export function createMetaAttentionAdapter(options: Options = {}) {
     if (typeof input.text !== "string" || !input.text.trim() || input.text.length > 4096 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(input.text)) fail("INVALID_TEXT", "El mensaje debe contener entre 1 y 4096 caracteres válidos.");
     return send(input, { type: "text", text: { body: input.text, preview_url: false } }, beforeSend);
   }
+  /** Dedicated native financial challenge. Its service must reserve through the CRM pilot before this call. */
+  async function sendFinancialConsent(input: MetaSendInput & {interactive: unknown}, beforeSend: BeforeSend) {
+    const i=dict(input.interactive),body=dict(i.body),action=dict(i.action),buttons=list(action.buttons);
+    const yes=dict(dict(buttons[0]).reply),no=dict(dict(buttons[1]).reply),text=body.text;
+    if (Object.keys(i).length!==3||i.type!=="button"||Object.keys(body).length!==1||typeof text!=="string"||!text.trim()||text.length>1024||
+      text!==text.trim()||text!==text.normalize("NFC")||/[\u0000-\u0009\u000b-\u001f\u007f]/.test(text)||Object.keys(action).length!==1||buttons.length!==2||
+      buttons.some(button=>{const b=dict(button);return b.type!=="reply"||Object.keys(b).length!==2||Object.keys(dict(b.reply)).length!==2;})||
+      yes.title!=="SÍ AUTORIZO"||no.title!=="NO AUTORIZO"||typeof yes.id!=="string"||typeof no.id!=="string"||
+      !/^fin-auth-yes:[a-f0-9]{32}$/.test(yes.id)||!/^fin-auth-no:[a-f0-9]{32}$/.test(no.id)||yes.id.slice(13)===no.id.slice(12))
+      fail("INVALID_FINANCIAL_CHALLENGE","El acto financiero no coincide con los botones nativos autorizados.");
+    return send(input,{type:"interactive",interactive:{type:"button",body:{text},action:{buttons:[{type:"reply",reply:{id:yes.id,title:yes.title}},{type:"reply",reply:{id:no.id,title:no.title}}]}}},beforeSend);
+  }
   async function uploadMedia(input: { bytes: Uint8Array; mimeType: string; fileName: string; kind?: MetaMediaKind }) {
     uploadedReceipt = null;
     config(); enabled(); const validated = validateMetaAttentionMedia(input); await verifyConnection();
@@ -686,5 +698,5 @@ export function createMetaAttentionAdapter(options: Options = {}) {
     if (![start, end].every(Number.isSafeInteger) || start >= bytes.length || end < start || (!a && Number(b) === 0)) fail("INVALID_RANGE", "El rango solicitado está fuera del archivo.", 416);
     return { bytes: bytes.slice(start, end + 1), mimeType: metadata.mimeType, totalBytes: bytes.length, status: 206, contentRange: `bytes ${start}-${end}/${bytes.length}` };
   }
-  return { status, verifyWebhookChallenge, parseWebhook, verifyConnection, listManualTemplates, sendTemplate, sendText, uploadMedia, sendMedia, downloadMedia };
+  return { status, verifyWebhookChallenge, parseWebhook, verifyConnection, listManualTemplates, sendTemplate, sendText, sendFinancialConsent, uploadMedia, sendMedia, downloadMedia };
 }
