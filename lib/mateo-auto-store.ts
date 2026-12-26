@@ -10,7 +10,7 @@ import {MATEO_AUTO_ACTOR,MATEO_AUTO_NAME,MATEO_AUTO_DRAFT,MATEO_AUTO_MARKER,
 
 type MarkerRow={id:string;version:number;status:string;recipient:string;scope:string;phoneNumberId:string;wabaId:string;lastInboundAt:Date|string|null;inboundId:string;inboundAt:Date|string;
   inboundCreatedAt:Date|string;inboundWamid:string|null;uniqueMarker:boolean;latest:boolean;attachment:boolean;hold:boolean;
-  outgoing:boolean;unresolved:boolean;priorWelcome:boolean;fiveScoped:boolean;canonicalAlias:boolean;excludedRecipient:boolean};
+  outgoing:boolean;unresolved:boolean;priorWelcome:boolean;fiveScoped:boolean;canonicalAlias:boolean;excludedRecipient:boolean;previousBinding:boolean};
 type ExistingRow={id:string;requestId:string;contactId:string;conversationId:string;conversationVersion:number;fingerprint:string;authorName:string;text:string;phoneNumberId:string;wabaId:string;
   actorKey:string;wamid:string|null;status:MateoAutoReceipt["deliveryStatus"];leaseToken:string|null;leaseUntil:Date|string|null;sendStartedAt:Date|string|null;
   acceptedAt:Date|string|null;messageId:string;messageWamid:string|null;messageText:string;messageAuthor:string|null;messageStatus:string;messageSentAt:Date|string;replyToWamid:string|null;
@@ -46,8 +46,30 @@ async function marker(tx:CrmDb,config:MateoAutoConfig,scope:MetaScope,omit?:{mes
       AND s."phoneNumberId"=c."phoneNumberId" AND s."wabaId"=c."wabaId"
       AND EXISTS(SELECT 1 FROM "CrmContactAlias" sa WHERE sa."conversationId"=s.id AND sa.scope=s.scope AND sa."contactId"=s."contactId")) AS "fiveScoped",
     EXISTS(SELECT 1 FROM "CrmContactAlias" a WHERE a."conversationId"=c.id AND a.scope=c.scope AND a."contactId"=c."contactId") AS "canonicalAlias",
+    (CASE WHEN $11::uuid IS NULL THEN false ELSE
+      ((c."contactId" ~ '^[1-9][0-9]{6,14}$' AND right(c."contactId",4)=$12
+        AND (c.phone IS NULL OR (c.phone ~ '^\\+[1-9][0-9]{6,14}$' AND substring(c.phone FROM 2)=c."contactId")))
+       OR (c."contactId" !~ '^[1-9][0-9]{6,14}$' AND c.phone ~ '^\\+[1-9][0-9]{6,14}$' AND right(c.phone,4)=$12))
+      AND EXISTS(SELECT 1 FROM "CrmMessage" prior WHERE prior.id=$11::uuid AND prior."conversationId"=c.id AND prior.scope=c.scope AND prior.direction='inbound'
+        AND prior.text='PRUEBA MATEO V3' AND prior.wamid ~ '^wamid\\.[A-Za-z0-9_+/=.-]+$' AND length(prior.wamid)<=506 AND prior."sentAt"<$2::timestamptz AND prior."createdAt"<$2::timestamptz
+        AND prior."readSequence"<i."readSequence" AND prior.attachment IS NULL AND prior."attachmentBytes" IS NULL
+        AND (SELECT count(*)=1 FROM "CrmMessage" oldReply WHERE oldReply."conversationId"=c.id AND oldReply.scope=c.scope
+          AND oldReply.direction='outbound' AND oldReply."replyToWamid"=prior.wamid)
+        AND EXISTS(SELECT 1 FROM "CrmMessage" oldReply JOIN "CrmReply" oldReceipt ON oldReceipt."messageId"=oldReply.id
+          WHERE oldReply."conversationId"=c.id AND oldReply.scope=c.scope AND oldReply.direction='outbound' AND oldReply."replyToWamid"=prior.wamid
+            AND oldReply.wamid ~ '^wamid\\.[A-Za-z0-9_+/=.-]+$' AND length(oldReply.wamid)<=506 AND oldReply."deliveryStatus" IN ('delivered','read')
+            AND oldReply."sentAt">=prior."sentAt" AND oldReply."sentAt"<$2::timestamptz AND oldReply."readSequence"<i."readSequence"
+            AND oldReceipt."conversationId"=c.id AND oldReceipt."contactId"=c."contactId" AND oldReceipt."wabaId"=c."wabaId" AND oldReceipt."phoneNumberId"=c."phoneNumberId"
+            AND oldReceipt."replyToWamid"=prior.wamid AND oldReceipt.wamid=oldReply.wamid AND oldReceipt.status IN ('delivered','read') AND oldReceipt."acceptedAt" IS NOT NULL
+            AND oldReceipt."acceptedAt"<$2::timestamptz AND oldReceipt.text=oldReply.text AND oldReceipt."authorName"=oldReply.author
+            AND oldReceipt."userId">0 AND (oldReceipt."actorKey"='admin:'||oldReceipt."userId"::text OR oldReceipt."actorKey"='profile:'||oldReceipt."profileId"::text)
+            AND oldReceipt.attachment IS NULL AND oldReceipt."attachmentBytes" IS NULL AND oldReceipt.template IS NULL
+            AND oldReply.attachment IS NULL AND oldReply."attachmentBytes" IS NULL
+            AND (oldReply.text=$13 OR oldReply.text=oldReceipt."authorName"||':'||E'\\n'||$13)))
+      END) AS "previousBinding",
     EXISTS(SELECT 1 FROM "CrmConversation" s WHERE s.id=ANY($8::uuid[]) AND (s."contactId"=c."contactId"
-      OR (c.phone IS NOT NULL AND s.phone=c.phone) OR EXISTS(SELECT 1 FROM "CrmContactAlias" a JOIN "CrmContactAlias" b ON b."contactId"=a."contactId" AND b.scope=a.scope
+      OR (c.phone IS NOT NULL AND (s.phone=c.phone OR c.phone='+'||s."contactId")) OR (s.phone IS NOT NULL AND s.phone='+'||c."contactId")
+      OR EXISTS(SELECT 1 FROM "CrmContactAlias" a JOIN "CrmContactAlias" b ON b."contactId"=a."contactId" AND b.scope=a.scope
       WHERE a."conversationId"=c.id AND b."conversationId"=s.id AND a.scope=c.scope)
       OR EXISTS(SELECT 1 FROM "CrmContactAlias" a WHERE a."conversationId"=s.id AND a.scope=c.scope AND a."contactId"=c."contactId")
       OR EXISTS(SELECT 1 FROM "CrmContactAlias" a WHERE a."conversationId"=c.id AND a.scope=c.scope AND a."contactId"=s."contactId"))) AS "excludedRecipient"
@@ -56,13 +78,14 @@ async function marker(tx:CrmDb,config:MateoAutoConfig,scope:MetaScope,omit?:{mes
       AND ($6::uuid IS NULL OR m.id=$6::uuid) ORDER BY m."readSequence" DESC LIMIT 1) i ON true
     WHERE c.id=$1::uuid AND c."deletedAt" IS NULL AND c."wabaId"=$3 AND c."phoneNumberId"=$4 AND c.scope=$3||':'||$4`,
     config.conversationId,new Date(config.start).toISOString(),scope.wabaId,scope.phoneNumberId,MATEO_AUTO_MARKER,config.inboundId,
-    omit?.messageId??null,config.excluded,holdPattern,omit?.replyId??null);
+    omit?.messageId??null,config.excluded,holdPattern,omit?.replyId??null,config.previousInboundId,config.recipientSuffix,MATEO_AUTO_DRAFT);
   return row??null;
 }
 
 function exactIdentity(row:MarkerRow,config:MateoAutoConfig){
   return row.id===config.conversationId&&row.fiveScoped===true&&row.canonicalAlias===true&&row.excludedRecipient===false&&row.uniqueMarker===true&&
-    typeof row.recipient==="string"&&same(mateoAutoRecipientDigest(row.recipient,config.key),config.recipientDigest)&&validWamid(row.inboundWamid)&&
+    typeof row.recipient==="string"&&(config.recipientDigest!==null?same(mateoAutoRecipientDigest(row.recipient,config.key),config.recipientDigest):
+      config.previousInboundId!==null&&row.previousBinding===true)&&validWamid(row.inboundWamid)&&
     (!config.inboundId||row.inboundId===config.inboundId)&&row.attachment===false;
 }
 function mayReply(row:MarkerRow,config:MateoAutoConfig,now:number,welcomeRequired:boolean){

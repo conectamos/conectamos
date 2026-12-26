@@ -8,7 +8,8 @@ export const MATEO_AUTO_DRAFT_DIGEST=createHash("sha256").update(MATEO_AUTO_DRAF
 export const MATEO_AUTO_ACTOR="service:movil-ai-mateo-auto";
 export const MATEO_AUTO_NAME="Mateo · Asistente de IA";
 export type Env=Record<string,string|undefined>;
-export type MateoAutoConfig={conversationId:string;inboundId:string|null;sourceVersion:number|null;recipientDigest:string;key:string;
+export type MateoAutoConfig={conversationId:string;inboundId:string|null;sourceVersion:number|null;recipientDigest:string|null;
+  previousInboundId:string|null;recipientSuffix:string|null;key:string;
   excluded:readonly string[];start:number;expires:number;consentExpires:number;evidenceRef:string;paused:boolean};
 export type MateoAutoRequest={eventId:string;conversationRef:string;inboundMessageId:string;sourceVersion:number;requestRef:string;draft:string;draftDigest:string};
 export type MateoAutoRefs=Omit<MateoAutoRequest,"draft">;
@@ -39,14 +40,17 @@ export function readMateoAutoConfig(request:Request,env:Env):MateoAutoConfig|nul
   const conversationId=(env.MOVIL_MATEO_AUTO_CONVERSATION_ID??"").toLowerCase(),inboundId=env.MOVIL_MATEO_AUTO_INBOUND_ID?.toLowerCase()||null;
   const version=env.MOVIL_MATEO_AUTO_SOURCE_VERSION||null;
   const excluded=(env.MOVIL_PILOT_CONVERSATIONS??"").split(",").map(value=>value.trim().toLowerCase());
-  const recipientDigest=env.MOVIL_MATEO_AUTO_RECIPIENT_SHA256??"",evidenceRef=env.MOVIL_MATEO_AUTO_CONSENT_EVIDENCE_REF??"";
+  const recipientDigest=env.MOVIL_MATEO_AUTO_RECIPIENT_SHA256||null,previousInboundId=env.MOVIL_MATEO_AUTO_PREVIOUS_INBOUND_ID?.toLowerCase()||null,
+    recipientSuffix=env.MOVIL_MATEO_AUTO_RECIPIENT_SUFFIX||null,evidenceRef=env.MOVIL_MATEO_AUTO_CONSENT_EVIDENCE_REF??"";
   const start=time(env.MOVIL_MATEO_AUTO_START_AT),expires=time(env.MOVIL_MATEO_AUTO_EXPIRES_AT),consentExpires=time(env.MOVIL_MATEO_AUTO_CONSENT_EXPIRES_AT);
   if(!uuid.test(conversationId)||(inboundId!==null&&!uuid.test(inboundId))||(version!==null&&(!/^[1-9]\d{0,8}$/.test(version)||!Number.isSafeInteger(Number(version))))||
     excluded.length!==5||new Set(excluded).size!==5||excluded.some(v=>!uuid.test(v))||excluded.includes(conversationId)||
-    !/^[a-f0-9]{64}$/.test(recipientDigest)||!/^MATEO-AUTO-CONSENT-[a-f0-9]{32}$/.test(evidenceRef)||
+    !(recipientDigest!==null&&/^[a-f0-9]{64}$/.test(recipientDigest)&&previousInboundId===null&&recipientSuffix===null||
+      recipientDigest===null&&previousInboundId!==null&&uuid.test(previousInboundId)&&previousInboundId!==inboundId&&recipientSuffix!==null&&/^\d{4}$/.test(recipientSuffix))||
+    !/^MATEO-AUTO-CONSENT-[a-f0-9]{32}$/.test(evidenceRef)||
     ![start,expires,consentExpires].every(Number.isFinite)||expires<=start||consentExpires<=start||expires-start>day)
     throw invalid(503);
-  return {conversationId,inboundId,sourceVersion:version===null?null:Number(version),excluded:Object.freeze(excluded),recipientDigest,evidenceRef,key,start,expires,consentExpires,
+  return {conversationId,inboundId,sourceVersion:version===null?null:Number(version),excluded:Object.freeze(excluded),recipientDigest,previousInboundId,recipientSuffix,evidenceRef,key,start,expires,consentExpires,
     paused:env.MOVIL_MATEO_AUTO_PAUSED==="true"};
 }
 export function mateoAutoActive(config:MateoAutoConfig,now:number){
