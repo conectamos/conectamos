@@ -55,6 +55,7 @@ export type IphoneItem = IphoneFicha & {
   vencimiento: string | null;
   porRecuperar: number;
   enviado: boolean;
+  puedeEditar: boolean;
   puedeRegresar: boolean;
   puedeEliminar: boolean;
   archivado: boolean;

@@ -136,10 +136,25 @@ test("el proveedor de compra permanece visible y los pagos a proveedor y entre s
   assert.equal(sedeAlDia.saldo, 650000);
   assert.equal(sedeAlDia.porRecuperar, 0);
   assert.equal(sedeAlDia.puedeRegresar, false);
+  assert.equal(sedeAlDia.puedeEditar, true);
   assert.equal((await post(api, { accion: "regresar", id })).status, 409);
   assert.deepEqual((await db.pg.query('SELECT tipo, valor, "sedeId" FROM "CajaMovimiento" ORDER BY id')).rows, [
     { tipo: "INGRESO", valor: 1200000, sedeId: 1 }, { tipo: "EGRESO", valor: 1200000, sedeId: 2 },
   ]);
+
+  const prestamoPagadoAntes = (await db.pg.query('SELECT * FROM "PrestamoSede" WHERE id = $1', [prestamoId])).rows;
+  const cajaAntes = (await db.pg.query('SELECT * FROM "CajaMovimiento" ORDER BY id')).rows;
+  const movimientosPagadosAntes = (await db.pg.query('SELECT * FROM "MovimientoInventario" ORDER BY id')).rows;
+  assert.equal((await post(api, { ...ficha, accion: "editar", id, color: "Blanco" })).status, 200);
+  const [editadoPagado] = await items(api);
+  assert.equal(editadoPagado.color, "Blanco");
+  assert.equal(editadoPagado.saldo, 650000);
+  assert.equal(editadoPagado.porRecuperar, 0);
+  assert.deepEqual((await db.pg.query('SELECT color, "estadoFinanciero", "deboA" FROM "InventarioSede" WHERE id = $1', [filaSede.id])).rows,
+    [{ color: "Blanco", estadoFinanciero: "PAGO", deboA: null }]);
+  assert.deepEqual((await db.pg.query('SELECT * FROM "PrestamoSede" WHERE id = $1', [prestamoId])).rows, prestamoPagadoAntes);
+  assert.deepEqual((await db.pg.query('SELECT * FROM "CajaMovimiento" ORDER BY id')).rows, cajaAntes);
+  assert.deepEqual((await db.pg.query('SELECT * FROM "MovimientoInventario" ORDER BY id')).rows, movimientosPagadosAntes);
 
   assert.equal((await post(api, { ...abono, clave: "liquida-mayorista-qa", pagos: [{ id, valor: 650000 }] })).status, 200);
   const [liquidado] = await items(api);
@@ -174,6 +189,7 @@ test("regresar, editar y eliminar respetan el estado físico, las obligaciones y
   assert.equal(pagadoEnCompra.fechaDeuda, null);
   assert.equal(pagadoEnCompra.vencimiento, null);
   assert.equal(pagadoEnCompra.puedeEliminar, true);
+  assert.equal(pagadoEnCompra.puedeEditar, true);
   const { id } = pagadoEnCompra;
 
   assert.equal((await post(api, { accion: "eliminar", id })).status, 200);
@@ -181,6 +197,7 @@ test("regresar, editar y eliminar respetan el estado físico, las obligaciones y
   const [archivado] = await items(api, true);
   assert.equal(archivado.archivado, true);
   assert.equal(archivado.proveedor, proveedor.nombre);
+  assert.equal(archivado.puedeEditar, false);
   assert.equal((await post(api, { ...alta, clave: "otro-intento-imei-qa", proveedorCompraId: proveedor.id })).status, 409);
   assert.equal((await post(api, { accion: "enviar", ids: [id], sedeId: 2 })).status, 409);
   assert.equal((await post(api, { ...ficha, accion: "editar", id, color: "Blanco" })).status, 409);
@@ -195,13 +212,78 @@ test("regresar, editar y eliminar respetan el estado físico, las obligaciones y
     proveedorCompraId: proveedor.id, estadoFinanciero: "PENDIENTE", deuda: deudaCompra(),
   })).status, 200);
   const [financiado] = await items(api);
+  assert.equal(financiado.puedeEditar, true);
+  assert.equal(financiado.puedeEliminar, true);
+  const obligacionAntes = (await db.pg.query('SELECT * FROM "BodegaIphoneObligacion" WHERE "equipoId" = $1', [financiado.id])).rows;
+  assert.equal((await post(api, { accion: "eliminar", id: financiado.id })).status, 200);
+  const financiadoArchivado = (await items(api, true)).find((item) => item.id === financiado.id);
+  assert.equal(financiadoArchivado.archivado, true);
+  assert.equal(financiadoArchivado.puedeEditar, false);
+  assert.equal(financiadoArchivado.saldo, 900000);
+  assert.equal(financiadoArchivado.proveedor, proveedor.nombre);
+  assert.equal((await post(api, { accion: "restaurar", id: financiado.id })).status, 200);
+
   const envio = await post(api, { accion: "enviar", ids: [financiado.id], sedeId: 2 });
   assert.equal(envio.status, 200);
   const [prestamoId] = envio.body.prestamoIds;
   const [enSede] = await items(api);
   assert.equal(enSede.estadoFisico, "EN_SEDE");
   assert.equal(enSede.puedeRegresar, true);
+  assert.equal(enSede.puedeEditar, true);
+  assert.equal(enSede.puedeEliminar, false);
   assert.equal((await post(api, { accion: "eliminar", id: financiado.id })).status, 409);
+
+  const movimientosEnvio = (await db.pg.query('SELECT * FROM "MovimientoInventario" ORDER BY id')).rows;
+  const editarSede = {
+    ...ficha, accion: "editar", id: financiado.id, referencia: "iPhone 14 actualizado", color: "Azul", capacidad: "256 GB",
+    condicion: "CPO", bateria: 92, observaciones: "Ficha corregida en sede",
+  };
+  const otroProveedor = await post(api, { accion: "agregar-proveedor", nombre: "Otro proveedor QA" });
+  assert.equal(otroProveedor.status, 200);
+  for (const cambio of [{ costo: 100 }, { fechaIngreso: "2026-12-02" }, { proveedorCompraId: otroProveedor.body.proveedor.id }]) {
+    assert.equal((await post(api, { ...editarSede, ...cambio })).status, 409);
+  }
+
+  const tablasEdicion = ["BodegaIphoneEquipo", "PrestamoSede", "InventarioSede", "BodegaIphoneEvento"];
+  const estadoEdicion = () => Promise.all(tablasEdicion.map(async (tabla) => (await db.pg.query(`SELECT * FROM "${tabla}" ORDER BY id`)).rows));
+  const antesDeEditar = await estadoEdicion();
+  await db.pg.exec(`ALTER TABLE "InventarioSede" ADD CONSTRAINT "rechazo_edicion_qa" CHECK (color <> 'Azul')`);
+  const { editarIphone } = db.load("lib/bodega-iphone-data.ts");
+  const { leerFichaIphone } = db.load("lib/bodega-iphone-domain.ts");
+  await assert.rejects(editarIphone(financiado.id, leerFichaIphone(editarSede), { id: 1, nombre: "QA" }), { code: "23514" });
+  assert.deepEqual(await estadoEdicion(), antesDeEditar);
+  await db.pg.exec('ALTER TABLE "InventarioSede" DROP CONSTRAINT "rechazo_edicion_qa"');
+
+  assert.equal((await post(api, editarSede)).status, 200);
+  const [editadoEnSede] = await items(api);
+  assert.equal(editadoEnSede.referencia, editarSede.referencia);
+  assert.equal(editadoEnSede.color, editarSede.color);
+  assert.equal(editadoEnSede.capacidad, editarSede.capacidad);
+  assert.equal(editadoEnSede.condicion, editarSede.condicion);
+  assert.equal(editadoEnSede.bateria, editarSede.bateria);
+  assert.equal(editadoEnSede.observaciones, editarSede.observaciones);
+  assert.equal(editadoEnSede.costo, ficha.costo);
+  assert.equal(editadoEnSede.fechaIngreso, ficha.fechaIngreso);
+  assert.equal(editadoEnSede.proveedor, proveedor.nombre);
+  assert.equal(editadoEnSede.saldo, 900000);
+  assert.equal(editadoEnSede.porRecuperar, 1200000);
+  assert.deepEqual((await db.pg.query('SELECT referencia, color, costo, estado FROM "PrestamoSede" WHERE id = $1', [prestamoId])).rows,
+    [{ referencia: editarSede.referencia, color: editarSede.color, costo: ficha.costo, estado: "APROBADO" }]);
+  assert.deepEqual((await db.pg.query(`
+    SELECT referencia, color, "capacidadIphone", "condicionIphone", "bateriaIphone", costo,
+      "estadoActual", "estadoFinanciero", "deboA"
+    FROM "InventarioSede" WHERE imei = $1`, [imeiDevuelto])).rows, [{
+    referencia: editarSede.referencia, color: editarSede.color, capacidadIphone: editarSede.capacidad,
+    condicionIphone: editarSede.condicion, bateriaIphone: editarSede.bateria, costo: ficha.costo,
+    estadoActual: "BODEGA", estadoFinanciero: "DEUDA", deboA: "IPHONE ANGIE",
+  }]);
+  const [eventoEdicion] = (await db.pg.query(
+    'SELECT detalle FROM "BodegaIphoneEvento" WHERE "equipoId" = $1 AND tipo = \'EDICION\'', [financiado.id],
+  )).rows;
+  assert.deepEqual(eventoEdicion.detalle.referencia, { antes: ficha.referencia, despues: editarSede.referencia });
+  assert.deepEqual((await db.pg.query('SELECT * FROM "BodegaIphoneObligacion" WHERE "equipoId" = $1', [financiado.id])).rows, obligacionAntes);
+  assert.deepEqual((await db.pg.query('SELECT * FROM "MovimientoInventario" ORDER BY id')).rows, movimientosEnvio);
+
   const regreso = await post(api, { accion: "regresar", id: financiado.id });
   assert.equal(regreso.status, 200);
   assert.equal(regreso.body.prestamoId, prestamoId);
@@ -210,22 +292,13 @@ test("regresar, editar y eliminar respetan el estado físico, las obligaciones y
   assert.equal(devuelto.porRecuperar, 0);
   assert.equal(devuelto.proveedor, proveedor.nombre);
   assert.equal(devuelto.saldo, 900000);
-  assert.equal(devuelto.puedeEliminar, false);
-  assert.equal((await post(api, { accion: "eliminar", id: financiado.id })).status, 409);
-  assert.equal((await post(api, { ...ficha, accion: "editar", id: financiado.id, color: "Azul" })).status, 200);
-  assert.equal((await items(api))[0].color, "Azul");
+  assert.equal(devuelto.puedeEliminar, true);
+  assert.equal(devuelto.puedeEditar, true);
+  assert.equal((await post(api, { ...editarSede, color: "Blanco" })).status, 200);
+  assert.equal((await items(api))[0].color, "Blanco");
   assert.deepEqual((await db.pg.query('SELECT "estadoActual", "deboA" FROM "InventarioSede"')).rows,
     [{ estadoActual: "TRASLADO", deboA: null }]);
   assert.deepEqual((await db.pg.query('SELECT id FROM "CajaMovimiento"')).rows, []);
-
-  assert.equal((await post(api, {
-    accion: "pagar", clave: "liquida-devuelto-qa", pagos: [{ id: financiado.id, valor: 900000 }],
-    fecha: "2026-12-03", referencia: "LIQUIDA DEVUELTO QA", observaciones: "Pago del proveedor de compra",
-  })).status, 200);
-  const [alDia] = await items(api);
-  assert.equal(alDia.estadoFisico, "DEVUELTO");
-  assert.equal(alDia.saldo, 0);
-  assert.equal(alDia.puedeEliminar, true);
 
   async function consultarHistorial() {
     const respuesta = await api.GET(new Request(url + "?historial=" + financiado.id));
@@ -258,19 +331,36 @@ test("regresar, editar y eliminar respetan el estado físico, las obligaciones y
   assert.equal(devueltoArchivado.archivado, true);
   assert.equal(devueltoArchivado.estadoFisico, "DEVUELTO");
   assert.equal(devueltoArchivado.proveedor, proveedor.nombre);
+  assert.equal(devueltoArchivado.saldo, 900000);
+  assert.equal(devueltoArchivado.puedeEditar, false);
   const [eventoArchivo, ...historialTrasArchivo] = await consultarHistorial();
   assert.equal(eventoArchivo.tipo, "ARCHIVADO");
   assert.deepEqual(historialTrasArchivo, historialAntes);
   assert.deepEqual(await consultarTrazabilidad(), trazabilidadAntes);
+
+  assert.equal((await post(api, {
+    accion: "pagar", clave: "liquida-devuelto-qa", pagos: [{ id: financiado.id, valor: 900000 }],
+    fecha: "2026-12-03", referencia: "LIQUIDA DEVUELTO QA", observaciones: "Pago del proveedor de compra",
+  })).status, 200);
+  const alDia = (await items(api, true)).find((item) => item.id === financiado.id);
+  assert.equal(alDia.archivado, true);
+  assert.equal(alDia.estadoFinanciero, "CANCELADO");
+  assert.equal(alDia.saldo, 0);
+  assert.equal(alDia.pagado, 900000);
+  assert.deepEqual((await db.pg.query('SELECT * FROM "BodegaIphoneObligacion" WHERE "equipoId" = $1', [financiado.id])).rows, obligacionAntes);
+  const [eventoPago, ...historialTrasPago] = await consultarHistorial();
+  assert.equal(eventoPago.tipo, "PAGO_PROVEEDOR");
+  assert.deepEqual(historialTrasPago, [eventoArchivo, ...historialAntes]);
 
   assert.equal((await post(api, { accion: "restaurar", id: financiado.id })).status, 200);
   const [restauradoDevuelto] = await items(api);
   assert.equal(restauradoDevuelto.id, financiado.id);
   assert.equal(restauradoDevuelto.archivado, false);
   assert.equal(restauradoDevuelto.estadoFisico, "DEVUELTO");
+  assert.equal(restauradoDevuelto.puedeEditar, true);
   const [eventoRestauracion, ...historialTrasRestaurar] = await consultarHistorial();
   assert.equal(eventoRestauracion.tipo, "RESTAURADO");
-  assert.deepEqual(historialTrasRestaurar, [eventoArchivo, ...historialAntes]);
+  assert.deepEqual(historialTrasRestaurar, [eventoPago, eventoArchivo, ...historialAntes]);
   assert.deepEqual(await consultarTrazabilidad(), trazabilidadAntes);
   assert.deepEqual(await consultarBodegaPrincipal(), bodegaPrincipalAntes);
 });

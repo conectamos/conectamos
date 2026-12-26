@@ -20,7 +20,7 @@ export type WarehouseAction =
   | { type: "dispatch" | "payment"; items: IphoneItem[] };
 
 const equipmentChanges = {
-  return: { accion: "regresar", title: "Regresar a Bodega iPhone", button: "Confirmar regreso", success: "Equipo recibido en Bodega iPhone." },
+  return: { accion: "regresar", title: "Devolver a Bodega iPhone", button: "Confirmar devolución", success: "Equipo recibido en Bodega iPhone." },
   archive: { accion: "eliminar", title: "Eliminar del inventario activo", button: "Eliminar equipo", success: "Equipo retirado del inventario activo." },
   restore: { accion: "restaurar", title: "Restaurar al inventario activo", button: "Restaurar equipo", success: "Equipo restaurado al inventario activo." },
 } as const;
@@ -121,7 +121,7 @@ function CopAmountField({ label, name, initialValue, readOnly }: {
 
 function EquipmentFields({ item, today, intake = false }: { item?: IphoneItem; today: string; intake?: boolean }) {
   const [condition, setCondition] = useState(item?.condicion || "NUEVO");
-  const locked = Boolean(item?.enviado || item?.vencimiento);
+  const locked = Boolean(item && (item.enviado || item.deuda > 0 || item.vencimiento));
   const full = intake ? intakeStyles.full : undefined;
 
   return (
@@ -535,7 +535,10 @@ function EquipmentConfirmation({ type, item }: { type: EquipmentChange; item: Ip
             {item.porRecuperar > 0 ? ` por ${formatoPesos(item.porRecuperar)} COP` : ""}.</p>
         </>
       )}
-      {type === "archive" && <p>El equipo se retirará del inventario activo. Podrás consultar su historial y restaurarlo desde Equipos eliminados.</p>}
+      {type === "archive" && <>
+        <p>El equipo se retirará del inventario activo. Podrás consultar su historial y restaurarlo desde Equipos eliminados.</p>
+        {item.saldo > 0 && <p>El saldo pendiente de <strong>{formatoPesos(item.saldo)} COP</strong> con <strong>{item.proveedor || "el proveedor"}</strong> se conserva y podrás pagarlo desde Equipos eliminados.</p>}
+      </>}
       {type === "restore" && <p>El equipo volverá al inventario activo de Bodega iPhone.</p>}
     </>
   );

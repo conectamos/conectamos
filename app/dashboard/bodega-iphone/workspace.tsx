@@ -148,6 +148,21 @@ function visibleItems(items: IphoneItem[], filters: Filters, today: string) {
   );
 }
 
+function EquipmentActionButton({ label, icon, imei, tone = "neutral", disabledReason, onClick }: {
+  label: string;
+  icon: DashboardIconName;
+  imei: string;
+  tone?: "neutral" | "dark" | "success" | "danger";
+  disabledReason?: string;
+  onClick: () => void;
+}) {
+  return <button type="button" className={styles.rowAction} data-tone={tone}
+    aria-label={`${label} ${imei}${disabledReason ? `. ${disabledReason}` : ""}`} title={disabledReason || label}
+    disabled={Boolean(disabledReason)} onClick={onClick}>
+    <DashboardIcon name={icon} /><span>{label}</span>
+  </button>;
+}
+
 export default function IphoneWarehouse() {
   const [result, setResult] = useState<{ data?: WarehouseData; error?: string } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
@@ -258,11 +273,11 @@ export default function IphoneWarehouse() {
         <button type="button" className={styles.button} onClick={refresh}><DashboardIcon name="refresh" /> Reintentar</button>
       </div>}
       {data && <>
-        <WarehouseSummary items={data.items.filter((item) => !item.archivado || item.enviado)} today={data.hoy} />
+        <WarehouseSummary items={data.items.filter((item) => !item.archivado || item.enviado || item.deuda > 0)} today={data.hoy} />
         <section className={styles.inventory} aria-labelledby="iphone-inventory-title">
           <div className={styles.listHeader}>
             <SectionHeading id="iphone-inventory-title" icon="catalog" title={showArchived ? "Equipos eliminados" : "Inventario"}
-              description={showArchived ? "Consulta el historial de cada equipo o restáuralo al inventario." : "Equipos iPhone por condición, ubicación y estado de compra."} />
+              description={showArchived ? "Consulta el historial, paga saldos pendientes o restaura equipos." : "Equipos iPhone por condición, ubicación y estado de compra."} />
           </div>
           {exportError && <p className={styles.error} role="alert">{exportError}</p>}
           <FilterPanel filters={filters} items={inventory} sedes={data.sedes}
@@ -301,8 +316,6 @@ export default function IphoneWarehouse() {
                 </tr></thead>
                 <tbody>{rows.map((item) => {
                   const due = dueStatus(item, data.hoy);
-                  const canPay = !item.archivado && item.saldo > 0;
-                  const hasMoreActions = available(item) || canPay || item.puedeRegresar || item.puedeEliminar || item.archivado;
                   return <tr key={item.id} data-selected={selection.has(item.id) || undefined}>
                     {!showArchived && <td className={styles.selectionColumn}><label className={styles.checkboxControl}>
                       <input type="checkbox" checked={selection.has(item.id)} onChange={() => toggleItem(item.id)} aria-label={`Seleccionar ${item.imei}`} />
@@ -337,21 +350,25 @@ export default function IphoneWarehouse() {
                       </> : "—"}
                     </td>
                     <td><div className={styles.rowActions}>
-                      <button type="button" className={styles.detailButton} aria-label={`Ver detalle de ${item.imei}`}
-                        onClick={() => setAction({ type: "history", item })}>Ver detalle</button>
-                      {hasMoreActions && <details className={styles.rowMenu}>
-                        <summary aria-label={`Más acciones para ${item.imei}`}><DashboardIcon name="ellipsis" /></summary>
-                        <div>
-                          {available(item) && <button type="button" className={styles.textButton} aria-label={`Editar ${item.imei}`} onClick={() => setAction({ type: "edit", item })}>Editar</button>}
-                          {canPay && <button type="button" className={styles.textButton} aria-label={`Pagar al proveedor del equipo ${item.imei}`} onClick={() => setAction({ type: "payment", items: [item] })}>Pagar al proveedor</button>}
-                          {item.puedeRegresar && <button type="button" className={styles.textButton} aria-label={`Regresar a bodega ${item.imei}`}
-                            onClick={() => setAction({ type: "return", item })}>Regresar a bodega</button>}
-                          {item.puedeEliminar && <button type="button" className={styles.textButton} aria-label={`Eliminar ${item.imei}`}
-                            onClick={() => setAction({ type: "archive", item })}>Eliminar</button>}
-                          {item.archivado && <button type="button" className={styles.textButton} aria-label={`Restaurar ${item.imei}`}
-                            onClick={() => setAction({ type: "restore", item })}>Restaurar</button>}
-                        </div>
-                      </details>}
+                      {!item.archivado ? <>
+                        <EquipmentActionButton label="Editar" icon="settings" imei={item.imei}
+                          disabledReason={item.puedeEditar ? undefined : "El estado del equipo requiere conservar su ficha actual."}
+                          onClick={() => setAction({ type: "edit", item })} />
+                        <EquipmentActionButton label="Enviar a sede" icon="send" imei={item.imei} tone="dark"
+                          disabledReason={!available(item) ? "Disponible para equipos en Bodega iPhone." : data.sedes.length === 0 ? "No hay sedes disponibles." : undefined}
+                          onClick={() => setAction({ type: "dispatch", items: [item] })} />
+                        <EquipmentActionButton label="Devolver a bodega" icon="inventory" imei={item.imei} tone="success"
+                          disabledReason={item.puedeRegresar ? undefined : available(item) ? "El equipo ya está en Bodega iPhone." : "La devolución requiere un equipo disponible en sede con un envío y saldo por recuperar activos."}
+                          onClick={() => setAction({ type: "return", item })} />
+                        <EquipmentActionButton label="Eliminar" icon="close" imei={item.imei} tone="danger"
+                          disabledReason={item.puedeEliminar ? undefined : "Disponible para equipos en Bodega iPhone con el traslado cerrado."}
+                          onClick={() => setAction({ type: "archive", item })} />
+                      </> : <EquipmentActionButton label="Restaurar" icon="refresh" imei={item.imei} tone="success"
+                        onClick={() => setAction({ type: "restore", item })} />}
+                      <EquipmentActionButton label="Ver detalle" icon="document-search" imei={item.imei}
+                        onClick={() => setAction({ type: "history", item })} />
+                      {item.saldo > 0 && <EquipmentActionButton label="Pagar al proveedor" icon="wallet" imei={item.imei}
+                        onClick={() => setAction({ type: "payment", items: [item] })} />}
                     </div></td>
                   </tr>;
                 })}</tbody>

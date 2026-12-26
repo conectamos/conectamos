@@ -190,10 +190,22 @@ function consultarIphones(db: QueryDb, incluirArchivados: boolean, equipoId: num
         AND p."estado" IN ('APROBADO', 'PAGO_PENDIENTE_APROBACION', 'DEVOLUCION_PENDIENTE')
         AND i."estadoFinanciero" = 'DEUDA' AND i."deboA" = ${IPHONE_ANGIE} THEN p."costo" ELSE 0 END)::float8 AS "porRecuperar",
       e."archivado", h.enviado,
-      NOT e."archivado" AND CASE
-        WHEN t."estado" = 'DEVUELTO' THEN COALESCE(o."valor" - a."pagado", 0) <= 0 AND NOT h.activo
-        ELSE o."equipoId" IS NULL AND NOT h.enviado
-      END AS "puedeEliminar",
+      NOT e."archivado" AND NOT h.activo AS "puedeEliminar",
+      NOT e."archivado" AND (
+        NOT h.activo OR COALESCE(
+          p."imei" = e."imei" AND (
+            (t."estado" = 'PENDIENTE' AND p."estado" = 'PENDIENTE' AND t."inventarioSedeId" IS NULL)
+            OR (
+              t."estado" = 'RECIBIDO' AND i."imei" = e."imei" AND i."sedeId" = p."sedeDestinoId"
+              AND i."inventarioPrincipalId" IS NULL AND i."estadoActual" = 'BODEGA' AND (
+                (p."estado" IN ('APROBADO', 'PAGO_PENDIENTE_APROBACION')
+                  AND i."estadoFinanciero" = 'DEUDA' AND i."deboA" = ${IPHONE_ANGIE})
+                OR (p."estado" = 'PAGADO' AND i."estadoFinanciero" = 'PAGO' AND i."deboA" IS NULL)
+              )
+            )
+          ), false
+        )
+      ) AS "puedeEditar",
       NOT e."archivado" AND COALESCE(
         t."estado" = 'RECIBIDO' AND (
           (p."estado" = 'APROBADO' AND i."estadoActual" = 'BODEGA')
@@ -252,28 +264,36 @@ export async function historialIphone(id: number): Promise<IphoneEvento[]> {
 
 export async function editarIphone(id: number, ficha: IphoneFicha, actor: IphoneActor, proveedorCompraId?: number) {
   return prisma.$transaction(async (tx) => {
-    const [actual] = await tx.$queryRaw<(IphoneFicha & { archivado: boolean; proveedorCompraId: number | null })[]>`
+    const [actual] = await tx.$queryRaw<(IphoneFicha & { archivado: boolean })[]>`
       SELECT "referencia", "capacidad", "condicion", "bateria", "color", "costo"::float8 AS costo,
-        to_char("fechaIngreso", 'YYYY-MM-DD') AS "fechaIngreso", "observaciones", "archivado", "proveedorCompraId"
-      FROM "BodegaIphoneEquipo" WHERE "id" = ${id} FOR UPDATE
+        to_char("fechaIngreso", 'YYYY-MM-DD') AS "fechaIngreso", "observaciones", "archivado"
+      FROM "BodegaIphoneEquipo" WHERE "id" = ${id} FOR NO KEY UPDATE
     `;
     if (!actual) throw new IphoneError("Equipo no encontrado.", 404);
     if (actual.archivado) throw new IphoneError("Restaura el equipo para editarlo.", 409);
-    const [bloqueos] = await tx.$queryRaw<{ activo: boolean; enviado: boolean; proveedorObligacionId: number | null }[]>`
-      SELECT EXISTS (
-        SELECT 1 FROM "BodegaIphoneTraslado" WHERE "equipoId" = ${id} AND "estado" IN ('PENDIENTE', 'RECIBIDO')
-      ) AS activo, EXISTS (
-        SELECT 1 FROM "BodegaIphoneTraslado" WHERE "equipoId" = ${id}
-      ) AS enviado, (
-        SELECT "proveedorId" FROM "BodegaIphoneObligacion" WHERE "equipoId" = ${id}
-      ) AS "proveedorObligacionId"
+
+    const [envio] = await tx.$queryRaw<IphoneTraslado[]>`
+      SELECT "id", "equipoId", "prestamoId", "inventarioSedeId", "estado"
+      FROM "BodegaIphoneTraslado"
+      WHERE "equipoId" = ${id} AND "estado" IN ('PENDIENTE', 'RECIBIDO')
     `;
-    if (bloqueos.activo) throw new IphoneError("El equipo tiene un envío activo. Actualiza la lista para revisar su estado.", 409);
-    if ((bloqueos.enviado || bloqueos.proveedorObligacionId !== null) &&
+    // El inventario se bloquea antes del préstamo, igual que en el cobro de sede.
+    // Esta fila también es el punto de sincronización con la venta del IMEI.
+    if (envio?.inventarioSedeId != null) {
+      await tx.$queryRaw`SELECT id FROM "InventarioSede" WHERE id = ${envio.inventarioSedeId} FOR UPDATE`;
+    }
+    const prestamo = envio ? (await tx.$queryRaw<{ estado: string }[]>`
+      SELECT "estado" FROM "PrestamoSede" WHERE id = ${envio.prestamoId} FOR NO KEY UPDATE
+    `)[0] : null;
+    const [equipo] = await consultarIphones(tx, false, id);
+    if (!equipo?.puedeEditar) {
+      throw new IphoneError("El equipo no está disponible para editar. Revisa su venta, envío o devolución.", 409);
+    }
+    if ((equipo.enviado || equipo.deuda > 0) &&
       (actual.costo !== ficha.costo || actual.fechaIngreso !== ficha.fechaIngreso)) {
       throw new IphoneError("El costo y la fecha de ingreso están vinculados a una obligación o a un envío.", 409);
     }
-    const proveedorRegistradoId = actual.proveedorCompraId ?? bloqueos.proveedorObligacionId;
+    const proveedorRegistradoId = equipo.proveedorId;
     if (proveedorCompraId !== undefined && proveedorRegistradoId !== null && proveedorCompraId !== proveedorRegistradoId) {
       throw new IphoneError("El equipo ya tiene un proveedor de compra registrado.", 409);
     }
@@ -293,7 +313,26 @@ export async function editarIphone(id: number, ficha: IphoneFicha, actor: Iphone
         "proveedorCompra" = COALESCE(${proveedor?.nombre ?? null}::text, "proveedorCompra")
       WHERE "id" = ${id}
     `;
-    await agregarEventoIphone(tx, id, "EDICION", actor, cambios);
+
+    if (envio?.inventarioSedeId != null &&
+      (cambios.referencia || cambios.color || cambios.capacidad || cambios.condicion || cambios.bateria)) {
+      await tx.$executeRaw`
+        UPDATE "InventarioSede"
+        SET referencia = ${ficha.referencia}, color = ${ficha.color},
+          "capacidadIphone" = ${ficha.capacidad}, "condicionIphone" = ${ficha.condicion},
+          "bateriaIphone" = ${ficha.bateria}::smallint, "updatedAt" = CURRENT_TIMESTAMP
+        WHERE id = ${envio.inventarioSedeId}
+      `;
+    }
+    if (envio && prestamo && prestamo.estado !== "PAGADO" && (cambios.referencia || cambios.color)) {
+      await tx.prestamoSede.update({
+        where: { id: envio.prestamoId }, data: { referencia: ficha.referencia, color: ficha.color },
+      });
+    }
+    await agregarEventoIphone(tx, id, "EDICION", actor, {
+      ...cambios,
+      ...(envio ? { prestamoId: envio.prestamoId, inventarioSedeId: envio.inventarioSedeId } : {}),
+    });
     return { ok: true };
   });
 }

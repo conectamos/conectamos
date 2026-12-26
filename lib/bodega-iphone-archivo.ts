@@ -11,7 +11,7 @@ async function actualizarArchivoIphone(id: number, actor: IphoneActor, archivado
     if (equipo.archivado === archivado) return { ok: true, archivado };
 
     if (archivado && !(await puedeArchivarIphone(tx, id))) {
-      throw new IphoneError("Solo puedes retirar equipos sin obligaciones ni traslados, o equipos devueltos sin deuda con el proveedor ni envíos activos.", 409);
+      throw new IphoneError("El equipo debe estar en Bodega iPhone sin envíos activos para poder retirarlo.", 409);
     }
 
     await tx.$executeRaw`

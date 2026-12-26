@@ -76,12 +76,16 @@ test("el envío masivo ingresa directamente a la sede y conserva la obligación 
     SELECT 'VTA-QA', imei, 22, "sedeId", id FROM "InventarioSede" WHERE imei = '012345678900002';
     UPDATE "InventarioSede" SET "estadoActual" = 'VENDIDO', origen = 'VENTA' WHERE imei = '012345678900002';
   `);
-  const { listarIphones } = load("lib/bodega-iphone-data.ts");
+  const { listarIphones, editarIphone } = load("lib/bodega-iphone-data.ts");
   const vendido = (await listarIphones()).find(item => item.imei === "012345678900002");
   assert.equal(vendido.estadoFisico, "VENDIDO");
   assert.equal(vendido.estadoFinanciero, "PENDIENTE");
   assert.equal(vendido.saldo, 950000);
   assert.equal(vendido.porRecuperar, 1200000);
+  assert.equal(vendido.puedeEditar, false);
+  assert.equal(vendido.puedeEliminar, false);
+  await assert.rejects(editarIphone(vendido.id, { ...vendido, color: "Blanco" }, iphoneAdmin), { status: 409 });
+  assert.equal((await listarIphones()).find(item => item.id === vendido.id).color, vendido.color);
   const [venta] = await consultar(pg, `SELECT usuario, detalle FROM "BodegaIphoneEvento" WHERE tipo = 'VENTA'`);
   assert.equal(venta.usuario, "Vendedora QA");
   assert.equal(venta.detalle.venta, "VTA-QA");
@@ -105,6 +109,16 @@ test("los envíos pendientes legados se pueden procesar y la devolución y reenv
   }
   const pendiente = await pendienteLegado(1);
   const rechazado = await pendienteLegado(2);
+  const { listarIphones, editarIphone } = load("lib/bodega-iphone-data.ts");
+  const equipoPendiente = (await listarIphones()).find(item => item.id === 1);
+  assert.equal(equipoPendiente.estadoFisico, "PENDIENTE_RECEPCION");
+  assert.equal(equipoPendiente.puedeEditar, true);
+  const correccionLegado = { referencia: "iPhone 15 QA", capacidad: "512 GB", condicion: "USADO", bateria: 96,
+    color: "Negro", costo: 1800000, fechaIngreso: "2026-12-01", observaciones: "Corrección antes de recibir" };
+  await editarIphone(1, correccionLegado, iphoneAdmin);
+  assert.deepEqual(await consultar(pg, 'SELECT referencia, color, costo, estado FROM "PrestamoSede" WHERE id = $1', [pendiente]),
+    [{ referencia: correccionLegado.referencia, color: correccionLegado.color, costo: correccionLegado.costo, estado: "PENDIENTE" }]);
+  assert.deepEqual(await consultar(pg, 'SELECT id FROM "InventarioSede"'), []);
   const { GET: alertas } = load("app/api/prestamos/pendientes-destino/route.ts", iphoneOperadorSede);
   const avisosLegados = await (await alertas()).json();
   assert.equal(avisosLegados.total, 2);
@@ -112,9 +126,18 @@ test("los envíos pendientes legados se pueden procesar y la devolución y reenv
   assert.equal((await accion(base, "aprobar", rolBodega, { id: pendiente })).status, 403);
   assert.equal((await accion(base, "aprobar", otraSede, { id: pendiente })).status, 403);
   assert.equal((await accion(base, "aprobar", iphoneOperadorSede, { id: pendiente })).status, 200);
+  assert.deepEqual(await consultar(pg, `SELECT referencia, color, "capacidadIphone", "condicionIphone", "bateriaIphone", costo,
+    "estadoActual", "estadoFinanciero", "deboA" FROM "InventarioSede" WHERE imei = $1`, [equipoPendiente.imei]), [{
+    referencia: correccionLegado.referencia, color: correccionLegado.color, capacidadIphone: correccionLegado.capacidad,
+    condicionIphone: correccionLegado.condicion, bateriaIphone: correccionLegado.bateria, costo: correccionLegado.costo,
+    estadoActual: "BODEGA", estadoFinanciero: "DEUDA", deboA: "IPHONE ANGIE",
+  }]);
   assert.equal((await accion(base, "cerrar-pendiente", iphoneOperadorSede, { id: rechazado, accion: "RECHAZADO" })).status, 200);
   const recibido = await enviar();
   assert.equal((await accion(base, "solicitar-devolucion", iphoneOperadorSede, { id: recibido })).status, 200);
+  const pendienteDevolucion = (await listarIphones()).find(item => item.id === 2);
+  assert.equal(pendienteDevolucion.puedeEditar, false);
+  await assert.rejects(editarIphone(2, { ...pendienteDevolucion, color: "Blanco" }, iphoneAdmin), { status: 409 });
   assert.equal((await accion(base, "devolver", rolBodega, { id: recibido })).status, 403);
   assert.equal((await accion(base, "rechazar-devolucion", iphoneAdmin, { id: recibido })).status, 200);
   assert.equal((await accion(base, "solicitar-devolucion", iphoneOperadorSede, { id: recibido })).status, 200);

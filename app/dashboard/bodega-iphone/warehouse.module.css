@@ -191,14 +191,32 @@
 .badge[data-condition="ACTIVO"] { background: #edf4ff; color: #23426b; }
 .badge[data-payment="ABONO_PARCIAL"], .badge[data-due="proxima"] { background: #fff2df; color: #9a3412; }
 .badge[data-payment="PENDIENTE"], .badge[data-due="vencida"] { background: #fef2f2; color: #991b1b; }
-.rowActions { display: flex; align-items: flex-start; gap: 4px; }
-.detailButton, .rowMenu summary { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
-.detailButton { white-space: nowrap; border: 1px solid #f3cbd0; border-radius: 8px; padding: 6px 9px; background: white; color: #a7131c; font-weight: 700; }
-.detailButton:hover, .rowMenu summary:hover { background: #fff2f3; }
-.rowMenu summary { width: 30px; list-style: none; border-radius: 8px; color: #526176; }
-.rowMenu summary::-webkit-details-marker { display: none; }
-.rowMenu summary svg { width: 17px; height: 17px; }
-.rowMenu > div { display: grid; justify-items: start; }
+.rowActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 252px; gap: 6px; }
+.rowAction {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: white;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: left;
+}
+.rowAction svg { width: 18px; height: 18px; flex-shrink: 0; }
+.rowAction span { min-width: 0; overflow-wrap: anywhere; }
+.rowAction:hover:not(:disabled) { background: #f5f7fa; }
+.rowAction[data-tone="dark"] { background: #11161d; color: white; border-color: #11161d; }
+.rowAction[data-tone="dark"]:hover:not(:disabled) { background: #2d3746; }
+.rowAction[data-tone="success"] { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+.rowAction[data-tone="success"]:hover:not(:disabled) { background: #d1fae5; }
+.rowAction[data-tone="danger"] { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
+.rowAction[data-tone="danger"]:hover:not(:disabled) { background: #fee2e2; }
 .pagination { padding: 12px 18px; font-size: 13px; }
 .pageControls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
