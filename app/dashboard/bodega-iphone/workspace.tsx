@@ -30,6 +30,7 @@ function SectionHeading({ icon, title, description, id }: {
 
 function WarehouseSummary({ items, today }: { items: IphoneItem[]; today: string }) {
   const stock = items.filter(available);
+  const inBranches = items.filter((item) => item.estadoFisico === "EN_SEDE" && sedeDestinoActual(item) !== null);
   const pending = items.filter((item) => item.saldo > 0);
   const overdue = pending.filter((item) => dueStatus(item, today) === "vencida");
   const dueSoon = pending.filter((item) => dueStatus(item, today) === "proxima");
@@ -65,9 +66,9 @@ function WarehouseSummary({ items, today }: { items: IphoneItem[]; today: string
         </dl>
       </article>
       <article>
-        <SectionHeading icon="store" title="Envíos a sedes" description="Despachos y saldos por cobrar" />
+        <SectionHeading icon="store" title="Envíos a sedes" description="Equipos actualmente en sede y saldos por cobrar" />
         <dl className={styles.shipmentTotals}>
-          <div><dt><DashboardIcon name="send" /> Equipos enviados</dt><dd>{formatoNumero(items.filter((item) => item.enviado).length)}</dd></div>
+          <div><dt><DashboardIcon name="send" /> Equipos enviados</dt><dd>{formatoNumero(inBranches.length)}</dd></div>
           <div><dt><DashboardIcon name="receivable" /> Por recuperar de las sedes</dt><dd>{formatoPesos(sum(items, "porRecuperar"))}</dd></div>
         </dl>
         <p className={styles.shipmentNote}>iPhone Angie · El cobro a la sede se activa al confirmar el envío.</p>
