@@ -13,6 +13,7 @@ import { CRM_ADVISOR_WELCOME_TEXT, renderCrmQuickReply } from "./crm-quick-repli
 import { createMarketingMetaAdapter } from "./marketing-meta";
 import { isPilotActor, requirePilotActor, PILOT_ACTOR_KEY } from "./crm-pilot-auth";
 import { assertPilotMaySend } from "./crm-pilot-inbound";
+import { MATEO_AUTO_ACTOR,MATEO_AUTO_DRAFT,MATEO_AUTO_NAME } from "./mateo-auto-contract";
 
 // Ported from FINSERPAY Attention: explicit SQL scopes, transaction revalidation,
 // append-only audit, request ledger and leased provider outbox. No financial joins.
@@ -855,6 +856,21 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
       }
       for(const echo of events.echoes||[]){if(await wasDeleted(echo.id))continue;const [existing]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmMessage" WHERE scope=$1 AND wamid=$2`,scope,echo.id);if(existing)continue;
         const [reply]=await tx.$queryRawUnsafe<ReplyRow[]>(`SELECT * FROM "CrmReply" WHERE "phoneNumberId"=$1 AND wamid=$2`,s.phoneNumberId,echo.id);if(reply){await accepted(tx,await systemReply(tx,reply.id),echo.id);continue;}
+        if(echo.type==="text"&&echo.text===MATEO_AUTO_DRAFT&&!echo.media){
+          // Reconcile only an exact Mateo automatic reply that already crossed its durable preflight.
+          const candidates=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT r.id FROM "CrmReply" r JOIN "CrmMessage" m ON m.id=r."messageId"
+            WHERE r."actorKey"=$1 AND r."authorName"=$2 AND r.text=$3 AND r."wabaId"=$4 AND r."phoneNumberId"=$5
+            AND r."contactId"=$6 AND r.fingerprint LIKE 'mateo-auto:%' AND r.wamid IS NULL AND r."sendStartedAt" IS NOT NULL
+            AND r.status IN ('sending','uncertain') AND m.scope=$7 AND m.direction='outbound' AND m.text=$3
+            AND ($8::text IS NULL OR r."replyToWamid"=$8) LIMIT 2`,MATEO_AUTO_ACTOR,MATEO_AUTO_NAME,MATEO_AUTO_DRAFT,s.wabaId,s.phoneNumberId,echo.to,scope,echo.replyToId??null);
+          if(candidates.length===1){
+            const own=await systemReply(tx,candidates[0].id),sent=own.sendStartedAt?new Date(own.sendStartedAt).getTime():NaN,at=new Date(echo.timestamp).getTime();
+            if(Number.isFinite(sent)&&Number.isFinite(at)&&Math.floor(at/1000)>=Math.floor(sent/1000)&&at<=now().getTime()+300000){
+              if(!own.wamid&&echo.replyToId===own.replyToWamid&&own.status!=="failed"){await accepted(tx,own,echo.id);echoed++;continue;}
+              if(own.wamid===echo.id||(!own.wamid&&!echo.replyToId))continue; // no context: await the verified provider receipt/status
+            }
+          }
+        }
         const {id}=await contact({...echo,from:echo.to,name:null}),at=new Date(echo.timestamp);if(!Number.isFinite(at.getTime()))throw new CrmError("Fecha de mensaje inválida.");
         const attachment=echo.media?{kind:echo.type,mediaId:echo.media.id,mimeType:echo.media.mimeType,fileName:echo.media.fileName||null,sha256:echo.media.sha256}:null;
         await tx.$queryRawUnsafe(`INSERT INTO "CrmMessage"("conversationId",scope,wamid,direction,text,author,"sentAt",attachment,"replyToWamid") VALUES($1::uuid,$2,$3,'outbound',$4,'WhatsApp Business',$5::timestamptz,$6::jsonb,$7) RETURNING id`,id,scope,echo.id,crmText(echo.text||echo.media?.caption||'',16000,true),at,attachment?JSON.stringify(attachment):null,echo.replyToId?strictWamid(echo.replyToId):null);
