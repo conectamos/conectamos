@@ -12,3 +12,18 @@ test('read-only official encryption status exposes only public key fingerprint a
     assert.throws(() => parseFixtureEncryptionState({ data: [{ business_public_key: 'bad', business_public_key_signature_status: 'VALID' }] }), /UNVERIFIED/);
     assert.throws(() => parseFixtureEncryptionState({ data: [{}, {}] }), /UNVERIFIED/);
 });
+
+test('Meta exact empty MISMATCH record is empty; ambiguous representations stay blocked',()=>{
+ const row={business_public_key:'',business_public_key_signature_status:'MISMATCH'}
+ assert.deepEqual(parseFixtureEncryptionState({data:[row]}),{keyPresent:false,signatureValid:false,spkiSha256:null})
+ const ambiguous=[
+  {data:[{...row,business_public_key:' '}]},
+  {data:[{...row,business_public_key:'\n'}]},
+  {data:[{...row,business_public_key:null}]},
+  {data:[{business_public_key_signature_status:'MISMATCH'}]},
+  {data:[{...row,business_public_key_signature_status:'VALID'}]},
+  {data:[{business_public_key:''}]},
+  {data:[row,row]},
+ ]
+ for(const response of ambiguous)assert.throws(()=>parseFixtureEncryptionState(response),/UNVERIFIED/)
+})

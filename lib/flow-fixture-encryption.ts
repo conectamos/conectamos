@@ -4,7 +4,13 @@ export function parseFixtureEncryptionState(raw:unknown){
  if(!value||!Array.isArray(value.data)||value.data.length>1)throw new Error('FLOW_FIXTURE_ENCRYPTION_UNVERIFIED')
  if(value.data.length===0)return {keyPresent:false,signatureValid:false,spkiSha256:null}
  const row=value.data[0]
- if(!row||Object.getPrototypeOf(row)!==Object.prototype||typeof row.business_public_key!=='string'||
+ if(!row||Object.getPrototypeOf(row)!==Object.prototype)throw new Error('FLOW_FIXTURE_ENCRYPTION_UNVERIFIED')
+ // Meta represents an unregistered key on this line as exactly empty + MISMATCH.
+ // No coercion, whitespace normalization, or inference from status alone.
+ if(Object.hasOwn(row,'business_public_key')&&Object.hasOwn(row,'business_public_key_signature_status')&&
+   row.business_public_key===''&&row.business_public_key_signature_status==='MISMATCH')
+   return {keyPresent:false,signatureValid:false,spkiSha256:null}
+ if(typeof row.business_public_key!=='string'||
    row.business_public_key.length>16_000||!/^-----BEGIN PUBLIC KEY-----[\r\n][A-Za-z0-9+\/=\r\n]+-----END PUBLIC KEY-----[\r\n]*$/.test(row.business_public_key)||
    typeof row.business_public_key_signature_status!=='string')throw new Error('FLOW_FIXTURE_ENCRYPTION_UNVERIFIED')
  const publicKey=createPublicKey(row.business_public_key)
@@ -33,12 +39,13 @@ export function describeFixtureEncryptionShape(raw:unknown){
  if(!row||typeof row!=='object'||Array.isArray(row))return {data:'array',rows:'one',row:'non-object'} as const
  const key=row.business_public_key
  const keyShape=!Object.hasOwn(row,'business_public_key')?'missing':key===null?'null':typeof key!=='string'?'non-string':
-  key.trim()===''?'empty':key.startsWith('-----BEGIN PUBLIC KEY-----')?'public-pem-like':'other-string'
+  key===''?'empty':key.startsWith('-----BEGIN PUBLIC KEY-----')?'public-pem-like':'other-string'
  const signature=row.business_public_key_signature_status
  const signatureShape=!Object.hasOwn(row,'business_public_key_signature_status')?'missing':signature===null?'null':typeof signature!=='string'?'non-string':
   signature==='VALID'?'VALID':signature==='MISMATCH'?'MISMATCH':signature.trim()===''?'empty':'other-string'
  return {data:'array',rows:'one',row:'object',keyShape,signatureShape} as const
 }
 export class FixtureEncryptionReadError extends Error{
- constructor(readonly diagnostic:EncryptionReadDiagnostic){super('FLOW_FIXTURE_ENCRYPTION_READ_HELD');this.name='FixtureEncryptionReadError'}
+ readonly diagnostic:EncryptionReadDiagnostic
+ constructor(diagnostic:EncryptionReadDiagnostic){super('FLOW_FIXTURE_ENCRYPTION_READ_HELD');this.name='FixtureEncryptionReadError';this.diagnostic=diagnostic}
 }

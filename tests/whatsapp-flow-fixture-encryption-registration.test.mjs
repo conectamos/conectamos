@@ -32,7 +32,7 @@ const env={
  CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_REGISTER_SPKI_SHA256:spkiSha256,CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_REGISTER_APPROVAL_DIGEST:registrationApprovalDigest
 }
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}})
-async function scenario({key=false,keyStatus='VALID',concurrent=false,uncertain=false,flowStatus='DRAFT',envOverride={}}={}){
+async function scenario({key=false,keyStatus='VALID',concurrent=false,uncertain=false,flowStatus='DRAFT',envOverride={},absentRows=[]}={}){
  const db=new PGlite(),cfg={...env,...envOverride}
  await db.exec(readFileSync(new URL('../scripts/whatsapp-flow-fixture/flow-fixture-schema.sql',import.meta.url),'utf8'))
  const store=createPgFixtureEncryptionRegistrationStore({query:async(sql,values)=>{const r=await db.query(sql,values);return {rows:r.rows,rowCount:r.rows.length||r.affectedRows||0}}})
@@ -49,7 +49,7 @@ async function scenario({key=false,keyStatus='VALID',concurrent=false,uncertain=
   if(init.method==='GET'){
    reads++
    if(concurrent&&reads>=2)key=true
-   return json({data:key?[{business_public_key:publicKeyPem,business_public_key_signature_status:keyStatus}]:[]})
+   return json({data:key?[{business_public_key:publicKeyPem,business_public_key_signature_status:keyStatus}]:absentRows})
   }
   assert.equal(init.method,'POST');posts++
   assert.ok(init.body instanceof FormData)
@@ -102,4 +102,27 @@ test('draft status, independent flags, fingerprint, and public-key-only validati
   await assert.rejects(invalid.service.register({...input,publicKeyPem:privateKey.export({type:'pkcs8',format:'pem'}).toString()}),/BLOCKED/)
   assert.equal(invalid.counts().posts,0)
  }finally{await invalid.db.close()}
+})
+
+test('exact Meta empty MISMATCH permits one guarded registration, while a later existing MISMATCH key blocks',async()=>{
+ const absentRows=[{business_public_key:'',business_public_key_signature_status:'MISMATCH'}]
+ const s=await scenario({absentRows})
+ try{
+  assert.deepEqual(await s.service.register(input),{status:'verified',keyPresent:true,signatureValid:true,spkiSha256})
+  assert.equal(s.counts().posts,1)
+  assert.equal((await s.service.register(input)).status,'existing-blocked')
+  assert.equal(s.counts().posts,1)
+ }finally{await s.db.close()}
+ const competing=await scenario({absentRows,concurrent:true,keyStatus:'MISMATCH'})
+ try{
+  assert.equal((await competing.service.register(input)).status,'uncertain')
+  assert.equal(competing.counts().posts,0)
+  assert.equal((await competing.db.query('SELECT state FROM movil_flow_fixture.encryption_registration')).rows[0].state,'uncertain')
+ }finally{await competing.db.close()}
+ const ambiguous=await scenario({absentRows:[{business_public_key:' ',business_public_key_signature_status:'MISMATCH'}]})
+ try{
+  await assert.rejects(ambiguous.service.register(input),/HELD/)
+  assert.equal(ambiguous.counts().posts,0)
+  assert.equal((await ambiguous.db.query('SELECT count(*)::int AS count FROM movil_flow_fixture.encryption_registration')).rows[0].count,0)
+ }finally{await ambiguous.db.close()}
 })
