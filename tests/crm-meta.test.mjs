@@ -13,7 +13,7 @@ function load(name) {
   const code = ts.transpileModule(readFileSync(new URL(`../lib/${name}.ts`, import.meta.url), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  new Function("require", "exports", "console", code)(id => id === "server-only" || id === "@/lib/auth" || id === "@/lib/access-control" ? {} : id.startsWith("./crm-") ? load(id.slice(2)) : nativeRequire(id), exports, {warn() {}, error() {}});
+  new Function("require", "exports", "console", code)(id => id === "server-only" || id === "@/lib/auth" || id === "@/lib/access-control" ? {} : (id.startsWith("./crm-") || id.startsWith("./flow-fixture")) ? load(id.slice(2)) : nativeRequire(id), exports, {warn() {}, error() {}});
   return exports;
 }
 const { createMetaAttentionAdapter, getMetaAttentionScope, validateMetaAttentionMedia } = load("crm-meta");

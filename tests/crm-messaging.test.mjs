@@ -7,7 +7,7 @@ import ts from "typescript";
 const nativeRequire=createRequire(import.meta.url),cache=new Map();
 function load(name){if(cache.has(name))return cache.get(name);const exports={};cache.set(name,exports);
   const code=ts.transpileModule(readFileSync(new URL(`../lib/${name}.ts`,import.meta.url),"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-  new Function("require","exports","console",code)(id=>id==="server-only"||id==="@/lib/auth"||id==="@/lib/access-control"?{}:id.startsWith("./crm-")?load(id.slice(2)):nativeRequire(id),exports,{warn(){}});return exports;}
+  new Function("require","exports","console",code)(id=>id==="server-only"||id==="@/lib/auth"||id==="@/lib/access-control"?{}:(id.startsWith("./crm-")||id.startsWith("./flow-fixture"))?load(id.slice(2)):nativeRequire(id),exports,{warn(){}});return exports;}
 const {createCrmMessaging}=load("crm-messaging"),{CrmError}=load("crm-core"),{AttentionMetaError}=load("crm-meta");
 const {crmSignedText}=load("crm-signature");
 const requestId="00000000-0000-4000-8000-000000000001",conversationId="00000000-0000-4000-8000-000000000002",scope={phoneNumberId:"100000000001",wabaId:"200000000002"};

@@ -6,6 +6,7 @@ import { crmGroupsStore } from "@/lib/crm-groups-storage";
 import { configuredFinancialRuntime } from "@/lib/crm-financial-server-runtime";
 import { configuredFinancialNativeReuseRuntime } from "@/lib/crm-financial-native-reuse-runtime";
 import { financialWebhookBatch,financialButtonCandidate,ingestNativeReuseBatch } from "@/lib/crm-financial-webhook";
+import {ingestConfiguredFlowFixture} from "@/lib/flow-fixture-server-runtime";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
@@ -36,6 +37,9 @@ export async function POST(request: Request) {
       const groups = parseCrmGroupWebhook(raw, config.scope);
       if (groups.messages.length || groups.statuses.length || groups.availability.length) await crmGroupsStore.ingest(groups);
     }
+    // The ordinary CRM and groups path above remains unchanged. No new public
+    // send endpoint. The isolated fixture independently authenticates raw bytes.
+    await ingestConfiguredFlowFixture(raw,signature);
     return crmJson({ ok: true });
   } catch (error) { return crmHttpError(error); }
 }

@@ -1,5 +1,8 @@
 // Adapted from the existing FINSERPAY Meta transport, isolated for CONECTAMOS.
 import "server-only";
+import {parseFixtureEncryptionState} from "./flow-fixture-encryption";
+import {registrationScope,validateEncryptionRegistrationPublicKey,type EncryptionRegistrationInput} from "./flow-fixture-encryption-registration";
+import {readFixtureConfiguration,validateInteractiveFlow,validateProtectedLinkText,redactFixtureLink} from "./flow-fixture";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { compileMetaTemplate, readMetaManualTemplate, type MetaManualTemplate, type MetaTemplateSnapshot } from "./crm-meta-templates";
 import { readAttentionSticker } from "./crm-meta-sticker";
@@ -165,7 +168,7 @@ function sendReceipt(result: Dict, to: string): MetaSendReceipt {
 function safeText(value: unknown, max: number): string | undefined {
   if (typeof value !== "string" || !value.trim() || value.length > max) return undefined;
   // Best effort display redaction, not a guarantee that arbitrary text contains no secret.
-  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+  return redactFixtureLink(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
     .replace(/\b(bearer\s+)[A-Za-z0-9._~+\/-]+=*/gi, "$1[oculto]")
     .replace(/\b((?:api[-_ ]?key|contrase[ñn]a|password|otp|pin|c[oó]digo(?: de (?:verificaci[oó]n|seguridad|acceso))?)\s*[:=]?\s*)[^\s,;]{3,}/gi, "$1[oculto]")
     .replace(/\b(?:\d[ -]?){13,19}\b/g, "[dato protegido]");
@@ -630,6 +633,67 @@ export function createMetaAttentionAdapter(options: Options = {}) {
       fail("INVALID_FINANCIAL_CHALLENGE","El acto financiero no coincide con los botones nativos autorizados.");
     return send(input,{type:"interactive",interactive:{type:"button",body:{text},action:{buttons:[{type:"reply",reply:{id:yes.id,title:yes.title}},{type:"reply",reply:{id:no.id,title:no.title}}]}}},beforeSend);
   }
+  // Dedicated fixture lane. Gate and test number are required at the only transport entry.
+  // The caller must first durably reserve its exact fixture attempt through createFixtureService.
+  /** Exact read-only scope, independent of the two fixture send flags. */
+  async function readFixtureEncryptionStatus() {
+    const cfg=config();
+    if(env.CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_READ_ENABLED!=="true"||
+       env.CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_READ_APPROVED!=="true"||
+       env.CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_PHONE_NUMBER_ID!==cfg.phoneNumberId||
+       env.CRM_WHATSAPP_FLOW_FIXTURE_EXPECTED_WABA_ID!==cfg.wabaId||env.CRM_WHATSAPP_FLOW_FIXTURE_EXPECTED_PHONE_NUMBER_ID!==cfg.phoneNumberId)
+      fail("FLOW_FIXTURE_ENCRYPTION_READ_BLOCKED","Consulta de cifrado no autorizada.",403);
+    await verifyConnection();
+    if(!sameConfig(cfg,config()))fail("META_SCOPE_CONFIG","Cambió la configuración de la línea.",503);
+    const result=await graph(`${cfg.phoneNumberId}/whatsapp_business_encryption`,{});
+    return parseFixtureEncryptionState(result);
+  }
+  /** Explicit registration only for the approved empty phone key and exact draft Flow. */
+  async function registerFixtureEncryptionPublicKey(input:EncryptionRegistrationInput,beforePost:BeforeSend) {
+    const cfg=config(),scope=registrationScope(env);
+    if(scope.waba!==cfg.wabaId||scope.phone!==cfg.phoneNumberId||typeof beforePost!=="function")
+      fail("FLOW_FIXTURE_ENCRYPTION_REGISTER_BLOCKED","Registro de cifrado no autorizado.",403);
+    const key=validateEncryptionRegistrationPublicKey(input,scope);
+    await verifyConnection();
+    // Authenticate that the exact approved draft belongs to this WABA.
+    let after="",matched=false,complete=false;const seen=new Set<string>();
+    for(let page=0;page<10;page++){
+      const result=await graph(`${cfg.wabaId}/flows`,{fields:"id,status",limit:"100",...(after?{after}:{})});
+      const matches=list(result.data).map(dict).filter(item=>item.id===scope.flow);
+      if(matches.length>1||matches.some(item=>item.status!=="DRAFT"))fail("FLOW_FIXTURE_ENCRYPTION_REGISTER_BLOCKED","Flow de prueba no acreditado.",403);
+      if(matches.length===1){if(matched)fail("FLOW_FIXTURE_ENCRYPTION_REGISTER_BLOCKED","Flow de prueba ambiguo.",403);matched=true;}
+      const paging=dict(result.paging),next=str(dict(paging.cursors).after);
+      if(!paging.next){complete=true;break;}
+      if(!next||next.length>2048||seen.has(next))break;
+      seen.add(next);after=next;
+    }
+    if(!complete||!matched||!sameConfig(cfg,config()))fail("FLOW_FIXTURE_ENCRYPTION_REGISTER_BLOCKED","Flow de prueba no acreditado.",403);
+    await beforePost();
+    // The second read is immediately before the sole mutation. Any present key,
+    // including a mismatched/invalid one, or an ambiguous read blocks the POST.
+    const prior=parseFixtureEncryptionState(await graph(`${cfg.phoneNumberId}/whatsapp_business_encryption`,{}));
+    if(prior.keyPresent!==false||prior.signatureValid!==false||prior.spkiSha256!==null||
+      !sameConfig(cfg,config())||JSON.stringify(registrationScope(env))!==JSON.stringify(scope))
+      fail("FLOW_FIXTURE_ENCRYPTION_REGISTER_BLOCKED","La línea tiene clave o cambió su autorización.",409);
+    const form=new FormData();form.set("business_public_key",key.publicKeyPem);
+    const result=await graph(`${cfg.phoneNumberId}/whatsapp_business_encryption`,{},form,true);
+    if(result.success!==true)fail("FLOW_FIXTURE_ENCRYPTION_REGISTER_UNCERTAIN","Meta no confirmó el registro.",502);
+    return parseFixtureEncryptionState(await graph(`${cfg.phoneNumberId}/whatsapp_business_encryption`,{}));
+  }
+  async function sendFixtureFlow(input: MetaSendInput & {interactive: unknown}, beforeSend: BeforeSend) {
+    const fixture=readFixtureConfiguration(env);
+    if(!fixture||input.recipient!==fixture.testRecipient)fail("FLOW_FIXTURE_SCOPE_BLOCKED","Prueba aislada no autorizada.",403);
+    const interactive=validateInteractiveFlow(input.interactive,fixture);
+    const receipt=await send(input,{type:"interactive",interactive},beforeSend);
+    return {messageId:receipt.providerMessageId};
+  }
+  async function sendFixtureProtectedLink(input: MetaSendInput & {text:string}, beforeSend: BeforeSend) {
+    const fixture=readFixtureConfiguration(env);
+    if(!fixture||input.recipient!==fixture.testRecipient)fail("FLOW_FIXTURE_SCOPE_BLOCKED","Prueba aislada no autorizada.",403);
+    const text=validateProtectedLinkText(input.text);
+    const receipt=await send(input,{type:"text",text:{body:text,preview_url:false}},beforeSend);
+    return {messageId:receipt.providerMessageId};
+  }
   async function uploadMedia(input: { bytes: Uint8Array; mimeType: string; fileName: string; kind?: MetaMediaKind }) {
     uploadedReceipt = null;
     config(); enabled(); const validated = validateMetaAttentionMedia(input); await verifyConnection();
@@ -698,5 +762,5 @@ export function createMetaAttentionAdapter(options: Options = {}) {
     if (![start, end].every(Number.isSafeInteger) || start >= bytes.length || end < start || (!a && Number(b) === 0)) fail("INVALID_RANGE", "El rango solicitado está fuera del archivo.", 416);
     return { bytes: bytes.slice(start, end + 1), mimeType: metadata.mimeType, totalBytes: bytes.length, status: 206, contentRange: `bytes ${start}-${end}/${bytes.length}` };
   }
-  return { status, verifyWebhookChallenge, parseWebhook, verifyConnection, listManualTemplates, sendTemplate, sendText, sendFinancialConsent, uploadMedia, sendMedia, downloadMedia };
+  return { status, verifyWebhookChallenge, parseWebhook, verifyConnection, listManualTemplates, sendTemplate, sendText, sendFinancialConsent, sendFixtureFlow, sendFixtureProtectedLink, readFixtureEncryptionStatus, registerFixtureEncryptionPublicKey, uploadMedia, sendMedia, downloadMedia };
 }
