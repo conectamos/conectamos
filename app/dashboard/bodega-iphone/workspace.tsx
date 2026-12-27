@@ -184,7 +184,7 @@ function EquipmentActionButton({ label, icon, imei, tone = "neutral", disabledRe
   disabledReason?: string;
   onClick: () => void;
 }) {
-  return <button type="button" className={styles.rowAction} data-icon={icon} data-tone={tone}
+  return <button type="button" className={styles.rowAction} data-tone={tone}
     aria-label={`${label} ${imei}${disabledReason ? `. ${disabledReason}` : ""}`} title={disabledReason || label}
     disabled={Boolean(disabledReason)} onClick={onClick}>
     <DashboardIcon name={icon} /><span>{label}</span>
@@ -373,33 +373,34 @@ export default function IphoneWarehouse() {
                       <strong>{item.referencia}</strong>
                       <small>{item.capacidad} · {formatoPesos(item.costo)}</small>
                     </th>
-                    <td><code className={styles.imei}>{item.imei}</code>
+                    <td data-label="IMEI"><code className={styles.imei}>{item.imei}</code>
                       {item.fechaIngreso && <small>Ingreso <time dateTime={item.fechaIngreso}>{dateLabel(item.fechaIngreso)}</time></small>}
                     </td>
-                    <td><span className={styles.badge} data-condition={item.condicion}>{conditionLabels[item.condicion]}</span>
+                    <td data-label="Condición y batería"><span className={styles.badge} data-condition={item.condicion}>{conditionLabels[item.condicion]}</span>
                       <small>{item.bateria == null ? "Sin registrar" : `${item.bateria} %`}</small>
                     </td>
-                    <td>{item.color}</td>
-                    <td><div className={styles.location}><DashboardIcon name="pin" /><div>
+                    <td data-label="Color">{item.color}</td>
+                    <td data-label="Ubicación"><div className={styles.location}><DashboardIcon name="pin" /><div>
                       <strong>{enBodega ? "Bodega iPhone" : physicalLabels[item.estadoFisico]}</strong>
                       {enBodega && (item.archivado || item.estadoFisico !== "DISPONIBLE") && <small>{item.archivado ? "Eliminado" : physicalLabels[item.estadoFisico]}</small>}
                     </div></div></td>
-                    <td className={styles.destination}>{destino ? <strong>{destino}</strong> : <small>Sin envío activo</small>}</td>
-                    <td className={styles.supplierName}>{purchaseSupplierLabel(item.proveedor)}</td>
-                    <td><span className={styles.badge} data-payment={item.estadoFinanciero}>{financialLabels[item.estadoFinanciero]}</span>
+                    <td data-label="Sede destino" className={styles.destination}>{destino ? <strong>{destino}</strong> : <small>Sin envío activo</small>}</td>
+                    <td data-label="Proveedor" className={styles.supplierName}>{purchaseSupplierLabel(item.proveedor)}</td>
+                    <td data-label="Pago al proveedor"><span className={styles.badge} data-payment={item.estadoFinanciero}>{financialLabels[item.estadoFinanciero]}</span>
                       {item.saldo > 0 && <small>Saldo {formatoPesos(item.saldo)}</small>}
                       {item.fechaDeuda && <small>Deuda del <time dateTime={item.fechaDeuda}>{dateLabel(item.fechaDeuda)}</time></small>}
                     </td>
-                    <td>{item.vencimiento ? <time dateTime={item.vencimiento} className={styles.dueDate}>{dateLabel(item.vencimiento)}</time> : <small>Sin fecha</small>}
+                    <td data-label="Vencimiento">{item.vencimiento ? <time dateTime={item.vencimiento} className={styles.dueDate}>{dateLabel(item.vencimiento)}</time> : <small>Sin fecha</small>}
                       {(due === "proxima" || due === "vencida") && <span className={styles.badge} data-due={due}>{dueLabels[due]}</span>}
                     </td>
-                    <td className={styles.receivable}>
+                    <td data-label="Por recuperar" className={styles.receivable}>
                       {destino != null && item.prestamoId != null && item.estadoFisico !== "PENDIENTE_RECEPCION" ? <>
                         <strong>{formatoPesos(item.porRecuperar)}</strong>
                         <small>iPhone Angie · Envío #{item.prestamoId}</small>
                       </> : "—"}
                     </td>
-                    <td><div className={styles.rowActions}>
+                    <td><details className={styles.rowActions}>
+                      <summary>Acciones <DashboardIcon name="chevron" /></summary>
                       {!item.archivado ? <>
                         <EquipmentActionButton label="Editar" icon="settings" imei={item.imei}
                           disabledReason={item.puedeEditar ? undefined : "El estado del equipo requiere conservar su ficha actual."}
@@ -419,7 +420,7 @@ export default function IphoneWarehouse() {
                         onClick={() => setAction({ type: "history", item })} />
                       {item.saldo > 0 && <EquipmentActionButton label="Pagar al proveedor" icon="wallet" imei={item.imei}
                         onClick={() => setAction({ type: "payment", items: [item] })} />}
-                    </div></td>
+                    </details></td>
                   </tr>;
                 })}</tbody>
               </table>
