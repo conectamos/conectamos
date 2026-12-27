@@ -852,6 +852,7 @@ export default function OperationsDashboard({
   puedeVerReporteSiigo,
   puedeVerExtensionesPayJoy = false,
   canManageInvoices = false,
+  canExportBaseDatos = false,
   canAccessCierre = false,
   canAccessCrm = false,
   canAccessCrmInternal = false,
@@ -884,6 +885,7 @@ export default function OperationsDashboard({
   puedeVerReporteSiigo: boolean;
   puedeVerExtensionesPayJoy?: boolean;
   canManageInvoices?: boolean;
+  canExportBaseDatos?: boolean;
   canAccessCierre?: boolean;
   canAccessCrm?: boolean;
   canAccessCrmInternal?: boolean;
@@ -1021,7 +1023,7 @@ export default function OperationsDashboard({
               ...(puedeVerReporteSiigo
                 ? [{ href: esAdmin ? "/dashboard/registros#reporte-siigo" : "/facturador/registros#reporte-siigo", label: "Reporte Siigo" }]
                 : []),
-              ...(esAdmin ? [{ href: "/dashboard/facturacion/base-datos", label: "Base de datos" }] : []),
+              ...(canExportBaseDatos ? [{ href: "/dashboard/facturacion/base-datos", label: "Base de datos" }] : []),
             ],
           },
         ]

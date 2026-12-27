@@ -961,6 +961,7 @@ export default async function DashboardPage({
           }
           esAdmin={esAdmin}
           canManageInvoices={esAdministradorCentral(session)}
+          canExportBaseDatos={esAdministradorCentral(session)}
           canAccessCierre={puedeAccederCierre(session)}
           canAccessMarketing={Boolean(await marketingAccessFor(session))}
           canAccessCrm={esAdministradorCentral(session) || (
@@ -1192,7 +1193,7 @@ export default async function DashboardPage({
               },
             ] as ModuleAction[])
           : []),
-        ...(esAdmin
+        ...(esAdministradorCentral(session)
           ? ([
               {
                 href: "/dashboard/facturacion/base-datos",

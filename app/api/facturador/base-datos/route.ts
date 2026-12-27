@@ -1,9 +1,14 @@
 import ExcelJS from "exceljs";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { esRolAdministrativo } from "@/lib/access-control";
+import { esAdministradorCentral } from "@/lib/access-control";
 import { getSessionUser } from "@/lib/auth";
 import { extraerFinancierasDetalle } from "@/lib/ventas-financieras";
+import {
+  FACTURACION_BASE_DATOS_COLUMNAS,
+  esSedeDisponibleBaseDatos,
+  resolverFiltroSedeBaseDatos,
+} from "@/lib/facturacion-base-datos-columnas";
 import {
   getBogotaMonthRangeFromInput,
   getCurrentBogotaMonthInput,
@@ -79,11 +84,14 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "No autenticado" }, { status: 401 });
     }
 
-    if (!esRolAdministrativo(session.rolNombre)) {
+    if (!esAdministradorCentral(session)) {
       return NextResponse.json({ error: "No autorizado" }, { status: 403 });
     }
 
     const url = new URL(req.url);
+    if (url.searchParams.getAll("period").length > 1 || url.searchParams.getAll("sedeId").length > 1) {
+      return NextResponse.json({ error: "Los filtros no pueden estar repetidos." }, { status: 400 });
+    }
     const period = resolveMonth(url.searchParams.get("period"));
 
     if (!period) {
@@ -93,8 +101,23 @@ export async function GET(req: Request) {
       );
     }
 
+    const filtro = resolverFiltroSedeBaseDatos(url.searchParams.get("sedeId"));
+    if (!filtro.valido) {
+      return NextResponse.json({ error: "Selecciona una sede válida." }, { status: 400 });
+    }
+    if (filtro.sedeId !== null) {
+      const sede = await prisma.sede.findUnique({
+        where: { id: filtro.sedeId },
+        select: { nombre: true, activa: true },
+      });
+      if (!sede || !esSedeDisponibleBaseDatos(sede)) {
+        return NextResponse.json({ error: "La sede no está habilitada para esta consulta." }, { status: 400 });
+      }
+    }
+
     const registros = await prisma.registroVendedorVenta.findMany({
       where: {
+        ...(filtro.sedeId !== null ? { sedeId: filtro.sedeId } : {}),
         eliminadoEn: null,
         ventaIdRelacionada: {
           not: null,
@@ -200,18 +223,7 @@ export async function GET(req: Request) {
       views: [{ state: "frozen", ySplit: 1, showGridLines: false }],
     });
 
-    worksheet.columns = [
-      { header: "CEDULA", key: "cedula", width: 18, style: { numFmt: "@" } },
-      { header: "NOMBRE", key: "nombre", width: 34 },
-      { header: "REFERENCIA", key: "referencia", width: 34 },
-      { header: "IMEI", key: "imei", width: 20, style: { numFmt: "@" } },
-      { header: "FINANCIERA", key: "financiera", width: 28 },
-      { header: "TELEFONO", key: "telefono", width: 18, style: { numFmt: "@" } },
-      { header: "REFERENCIA 1 NOMBRE", key: "referencia1Nombre", width: 30 },
-      { header: "REFERENCIA 1 TELEFONO", key: "referencia1Telefono", width: 22, style: { numFmt: "@" } },
-      { header: "REFERENCIA 2 NOMBRE", key: "referencia2Nombre", width: 30 },
-      { header: "REFERENCIA 2 TELEFONO", key: "referencia2Telefono", width: 22, style: { numFmt: "@" } },
-    ];
+    worksheet.columns = FACTURACION_BASE_DATOS_COLUMNAS;
 
     rows.forEach((row) => worksheet.addRow(row));
 
@@ -253,7 +265,7 @@ export async function GET(req: Request) {
         "Content-Type":
           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "Content-Disposition": `attachment; filename="base-datos-asesores-${period.key}.xlsx"`,
-        "Cache-Control": "no-store",
+        "Cache-Control": "private, no-store",
       },
     });
   } catch (error) {
