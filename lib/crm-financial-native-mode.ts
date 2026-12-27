@@ -9,5 +9,5 @@ export function financialNativeReuseOnlyEnabled(env:NodeJS.ProcessEnv){
 }
 
 export function financialLegacyModeAllowed(env:NodeJS.ProcessEnv){
-  return nativeFlags.every(key=>env[key]===undefined||env[key]==="false");
+  return [...nativeFlags,"CRM_FINANCIAL_HOLDER_DATA_LINK_ENABLED","CRM_FINANCIAL_HOLDER_DATA_LINK_APPROVED"].every(key=>env[key]===undefined||env[key]==="false");
 }

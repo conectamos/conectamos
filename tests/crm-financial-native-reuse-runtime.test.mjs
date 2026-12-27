@@ -183,3 +183,133 @@ for(const reason of ['newer inbound','withdrawal','prior recipient changed','lat
   const [attempts]=(await l.f.db.query(`SELECT count(*)::integer n FROM "CrmReply" WHERE fingerprint LIKE 'financial:%'`)).rows;assert.equal(attempts.n,0);
   const [decisions]=(await l.f.db.query(`SELECT count(*)::integer n FROM "CrmFinancialConsentDecision"`)).rows;assert.equal(decisions.n,0);
 });
+
+const {createFinancialHolderDataLinkRuntime,configuredFinancialHolderDataLinkRuntime}=await jiti.import('../lib/crm-financial-holder-data-link-runtime.ts');
+const {HOLDER_DATA_LINK_MARKER,HOLDER_DATA_LINK_DISPLAY,HOLDER_DATA_LINK_AUTHOR}=await jiti.import('../lib/crm-financial-holder-data-link-binding.ts');
+const {HOLDER_DATA_LINK_ENDPOINT,HOLDER_DATA_LINK_RECEIPT_ENDPOINT,holderDataLinkRequestDigest,holderDataLinkAuthoritySigningBytes,createFinancialHolderDataLinkPost}=await jiti.import('../lib/crm-financial-holder-data-link-http.ts');
+
+async function holderLab(t,{deny=false,typed=false,adapterBehavior='accepted'}={}){
+  const l=await lab(t,{pending:true});
+  const addEnv=(name,value)=>{const prior=process.env[name],priorInjected=l.env[name];process.env[name]=value;l.env[name]=value;t.after(()=>{
+    if(prior===undefined)delete process.env[name];else process.env[name]=prior;
+    if(priorInjected===undefined)delete l.env[name];else l.env[name]=priorInjected;
+  });};
+  const issued=await l.read(CONSENT_ISSUE_RECEIPT_ENDPOINT,await l.post(l.signed(CONSENT_ISSUE_ENDPOINT,l.issue)));
+  l.f.advance(2000);
+  const click=typed?{...l.text('wamid.LAB_HOLDER_CLICK',l.first.from,'SÍ AUTORIZO'),context:{id:'wamid.LAB_NATIVE_REUSE'}}:l.button('wamid.LAB_HOLDER_CLICK',l.first.from,deny?1:0);
+  const event=l.wire([click,l.text('wamid.LAB_HOLDER_ORDINARY',l.other.from,'Otra entrada ordinaria')]);
+  await ingestNativeReuseBatch(event.events,event.raw,event.signature,l.runtime,batch=>l.f.store.ingest(batch));
+  const [source]=(await l.f.db.query(`SELECT c.version,m.id AS "inboundId" FROM "CrmConversation" c JOIN "CrmMessage" m ON m."conversationId"=c.id
+    WHERE c.id=$1 AND m.wamid=$2`,[l.current.id,'wamid.LAB_HOLDER_CLICK'])).rows;
+  const [decision]=(await l.f.db.query('SELECT * FROM "CrmFinancialConsentDecision"')).rows;
+  l.f.advance(1000);
+  addEnv('CRM_FINANCIAL_HOLDER_DATA_LINK_ENABLED','true');addEnv('CRM_FINANCIAL_HOLDER_DATA_LINK_APPROVED','true');addEnv('CRM_WHATSAPP_HUMAN_CONTROL_CONFIRMED','true');
+  const pair=generateKeyPairSync('ed25519'),authority={keyId:'lab-holder-issuer',publicKey:pair.publicKey,ownerApprovalDigest:randomBytes(32).toString('hex')};
+  const requestKey={id:'lab-holder-request',secret:randomBytes(32)},receiptKey={id:'lab-holder-receipt',secret:randomBytes(32)};
+  const link='https://finserpay.com/precalificacion/movil-ai/datos#'+randomBytes(32).toString('base64url');
+  const payload={version:1,requestRef:ref('R'),caseRef:l.caseRef,scopeRef:l.scopeRef,actorRef:l.issue.actorRef,consentRef:issued.consentRef,
+    consentEventRef:decision?.eventRef??ref('E'),authorizationDigest:decision?.authorizationDigest??randomBytes(32).toString('hex'),archiveRef:ref('E'),
+    archiveSubmissionDigest:randomBytes(32).toString('hex'),sourceVersion:source.version,conversationId:l.current.id,
+    recipientDigest:financialRecipientDigest(Buffer.from(l.provision.recipientKey,'hex'),l.current.id,scope.wabaId,scope.phoneNumberId,l.first.from),
+    inviteReceiptRef:ref('E'),link,expiresAt:new Date(l.f.now().getTime()+3600000).toISOString()};
+  const signedBody=(fields=payload)=>{const claim={version:1,purpose:'holder-data-link-record-only',requestDigest:holderDataLinkRequestDigest(fields),
+    inboundId:source.inboundId,issuedAt:l.f.now().toISOString(),expiresAt:new Date(l.f.now().getTime()+120000).toISOString(),
+    sessionRemaining:18,slotRemaining:8,ownerApprovalDigest:authority.ownerApprovalDigest};
+    return {...fields,authority:{keyId:authority.keyId,payload:claim,signature:sign(null,holderDataLinkAuthoritySigningBytes(claim),pair.privateKey).toString('base64url')}};};
+  const body=signedBody();
+  let sends=0,attempt;
+  const provision={database:l.provision.database,databaseRole:l.provision.databaseRole,nativeIssuerKeyId:l.provision.issuerKeyId,nativeIssuerPublicKey:l.provision.publicKey,
+    nativeReferenceKey:l.provision.referenceKey,recipientKey:l.provision.recipientKey,referenceKey:randomBytes(32).toString('hex'),requestKey,receiptKey,authority,now:l.f.now,env:l.env,
+    adapter:{async sendText(input,preflight){assert.equal(input.recipient,l.first.from);assert.equal(input.replyToId,'wamid.LAB_HOLDER_CLICK');
+      assert.equal(input.text,HOLDER_DATA_LINK_MARKER+'\n'+link);attempt=input.attemptId;
+      if(adapterBehavior==='stale'){l.f.advance(1000);await l.f.ingest([l.f.inbound(l.first.from,{text:'STOP'})]);}
+      await preflight();sends++;
+      await l.f.store.ingest({scope,messages:[],statuses:[],echoes:[{id:'wamid.LAB_HOLDER_POST',from:'12025550100',to:l.first.from,phone:null,name:null,
+        timestamp:l.f.now().toISOString(),type:'text',text:input.text,replyToId:input.replyToId}],ignored:0});
+      if(adapterBehavior==='uncertain')throw Error('LAB ambiguous provider acknowledgement');
+      return {recipient:input.recipient,providerMessageId:'wamid.LAB_HOLDER_POST'};}}};
+  const runtime=createFinancialHolderDataLinkRuntime(provision);
+  assert.ok(runtime);const post=createFinancialHolderDataLinkPost(()=>runtime,l.f.now);
+  const makeRequest=(value=body)=>{const wire=signMfinDelivery(HOLDER_DATA_LINK_ENDPOINT,requestKey,value,l.f.now());
+    return new Request('https://conectamos.invalid'+HOLDER_DATA_LINK_ENDPOINT.path,{method:'POST',headers:wire.headers,body:wire.body});};
+  const readReceipt=async response=>{assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
+    return verifyMfinDelivery(HOLDER_DATA_LINK_RECEIPT_ENDPOINT,{method:'POST',path:HOLDER_DATA_LINK_RECEIPT_ENDPOINT.path,headers:response.headers,
+      body:Buffer.from(await response.arrayBuffer())},(_channel,id)=>id===receiptKey.id?receiptKey:null,x=>x,l.f.now()).payload;};
+  return {...l,source,decision,issued,body,link,payload,signedBody,native:l.runtime,runtime,provision,post,makeRequest,readReceipt,attempt:()=>attempt,sends:()=>sends};
+}
+
+test('holder-data record-only C02 uses one existing quota slot, signed exact source, dedup, protected echo and ordinary status',async t=>{
+  const l=await holderLab(t);assert.equal(configuredFinancialHolderDataLinkRuntime({}),null);
+  assert.equal(createFinancialHolderDataLinkRuntime({...l.provision,env:{...l.env,CRM_FINANCIAL_HOLDER_DATA_LINK_APPROVED:'false'}}),null);
+  for(const flag of legacyFlags)assert.equal(createFinancialHolderDataLinkRuntime({...l.provision,env:{...l.env,[flag]:'true'}}),null);
+  assert.equal((await l.post(l.makeRequest(l.signedBody({...l.payload,caseRef:l.otherCaseRef})))).status,409);assert.equal(l.sends(),0);
+  assert.equal((await l.post(l.makeRequest(l.signedBody({...l.payload,authorizationDigest:'f'.repeat(64)})))).status,409);assert.equal(l.sends(),0);
+  assert.equal(await l.native.issueConsent(l.issue),null);assert.equal(l.counts().posts,1);
+  const nativePost=await l.provision.database.$transaction(async tx=>{const [r]=await tx.$queryRawUnsafe(`SELECT count(*)::integer n FROM "CrmReply" WHERE fingerprint LIKE 'financial:%'`);return r.n;});
+  assert.equal(nativePost,1);
+  const receipt=await l.readReceipt(await l.post(l.makeRequest()));assert.equal(receipt.status,'accepted');
+  assert.equal(receipt.inviteReceiptRef,l.payload.inviteReceiptRef);assert.equal(receipt.requestDigest,holderDataLinkRequestDigest(l.payload));assert.equal(l.sends(),1);
+  const [row]=(await l.f.db.query('SELECT * FROM "CrmReply" WHERE id=$1',[l.attempt()])).rows;
+  assert.equal(row.actorKey,PILOT_ACTOR_KEY);assert.equal(row.authorName,HOLDER_DATA_LINK_AUTHOR);assert.equal(row.text,HOLDER_DATA_LINK_DISPLAY);
+  assert.equal(row.attempts,1);assert.equal(row.status,'accepted');assert.equal(row.replyToWamid,'wamid.LAB_HOLDER_CLICK');
+  assert.equal(await pilotQuotaRemaining(adapter(l.f.db),l.current.id,l.f.now(),null,false),7);
+  assert.deepEqual(await l.readReceipt(await l.post(l.makeRequest())),receipt);assert.equal(l.sends(),1);
+  assert.equal((await l.post(l.makeRequest(l.signedBody({...l.payload,requestRef:ref('R')})))).status,409);assert.equal(l.sends(),1);
+  const internalActor=createPilotActor(readPilotConfig(l.f.now()),{conversationId:l.current.id,inboundMessageId:l.source.inboundId,
+    requestId:row.requestId,version:l.source.version,text:HOLDER_DATA_LINK_DISPLAY});
+  await assert.rejects(createCrmStore(adapter(l.f.db),{now:l.f.now,scope,pilotOnly:true}).claimReply(internalActor,l.current.id,row.requestId));
+  l.f.advance(1000);await l.f.store.ingest({scope,messages:[],statuses:[{id:'wamid.LAB_HOLDER_POST',recipient:l.first.from,status:'delivered',timestamp:l.f.now().toISOString(),errorCodes:[]}],ignored:0});
+  assert.equal((await l.readReceipt(await l.post(l.makeRequest()))).status,'delivered');assert.equal(l.sends(),1);
+  const all=(await l.f.db.query('SELECT text FROM "CrmMessage" UNION ALL SELECT text FROM "CrmReply"')).rows;
+  assert.ok(all.every(x=>!x.text.includes(l.link)&&!x.text.includes(l.link.split('#')[1])));
+  l.f.advance(1000);await l.f.ingest([l.f.inbound(l.other.from,{text:'Reenvío '+l.link})]);
+  const [forwarded]=(await l.f.db.query(`SELECT text FROM "CrmMessage" WHERE text LIKE 'Reenvío %'`)).rows;
+  assert.equal(forwarded.text,'Reenvío [Enlace protegido de datos]');
+});
+
+for(const [label,options] of [['denied',{deny:true}],['typed text only',{typed:true}],['stale after reserve',{adapterBehavior:'stale'}],['uncertain provider',{adapterBehavior:'uncertain'}]])test('holder-data fails closed and never retries: '+label,async t=>{
+  const l=await holderLab(t,options);const response=await l.post(l.makeRequest());
+  assert.ok([409,503].includes(response.status),String(response.status));
+  const sends=options.adapterBehavior==='uncertain'?1:0;assert.equal(l.sends(),sends);
+  const second=await l.post(l.makeRequest());assert.ok([409,503].includes(second.status));assert.equal(l.sends(),sends);
+  const rows=(await l.f.db.query(`SELECT status,text FROM "CrmReply" WHERE fingerprint LIKE 'financial:holder-data-link:%'`)).rows;
+  if(options.adapterBehavior==='uncertain')assert.deepEqual(rows,[{status:'uncertain',text:HOLDER_DATA_LINK_DISPLAY}]);
+  else if(options.adapterBehavior==='stale')assert.deepEqual(rows,[{status:'failed',text:HOLDER_DATA_LINK_DISPLAY}]);
+  else assert.deepEqual(rows,[]);
+});
+
+test('holder-data cannot follow an ordinary answer to the same click',async t=>{
+  const l=await holderLab(t);
+  l.f.advance(1000);
+  const normal=createCrmStore(adapter(l.f.db),{now:l.f.now,scope,pilotOnly:true}),config=readPilotConfig(l.f.now());
+  const intent=pilotIntent({conversationId:l.current.id,inboundMessageId:l.source.inboundId,version:l.source.version,requestId:randomUUID(),
+    text:'Orientación comercial LAB.'},config),actor=createPilotActor(config,intent);
+  const queued=await normal.queueReply(actor,l.current.id,{requestId:intent.requestId,version:intent.version,text:intent.text,replyToMessageId:intent.inboundMessageId});
+  const claimed=await normal.claimReply(actor,l.current.id,intent.requestId);
+  await normal.beforeSend(actor,queued.id,claimed.reply.leaseToken);await normal.acceptReply(queued.id,claimed.reply.leaseToken,'wamid.LAB_ANSWER_AFTER_CLICK');
+  const blocked=await l.post(l.makeRequest());
+  assert.ok([409,503].includes(blocked.status));assert.equal(l.sends(),0);
+});
+
+test('holder-data failed attempts count against the same daily cap and storage redaction works while disabled',async t=>{
+  const l=await holderLab(t);
+  const before=new Date(l.f.now().getTime()-1000*120).toISOString();
+  for(let n=0;n<8;n++){
+    const msg=randomUUID();
+    await l.f.db.query(`INSERT INTO "CrmMessage"(id,"conversationId",scope,direction,text,"sentAt","deliveryStatus") VALUES($1,$2,$3,'outbound','LAB failed',$4,'failed')`,
+      [msg,l.current.id,scope.wabaId+':'+scope.phoneNumberId,before]);
+    await l.f.db.query(`INSERT INTO "CrmReply"("conversationId","requestId","actorKey","userId","authorName",fingerprint,"conversationVersion","phoneNumberId","wabaId","contactId",text,status,"messageId","createdAt","updatedAt")
+      VALUES($1,$2,$3,0,'LAB','fixture',$4,$5,$6,$7,'LAB failed','failed',$8,$9,$9)`,
+      [l.current.id,randomUUID(),PILOT_ACTOR_KEY,l.source.version,scope.phoneNumberId,scope.wabaId,l.first.from,msg,before]);
+  }
+  assert.equal(await pilotQuotaRemaining(adapter(l.f.db),l.current.id,l.f.now(),null,false),0);
+  const blocked=await l.post(l.makeRequest());assert.ok([409,503].includes(blocked.status));assert.equal(l.sends(),0);
+  process.env.CRM_FINANCIAL_HOLDER_DATA_LINK_ENABLED='false';
+  await l.f.store.ingest({scope,messages:[],statuses:[],echoes:[{id:'wamid.LAB_HOLDER_DISABLED_ECHO',from:'12025550100',to:l.other.from,
+    phone:null,name:null,timestamp:l.f.now().toISOString(),type:'text',text:'Copia '+l.link}],ignored:0});
+  const [echo]=(await l.f.db.query('SELECT count(*)::integer n FROM "CrmMessage" WHERE wamid=$1',['wamid.LAB_HOLDER_DISABLED_ECHO'])).rows;
+  assert.equal(echo.n,0);
+  await l.f.ingest([l.f.inbound(l.other.from,{type:'document',text:undefined,media:{id:'12345678',mimeType:'application/pdf',fileName:l.link,caption:'Reenvío '+l.link}})]);
+  const raw=JSON.stringify((await l.f.db.query('SELECT text,attachment FROM "CrmMessage"')).rows);
+  assert.equal(raw.includes(l.link.split('#')[1]),false);
+});

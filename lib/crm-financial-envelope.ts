@@ -19,6 +19,8 @@ export type MfinChannel =
   | 'finser-continuation-to-conectamos'
   | 'movil-return-to-conectamos'
   | 'conectamos-return-receipt-to-movil'
+  | 'movil-holder-data-link-to-conectamos'
+  | 'conectamos-holder-data-link-receipt-to-movil'
 
 export type MfinSigningKey = { id: string; secret: Uint8Array }
 export type MfinEndpoint = { channel: MfinChannel; path: string }
@@ -29,7 +31,8 @@ export type MfinVerifiedDelivery<T> = {
 
 function validEndpoint(endpoint: MfinEndpoint): boolean {
   return ['conectamos-consent-to-movil','movil-consent-to-conectamos','conectamos-consent-issued-to-movil','movil-consent-poll-to-conectamos','conectamos-consent-poll-to-movil', 'movil-case-to-finser',
-    'finser-form-result-to-movil', 'finser-link-to-conectamos','finser-continuation-to-conectamos','movil-return-to-conectamos','conectamos-return-receipt-to-movil'].includes(endpoint.channel) &&
+    'finser-form-result-to-movil', 'finser-link-to-conectamos','finser-continuation-to-conectamos','movil-return-to-conectamos','conectamos-return-receipt-to-movil',
+    'movil-holder-data-link-to-conectamos','conectamos-holder-data-link-receipt-to-movil'].includes(endpoint.channel) &&
     pathPattern.test(endpoint.path) && !endpoint.path.includes('//') && !endpoint.path.endsWith('/')
 }
 

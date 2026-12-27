@@ -11,6 +11,7 @@ import {createCrmStore,type CrmDatabase,type CrmDb} from "./crm-storage";
 import {createFinancialIngestHook,financialButtonCandidate,type NativeReuseWebhookPartition} from "./crm-financial-webhook";
 import {createFinancialDatabaseConnection} from "./crm-financial-db";
 import {financialNativeReuseOnlyEnabled} from "./crm-financial-native-mode";
+import {financialHolderDataLinkAttempted} from "./crm-financial-holder-data-link-mode";
 import {PILOT_HOLD_PATTERN,readPilotConfig} from "./crm-pilot-auth";
 import type {MfinSigningKey} from "./crm-financial-envelope";
 
@@ -69,7 +70,7 @@ export function createFinancialNativeReuseRuntime(provision:NativeReuseProvision
     reuseActEnabled:true,individualProofApproved:false,requireWebhookSchema:true,nativeReuseOnly:pin});
   const gate=createFinancialConsentGate({enabled:true,referenceKey:provision.referenceKey,caseRef,conversationId,policyText:APPROVED_FINANCIAL_REUSE_POLICY,
     approvedPolicyDigest:APPROVED_FINANCIAL_REUSE_DIGEST,consentVersion:FINANCIAL_REUSE_VERSION,metaEnv:env,now:clock});
-  const outbox=createDurableNativeConsentOutbox(db,resolver.authorize,pin,now),sender=createFinancialNativeConsentSender(outbox,provision.adapter,clock);
+  const outbox=createDurableNativeConsentOutbox(db,resolver.authorize,{...pin,active:()=>active()&&!financialHolderDataLinkAttempted(env)},now),sender=createFinancialNativeConsentSender(outbox,provision.adapter,clock);
   const store=createCrmStore(webhookDatabase,{now,scope,financialWebhookRole:provision.webhookRole});
   const key=(channel:Channel,id?:string)=>{const selected=provision.keys[channel];return active()&&(id===undefined||selected.id===id)?selected:null;};
   async function withdrawal(tx:CrmDb){
@@ -92,19 +93,19 @@ export function createFinancialNativeReuseRuntime(provision:NativeReuseProvision
     approvedActDigest:APPROVED_FINANCIAL_REUSE_DIGEST,reuseActEnabled:true,nativeReuseOnly:true,nativeReuseCaseRef:caseRef,
     resolveConsentIssueKey:id=>key("movil-consent-to-conectamos",id),signConsentIssueKey:()=>key("conectamos-consent-issued-to-movil"),
     issueConsent:async request=>{
-      if(!active()||request.caseRef!==caseRef||request.actDigest!==APPROVED_FINANCIAL_REUSE_DIGEST)return null;
+      if(financialHolderDataLinkAttempted(env)||!active()||request.caseRef!==caseRef||request.actDigest!==APPROVED_FINANCIAL_REUSE_DIGEST)return null;
       const resolved=await db.$transaction(async tx=>{
         const found=await resolver.resolve(tx,{caseRef},"runtime",true);
         return found&&!await withdrawal(tx)?found:null;
       });
-      if(!active()||!resolved||!matchesIssue(resolved,request,now()))return null;
+      if(financialHolderDataLinkAttempted(env)||!active()||!resolved||!matchesIssue(resolved,request,now()))return null;
       const [existing]=await db.$queryRawUnsafe<{consentRef:string}[]>(`SELECT c."consentRef" FROM public."CrmFinancialConsentChallenge" c
         JOIN public."CrmFinancialConsentDispatch" d ON d."consentRef"=c."consentRef"
         JOIN public."CrmFinancialConsentTransport" t ON t."consentRef"=c."consentRef" AND t.kind='financial-consent'
         JOIN public."CrmReply" r ON r.id=t."replyId" WHERE c."caseRef"=$1 AND c."conversationId"=$2::uuid AND c."actDigest"=$3 AND c."caseVersion"=$4
           AND c."consentVersion"=$5 AND c.act=$6 AND c."policyText"=$7 AND r.wamid IS NOT NULL AND r.status IN ('accepted','sent','delivered','read')`,
         caseRef,conversationId,APPROVED_FINANCIAL_REUSE_DIGEST,resolved.guard.caseVersion,FINANCIAL_REUSE_VERSION,FINANCIAL_REUSE_ACT,APPROVED_FINANCIAL_REUSE_POLICY);
-      if(!active())return null;
+      if(financialHolderDataLinkAttempted(env)||!active())return null;
       if(existing)return {caseRef,consentRef:existing.consentRef,actDigest:APPROVED_FINANCIAL_REUSE_DIGEST,status:"accepted"} satisfies NativeConsentIssueReceipt;
       if(resolved.guard.sourceVersion!==resolved.snapshot.sourceVersion||resolved.inboundId!==resolved.snapshot.inboundId)return null;
       return sender.sendConsent(db,gate,{...resolved.guard,authorizedUntil:request.expiresAt});

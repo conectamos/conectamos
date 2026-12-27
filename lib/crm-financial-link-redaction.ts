@@ -7,7 +7,13 @@ import { FINANCIAL_CONTINUATION_MARKER,financialContinuationDigest,validateFinan
 // A protected capability must never become ordinary CRM chat history, even if echoed early.
 const protectedUrl=/https:\/\/[a-zA-Z0-9.-]+\/precalificacion\/movil-ai#[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
 const protectedContinuationUrl=/https:\/\/[a-zA-Z0-9.-]+\/precalificacion\/movil-ai\/continuar#[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
-export const redactFinancialCaptureText=(text:string)=>text.replace(protectedUrl,"[Enlace de captura protegido]").replace(protectedContinuationUrl,"[Enlace de continuación protegido]");
+const protectedHolderUrl=/https:\/\/finserpay\.com\/precalificacion\/movil-ai\/datos#[A-Za-z0-9_-]+/gi;
+export const redactFinancialCaptureText=(text:string)=>text.replace(protectedUrl,"[Enlace de captura protegido]").replace(protectedContinuationUrl,"[Enlace de continuación protegido]").replace(protectedHolderUrl,"[Enlace protegido de datos]");
+
+/** Even without a live holder service or matching reservation, never persist an early echo. */
+export function financialHolderDataLinkEcho(text:string|undefined):boolean{
+  return Boolean(text&&text.replace(protectedHolderUrl,"[Enlace protegido de datos]")!==text);
+}
 
 export function financialLinkEcho(text:string|undefined):string|null{
   if(!text||!text.startsWith(FINANCIAL_LINK_MARKER+"\n"))return null;
