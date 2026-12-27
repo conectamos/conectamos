@@ -28,7 +28,7 @@ Los reportes por sede muestran el cobro en la sede logística de origen y la deu
 
 El indicador **Total cancelado al proveedor** suma el costo de los ingresos marcados como cancelados y los pagos registrados, incluidos los abonos parciales. **Por recuperar de las sedes** suma el costo de los envíos con cobro activo desde el ingreso al inventario de destino. Los vencimientos se calculan para la fecha de Colombia e incluyen el día actual y los cinco días siguientes en la alerta naranja. El equipo aparece como vendido cuando su registro de sede está en `VENDIDO`. La venta, sus reversos y los movimientos de sede son independientes del saldo del proveedor.
 
-**Equipos enviados** suma el stock en sede y los vendidos con saldo por recuperar de la sede. Cada grupo permite consultar sus IMEI. Las devoluciones, los equipos eliminados y las ventas saldadas conservan su historial y quedan fuera del contador.
+**Equipos enviados** suma el stock en sede y los vendidos con saldo por recuperar de la sede. Las devoluciones, los equipos eliminados y las ventas saldadas conservan su historial y quedan fuera del contador.
 
 Los lotes aplican sus cambios en una sola transacción. La clave de solicitud hace idempotentes las altas y los pagos. Cada fila muestra las acciones **Editar**, **Enviar a sede**, **Devolver a bodega** y **Eliminar**, según el estado del equipo. **Editar** permite corregir los datos descriptivos de los equipos disponibles y los equipos en sede que siguen en stock, con actualización de su ficha vinculada. El costo y la fecha de ingreso quedan fijados al registrar una obligación o efectuar el primer envío.
 

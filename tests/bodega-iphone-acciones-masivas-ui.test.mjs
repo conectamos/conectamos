@@ -436,8 +436,6 @@ test('el indicador de envíos cuenta stock en sede y vendidos pendientes de cobr
   tree = onlySoldDue.render();
   assert.equal(metric(tree, 'Equipos enviados'), '1');
   assert.equal(metric(tree, 'Por recuperar de las sedes'), '$ 350.000');
-  button(tree, 'Vendidos por cobrar 1').props.onClick();
-  assert.deepEqual(elements(onlySoldDue.render()).filter(node => node.type === 'code').map(normalizedText), [soldWithBalance.imei]);
   assert.equal(metric(probe('workspace', undefined, [soldAtBranch, archivedReturned]).render(), 'Equipos enviados'), '0');
 });
 
