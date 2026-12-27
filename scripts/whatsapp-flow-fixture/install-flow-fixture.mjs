@@ -81,12 +81,13 @@ async function run(){
    // The statement contains a SCRAM verifier, never the plain LOGIN secret.
    await admin.query("CREATE ROLE "+login+" LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '"+verifier+"'")
    await admin.query("GRANT "+group+" TO "+login+" WITH INHERIT FALSE, SET TRUE")
-   // Any effective PUBLIC/inherited rights outside the fixture schema block
-   // same-cluster mode. Do not revoke rights on existing production objects.
+   // Bare schema USAGE does not grant table or sequence access. Block CREATE,
+   // data privileges and executable SECURITY DEFINER routines in existing app schemas.
+   // Do not revoke rights on existing production objects.
    const rights=await admin.query(`WITH principals AS (SELECT unnest($1::text[]) AS role), app AS
      (SELECT oid,nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname NOT IN ('information_schema','movil_flow_fixture'))
      SELECT EXISTS(SELECT 1 FROM principals p CROSS JOIN app WHERE
-       has_schema_privilege(p.role,app.oid,'USAGE') OR has_schema_privilege(p.role,app.oid,'CREATE')) AS schema_grant,
+       has_schema_privilege(p.role,app.oid,'CREATE')) AS schema_grant,
      EXISTS(SELECT 1 FROM principals p CROSS JOIN app JOIN pg_class c ON c.relnamespace=app.oid
        WHERE c.relkind IN ('r','p','v','m','f') AND
         (has_table_privilege(p.role,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR
@@ -94,7 +95,7 @@ async function run(){
      EXISTS(SELECT 1 FROM principals p CROSS JOIN app JOIN pg_class c ON c.relnamespace=app.oid
        WHERE c.relkind='S' AND has_sequence_privilege(p.role,c.oid,'USAGE,SELECT,UPDATE')) AS sequence_grant,
      EXISTS(SELECT 1 FROM principals p CROSS JOIN app JOIN pg_proc f ON f.pronamespace=app.oid
-       WHERE has_function_privilege(p.role,f.oid,'EXECUTE')) AS routine_grant`,[[group,login]])
+       WHERE f.prosecdef AND has_function_privilege(p.role,f.oid,'EXECUTE')) AS routine_grant`,[[group,login]])
    const access=rights.rows[0]
    if(schemaOnly&&(!access||access.schema_grant||access.relation_grant||access.sequence_grant||access.routine_grant))
      fail('FIXTURE_INSTALL_NONFIXTURE_ACCESS_BLOCKED')

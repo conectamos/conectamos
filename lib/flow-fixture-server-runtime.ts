@@ -62,9 +62,20 @@ function isolatedFixtureDb(env:NodeJS.ProcessEnv){
       if(!r||r.db!==database||r.login!=='crm_whatsapp_flow_fixture_login'||r.role!=='crm_whatsapp_flow_fixture_runtime'||r.rls!==true)
         throw new Error('FLOW_FIXTURE_DB_SCOPE_INVALID')
       if(schemaOnly){
-        const rights=await client.query(`WITH app AS (SELECT oid FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname NOT IN ('information_schema','movil_flow_fixture'))
-          SELECT EXISTS(SELECT 1 FROM app WHERE has_schema_privilege(current_user,oid,'USAGE,CREATE') OR has_schema_privilege(session_user,oid,'USAGE,CREATE')) AS other_schema`)
-        if(rights.rows[0]?.other_schema!==false)throw new Error('FLOW_FIXTURE_DB_SCOPE_INVALID')
+        const rights=await client.query(`WITH principals AS (SELECT current_user::text AS role UNION SELECT session_user::text),
+          app AS (SELECT oid FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname NOT IN ('information_schema','movil_flow_fixture'))
+          SELECT EXISTS(SELECT 1 FROM principals p CROSS JOIN app WHERE has_schema_privilege(p.role,app.oid,'CREATE')) AS schema_grant,
+          EXISTS(SELECT 1 FROM principals p CROSS JOIN app JOIN pg_class c ON c.relnamespace=app.oid
+            WHERE c.relkind IN ('r','p','v','m','f') AND
+            (has_table_privilege(p.role,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR
+             has_any_column_privilege(p.role,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))) AS relation_grant,
+          EXISTS(SELECT 1 FROM principals p CROSS JOIN app JOIN pg_class c ON c.relnamespace=app.oid
+            WHERE c.relkind='S' AND has_sequence_privilege(p.role,c.oid,'USAGE,SELECT,UPDATE')) AS sequence_grant,
+          EXISTS(SELECT 1 FROM principals p CROSS JOIN app JOIN pg_proc f ON f.pronamespace=app.oid
+            WHERE f.prosecdef AND has_function_privilege(p.role,f.oid,'EXECUTE')) AS routine_grant`)
+        const access=rights.rows[0]
+        if(!access||access.schema_grant||access.relation_grant||access.sequence_grant||access.routine_grant)
+          throw new Error('FLOW_FIXTURE_DB_SCOPE_INVALID')
       }
       const result=await client.query(sql,values)
       return {rows:result.rows,rowCount:result.rowCount}

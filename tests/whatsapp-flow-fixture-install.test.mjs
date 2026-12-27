@@ -14,8 +14,7 @@ test('fixture SQL role case isolation and same-cluster privilege detector', asyn
         await db.exec("GRANT crm_whatsapp_flow_fixture_runtime TO crm_whatsapp_flow_fixture_login WITH INHERIT FALSE, SET TRUE");
         const rights = await db.query("SELECT has_schema_privilege('crm_whatsapp_flow_fixture_runtime','public','USAGE') AS public_usage");
         assert.equal(rights.rows[0].public_usage, true);
-        // Existing PUBLIC USAGE would block the installer same-cluster mode; this
-        // disposable database keeps it unmodified. Test the fixture privileges too.
+        // Bare PUBLIC USAGE is harmless; test that exact fixture row isolation still holds.
         await db.exec("SET ROLE crm_whatsapp_flow_fixture_runtime");
         const probe = await db.query("SELECT row_security_active('movil_flow_fixture.attempt'::regclass) AS rls,has_table_privilege('movil_flow_fixture.attempt','DELETE') AS can_delete");
         assert.equal(probe.rows[0].rls, true);
@@ -33,6 +32,56 @@ test('fixture SQL role case isolation and same-cluster privilege detector', asyn
         await assert.rejects(db.query(encryptionInsert, ['LAB-WF-000000000000', ...encryptionParams.slice(1)]), /row-level security/);
         await assert.rejects(db.query("DELETE FROM movil_flow_fixture.encryption_registration"), /permission denied/);
         await db.exec("RESET ROLE");
+    }
+    finally {
+        await db.close();
+    }
+});
+test('schema-only installer and runtime permit PUBLIC USAGE but reject effective app data/DDL/definer privileges', async () => {
+    const db = new PGlite();
+    try {
+        const install = await readFile(new URL('../scripts/whatsapp-flow-fixture/install-flow-fixture.mjs', import.meta.url), 'utf8');
+        const runtime = await readFile(new URL('../lib/flow-fixture-server-runtime.ts', import.meta.url), 'utf8');
+        const installerSql = install.match(/const rights=await admin\.query\(`([\s\S]*?)`,\[\[group,login\]\]\)/)?.[1];
+        const runtimeSql = runtime.match(/const rights=await client\.query\(`([\s\S]*?)`\)/)?.[1];
+        assert.ok(installerSql && runtimeSql);
+        const group = 'crm_whatsapp_flow_fixture_runtime', login = 'crm_whatsapp_flow_fixture_login';
+        await db.exec(`CREATE ROLE ${group} NOLOGIN NOINHERIT NOBYPASSRLS; CREATE ROLE ${login} LOGIN NOINHERIT NOBYPASSRLS;
+    GRANT ${group} TO ${login} WITH INHERIT FALSE, SET TRUE;
+    CREATE TABLE public.fixture_real_data(id int,secret text);
+    CREATE SEQUENCE public.fixture_real_sequence;
+    CREATE FUNCTION public.fixture_invoker() RETURNS integer LANGUAGE sql SECURITY INVOKER AS 'SELECT 1';`);
+        const usage = await db.query("SELECT has_schema_privilege($1,'public','USAGE') AS usage,has_schema_privilege($1,'public','CREATE') AS creation", [group]);
+        assert.deepEqual(usage.rows[0], { usage: true, creation: false });
+        async function checks(expected) {
+            assert.deepEqual((await db.query(installerSql, [[group, login]])).rows[0], expected);
+            await db.exec(`SET SESSION AUTHORIZATION ${login}; SET ROLE ${group};`);
+            try {
+                assert.deepEqual((await db.query(runtimeSql)).rows[0], expected);
+            }
+            finally {
+                await db.exec("RESET ROLE; SET SESSION AUTHORIZATION DEFAULT");
+            }
+        }
+        const none = { schema_grant: false, relation_grant: false, sequence_grant: false, routine_grant: false };
+        await checks(none);
+        // Default USAGE never confers data access. Detect effective grants to both
+        // roles, even one granted to the LOGIN but not inherited by SET ROLE.
+        await db.exec("GRANT SELECT ON public.fixture_real_data TO PUBLIC");
+        await checks({ ...none, relation_grant: true });
+        await db.exec("REVOKE SELECT ON public.fixture_real_data FROM PUBLIC");
+        await db.exec(`GRANT SELECT(secret) ON public.fixture_real_data TO ${login}`);
+        await checks({ ...none, relation_grant: true });
+        await db.exec(`REVOKE SELECT(secret) ON public.fixture_real_data FROM ${login}`);
+        await db.exec("GRANT USAGE ON SEQUENCE public.fixture_real_sequence TO PUBLIC");
+        await checks({ ...none, sequence_grant: true });
+        await db.exec("REVOKE USAGE ON SEQUENCE public.fixture_real_sequence FROM PUBLIC");
+        await db.exec("ALTER FUNCTION public.fixture_invoker() SECURITY DEFINER");
+        await checks({ ...none, routine_grant: true });
+        await db.exec("REVOKE EXECUTE ON FUNCTION public.fixture_invoker() FROM PUBLIC");
+        await checks(none);
+        await db.exec("GRANT CREATE ON SCHEMA public TO PUBLIC");
+        await checks({ ...none, schema_grant: true });
     }
     finally {
         await db.close();
