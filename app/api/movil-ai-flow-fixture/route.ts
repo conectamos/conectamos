@@ -1,6 +1,7 @@
 import {verifyFixtureControl} from '@/lib/flow-fixture-control'
 import {configuredFlowFixtureRuntime,configuredFixtureEncryptionRegistration} from '@/lib/flow-fixture-server-runtime'
 import {createMetaAttentionAdapter} from '@/lib/crm-meta'
+import {FixtureEncryptionReadError} from '@/lib/flow-fixture-encryption'
 import {readAuthoritativeFixtureSource} from '@/lib/flow-fixture-source-reader'
 export const runtime='nodejs'
 export const dynamic='force-dynamic'
@@ -20,7 +21,14 @@ export async function POST(request:Request){
  const operation=verifyFixtureControl(Buffer.concat(parts),request.headers,process.env)
  if(!operation)return unavailable()
  try{
-   if(operation.operation==='read-encryption')return reply(await createMetaAttentionAdapter().readFixtureEncryptionStatus())
+   if(operation.operation==='read-encryption'){
+     try{return reply(await createMetaAttentionAdapter().readFixtureEncryptionStatus())}
+     catch(error){
+       // Only the already-authenticated, explicitly authorized read receives this enum-only diagnostic.
+       if(error instanceof FixtureEncryptionReadError)return reply({code:'FLOW_FIXTURE_OPERATION_HELD',diagnostic:error.diagnostic},409)
+       return reply({code:'FLOW_FIXTURE_OPERATION_HELD'},409)
+     }
+   }
    if(operation.operation==='register-encryption')return reply(await configuredFixtureEncryptionRegistration().register(operation.encryptionRegistration))
    if(operation.operation==='read-source')return reply(await readAuthoritativeFixtureSource())
    const fixture=configuredFlowFixtureRuntime(process.env,operation.sourceProof,operation.operation==='issue'?'initial':operation.operation==='issue-protected-link'?'protected-link':undefined)

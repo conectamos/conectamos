@@ -5,7 +5,7 @@ import {checkServerIdentity} from 'node:tls'
 import {createMetaAttentionAdapter} from './crm-meta'
 import {createConectamosFlowFixtureInstallation} from './flow-fixture-installation'
 import {createSignedFixtureSourceReader} from './flow-fixture-source'
-import {readFixtureConfiguration,parseAuthenticatedCompletions,type NativeCompletionCustody,type FixtureConfiguration,type FlowRecord} from './flow-fixture'
+import {readFixtureConfiguration,readFixtureSourceConfiguration,readFixtureAuthorityLedger,parseAuthenticatedCompletions,type NativeCompletionCustody,type FixtureConfiguration,type FlowRecord} from './flow-fixture'
 import {readCurrentFixtureFacts} from './flow-fixture-source-facts'
 import type {FlowFixtureDb} from './flow-fixture-pg'
 import {createPgFlowFixtureStore} from './flow-fixture-pg'
@@ -87,6 +87,13 @@ function fixtureDbForScope(env:NodeJS.ProcessEnv,caseRef:string){
  if(!fixtureDatabase){fixtureDatabase=isolatedFixtureDb(env);fixtureDatabasePin=pin}
  else if(fixtureDatabasePin!==pin)throw new Error('FLOW_FIXTURE_DB_SCOPE_INVALID')
  return fixtureDatabase
+}
+export function configuredFixtureSourceLedger(env=process.env){
+ const config=readFixtureSourceConfiguration(env)
+ if(!config)return null
+ const db=fixtureDbForScope(env,config.caseRef),store=createPgFlowFixtureStore(db)
+ // Expose only the single scoped authority ledger read; no provider/sender construction.
+ return {authorityLedger:()=>readFixtureAuthorityLedger(config,store)}
 }
 export function configuredFixtureEncryptionRegistration(env=process.env){
  const scope=registrationScope(env)

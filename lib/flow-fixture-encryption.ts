@@ -12,3 +12,33 @@ export function parseFixtureEncryptionState(raw:unknown){
  const spki=publicKey.export({format:'der',type:'spki'})
  return {keyPresent:true,signatureValid:row.business_public_key_signature_status==='VALID',spkiSha256:createHash('sha256').update(spki).digest('hex')}
 }
+
+
+export type EncryptionReadStage='config'|'scope'|'verify'|'graph'|'parse'
+export type EncryptionReadDiagnostic={
+ stage:EncryptionReadStage
+ errorClass:'AttentionMetaError'|'OtherError'
+ metaCode?:string
+ metaHttpStatus?:number
+ retryable?:boolean
+ scope?:{readEnabled:boolean;readApproved:boolean;encryptionPhoneMatches:boolean;wabaMatches:boolean;phoneMatches:boolean}
+ responseShape?:ReturnType<typeof describeFixtureEncryptionShape>
+}
+export function describeFixtureEncryptionShape(raw:unknown){
+ const value=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw as Record<string,unknown>:null
+ if(!value||!Object.hasOwn(value,'data'))return {data:'missing'} as const
+ if(!Array.isArray(value.data))return {data:'non-array'} as const
+ if(value.data.length!==1)return {data:'array',rows:value.data.length===0?'zero':'multiple'} as const
+ const row=value.data[0]
+ if(!row||typeof row!=='object'||Array.isArray(row))return {data:'array',rows:'one',row:'non-object'} as const
+ const key=row.business_public_key
+ const keyShape=!Object.hasOwn(row,'business_public_key')?'missing':key===null?'null':typeof key!=='string'?'non-string':
+  key.trim()===''?'empty':key.startsWith('-----BEGIN PUBLIC KEY-----')?'public-pem-like':'other-string'
+ const signature=row.business_public_key_signature_status
+ const signatureShape=!Object.hasOwn(row,'business_public_key_signature_status')?'missing':signature===null?'null':typeof signature!=='string'?'non-string':
+  signature==='VALID'?'VALID':signature==='MISMATCH'?'MISMATCH':signature.trim()===''?'empty':'other-string'
+ return {data:'array',rows:'one',row:'object',keyShape,signatureShape} as const
+}
+export class FixtureEncryptionReadError extends Error{
+ constructor(readonly diagnostic:EncryptionReadDiagnostic){super('FLOW_FIXTURE_ENCRYPTION_READ_HELD');this.name='FixtureEncryptionReadError'}
+}

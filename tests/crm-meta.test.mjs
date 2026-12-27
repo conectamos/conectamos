@@ -281,3 +281,35 @@ test("media range still checks complete bytes against original durable message h
  });
  await assert.rejects(adapter({fetch:mock.fetch}).downloadMedia({mediaId:"300000000003",range:"bytes=0-3",expectedSha256:"0".repeat(64)}),{code:"INVALID_MEDIA_HASH"});
 });
+const readEncryptionEnv={...config,CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_READ_ENABLED:"true",CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_READ_APPROVED:"true",
+ CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_PHONE_NUMBER_ID:config.CRM_WHATSAPP_PHONE_NUMBER_ID,
+ CRM_WHATSAPP_FLOW_FIXTURE_EXPECTED_WABA_ID:config.CRM_WHATSAPP_BUSINESS_ACCOUNT_ID,
+ CRM_WHATSAPP_FLOW_FIXTURE_EXPECTED_PHONE_NUMBER_ID:config.CRM_WHATSAPP_PHONE_NUMBER_ID};
+test("fixture encryption read reports only sanitized configuration and scope diagnostics",async()=>{
+ const a=adapter({env:{...readEncryptionEnv,CRM_WHATSAPP_ACCESS_TOKEN:undefined}});
+ await assert.rejects(a.readFixtureEncryptionStatus(),error=>{
+  assert.deepEqual(error.diagnostic,{stage:"config",errorClass:"AttentionMetaError",metaCode:"META_NOT_CONFIGURED",metaHttpStatus:503,retryable:false});return true;
+ });
+ const b=adapter({env:{...readEncryptionEnv,CRM_WHATSAPP_FLOW_FIXTURE_EXPECTED_WABA_ID:"9876543210"}});
+ await assert.rejects(b.readFixtureEncryptionStatus(),error=>{
+  assert.deepEqual(error.diagnostic.scope,{readEnabled:true,readApproved:true,encryptionPhoneMatches:true,wabaMatches:false,phoneMatches:true});
+  assert.equal(error.diagnostic.stage,"scope");assert.equal(JSON.stringify(error.diagnostic).includes("9876543210"),false);return true;
+ });
+});
+test("fixture encryption read distinguishes verify, Graph rejection and parser shape without raw response",async()=>{
+ const badIdentity=transport((url)=>url.pathname.endsWith("/"+config.CRM_WHATSAPP_PHONE_NUMBER_ID)?json({id:"999999999999",display_phone_number:config.CRM_WHATSAPP_DISPLAY_PHONE}):null);
+ await assert.rejects(adapter({env:readEncryptionEnv,fetch:badIdentity.fetch}).readFixtureEncryptionStatus(),error=>{
+  assert.equal(error.diagnostic.stage,"verify");assert.equal(error.diagnostic.metaCode,"META_SCOPE_MISMATCH");return true;
+ });
+ const denied=transport(url=>url.pathname.endsWith("/whatsapp_business_encryption")?json({error:{code:200,message:"secret raw response"}},403):null);
+ await assert.rejects(adapter({env:readEncryptionEnv,fetch:denied.fetch}).readFixtureEncryptionStatus(),error=>{
+  assert.equal(error.diagnostic.stage,"graph");assert.equal(error.diagnostic.metaCode,"META_PERMISSION_REQUIRED");assert.equal(JSON.stringify(error.diagnostic).includes("secret raw response"),false);return true;
+ });
+ const ambiguous=transport(url=>url.pathname.endsWith("/whatsapp_business_encryption")?json({data:[{business_public_key:"",business_public_key_signature_status:"unrecognized private status",other:"sensitive raw data"}]}):null);
+ await assert.rejects(adapter({env:readEncryptionEnv,fetch:ambiguous.fetch}).readFixtureEncryptionStatus(),error=>{
+  assert.deepEqual(error.diagnostic,{stage:"parse",errorClass:"OtherError",responseShape:{data:"array",rows:"one",row:"object",keyShape:"empty",signatureShape:"other-string"}});
+  assert.equal(JSON.stringify(error.diagnostic).includes("sensitive raw data"),false);return true;
+ });
+ const absent=transport(url=>url.pathname.endsWith("/whatsapp_business_encryption")?json({data:[]}):null);
+ assert.deepEqual(await adapter({env:readEncryptionEnv,fetch:absent.fetch}).readFixtureEncryptionStatus(),{keyPresent:false,signatureValid:false,spkiSha256:null});
+});

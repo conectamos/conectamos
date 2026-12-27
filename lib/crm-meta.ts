@@ -1,6 +1,6 @@
 // Adapted from the existing FINSERPAY Meta transport, isolated for CONECTAMOS.
 import "server-only";
-import {parseFixtureEncryptionState} from "./flow-fixture-encryption";
+import {parseFixtureEncryptionState,describeFixtureEncryptionShape,FixtureEncryptionReadError,type EncryptionReadDiagnostic,type EncryptionReadStage} from "./flow-fixture-encryption";
 import {registrationScope,validateEncryptionRegistrationPublicKey,type EncryptionRegistrationInput} from "./flow-fixture-encryption-registration";
 import {readFixtureConfiguration,validateInteractiveFlow,validateProtectedLinkText,redactFixtureLink} from "./flow-fixture";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
@@ -637,16 +637,42 @@ export function createMetaAttentionAdapter(options: Options = {}) {
   // The caller must first durably reserve its exact fixture attempt through createFixtureService.
   /** Exact read-only scope, independent of the two fixture send flags. */
   async function readFixtureEncryptionStatus() {
-    const cfg=config();
-    if(env.CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_READ_ENABLED!=="true"||
-       env.CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_READ_APPROVED!=="true"||
-       env.CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_PHONE_NUMBER_ID!==cfg.phoneNumberId||
-       env.CRM_WHATSAPP_FLOW_FIXTURE_EXPECTED_WABA_ID!==cfg.wabaId||env.CRM_WHATSAPP_FLOW_FIXTURE_EXPECTED_PHONE_NUMBER_ID!==cfg.phoneNumberId)
-      fail("FLOW_FIXTURE_ENCRYPTION_READ_BLOCKED","Consulta de cifrado no autorizada.",403);
-    await verifyConnection();
-    if(!sameConfig(cfg,config()))fail("META_SCOPE_CONFIG","Cambió la configuración de la línea.",503);
-    const result=await graph(`${cfg.phoneNumberId}/whatsapp_business_encryption`,{});
-    return parseFixtureEncryptionState(result);
+    let stage:EncryptionReadStage="config";
+    let diagnosticScope:EncryptionReadDiagnostic["scope"];
+    let result:unknown;
+    try{
+      const cfg=config();
+      stage="scope";
+      diagnosticScope={
+        readEnabled:env.CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_READ_ENABLED==="true",
+        readApproved:env.CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_READ_APPROVED==="true",
+        encryptionPhoneMatches:env.CRM_WHATSAPP_FLOW_FIXTURE_ENCRYPTION_PHONE_NUMBER_ID===cfg.phoneNumberId,
+        wabaMatches:env.CRM_WHATSAPP_FLOW_FIXTURE_EXPECTED_WABA_ID===cfg.wabaId,
+        phoneMatches:env.CRM_WHATSAPP_FLOW_FIXTURE_EXPECTED_PHONE_NUMBER_ID===cfg.phoneNumberId
+      };
+      if(Object.values(diagnosticScope).some(match=>!match))
+        fail("FLOW_FIXTURE_ENCRYPTION_READ_BLOCKED","Consulta de cifrado no autorizada.",403);
+      stage="verify";
+      await verifyConnection();
+      if(!sameConfig(cfg,config()))fail("META_SCOPE_CONFIG","Cambió la configuración de la línea.",503);
+      stage="graph";
+      result=await graph(`${cfg.phoneNumberId}/whatsapp_business_encryption`,{});
+      stage="parse";
+      return parseFixtureEncryptionState(result);
+    }catch(error){
+      const diagnostic:EncryptionReadDiagnostic={stage,errorClass:error instanceof AttentionMetaError?"AttentionMetaError":"OtherError"};
+      if(error instanceof AttentionMetaError){
+        const codes=["META_SCOPE_CONFIG","META_NOT_CONFIGURED","META_SCOPE_MISMATCH","META_PERMISSION_REQUIRED",
+          "META_ACCOUNT_RATE_LIMIT","META_RATE_LIMIT","META_UPSTREAM_UNAVAILABLE","META_HTTP_ERROR","META_TIMEOUT",
+          "META_TEMPORARILY_UNAVAILABLE","META_UNAVAILABLE","INVALID_RESPONSE","FLOW_FIXTURE_ENCRYPTION_READ_BLOCKED"];
+        diagnostic.metaCode=codes.includes(error.code)?error.code:"OTHER";
+        if(Number.isInteger(error.status)&&error.status>=400&&error.status<=599)diagnostic.metaHttpStatus=error.status;
+        diagnostic.retryable=error.retryable;
+      }
+      if(stage==="scope"&&diagnosticScope)diagnostic.scope=diagnosticScope;
+      if(stage==="parse")diagnostic.responseShape=describeFixtureEncryptionShape(result);
+      throw new FixtureEncryptionReadError(diagnostic);
+    }
   }
   /** Explicit registration only for the approved empty phone key and exact draft Flow. */
   async function registerFixtureEncryptionPublicKey(input:EncryptionRegistrationInput,beforePost:BeforeSend) {

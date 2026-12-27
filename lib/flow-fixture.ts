@@ -121,6 +121,12 @@ export function readFixtureConfiguration(env: Record<string,string|undefined>): 
   return { ...scope as Omit<FixtureConfiguration,'enabled'|'approved'|'syntheticOnly'|'senderDigestKey'>, enabled:true,approved:true,syntheticOnly:true,senderDigestKey }
 }
 
+/** Source read is separately approved and cannot construct a sender or enable the ordinary fixture runtime. */
+export function readFixtureSourceConfiguration(env:Record<string,string|undefined>):FixtureConfiguration|null{
+  if(env.CRM_WHATSAPP_FLOW_FIXTURE_SOURCE_READ_ENABLED!=='true'||env.CRM_WHATSAPP_FLOW_FIXTURE_SOURCE_READ_APPROVED!=='true')return null
+  return readFixtureConfiguration({...env,CRM_WHATSAPP_FLOW_FIXTURE_ENABLED:'true',CRM_WHATSAPP_FLOW_FIXTURE_APPROVED:'true'})
+}
+
 export function buildInteractiveFlow(flowId: string, flowToken: string) {
   if(!matches(flowId,META_ID) || !matches(flowToken,TOKEN)) throw new Error('FLOW_FIXTURE_INVALID_PAYLOAD')
   return {type:'flow',body:{text:BODY},action:{name:'flow',parameters:{
@@ -147,6 +153,11 @@ const scopeOf = (c:FixtureScope) => ({caseRef:c.caseRef,requestRef:c.requestRef,
 const sameScope = (a:FixtureScope,b:FixtureScope) => a.caseRef===b.caseRef&&a.requestRef===b.requestRef&&a.recipientRef===b.recipientRef
 function currentScope(c:FixtureConfiguration) {
   return digest(c.senderDigestKey,'scope',JSON.stringify([c.caseRef,c.requestRef,c.recipientRef,c.wabaId,c.phoneNumberId,c.flowId,c.testRecipient,c.ownerApprovalDigest]))
+}
+export async function readFixtureAuthorityLedger(c:FixtureConfiguration,store:Pick<FlowStore,'current'>){
+  const record=await store.current(c.caseRef)
+  if(record&&(!sameScope(c,record)||record.scopeDigest!==currentScope(c)))throw new Error('FLOW_FIXTURE_STATUS_UNVERIFIED')
+  return record
 }
 function validWindow(c:FixtureConfiguration, w:AuthorizedTestWindow, now:number) {
   return w?.testTargetVerified===true&&w.outsidePilot===true&&w.held===false&&w.testRecipient===c.testRecipient&&
@@ -347,9 +358,7 @@ export function createFixtureService(options:{config:FixtureConfiguration;store:
       remainingCount:record.remainingCount,requiredCount:record.requiredCount,creditChecks:0,identityVerified:false,creditApproved:false,saleClosed:false}
   }
   async function authorityLedger(){
-    const record=await store.current(c.caseRef)
-    if(record&&record.scopeDigest!==scopeDigest)throw new Error('FLOW_FIXTURE_STATUS_UNVERIFIED')
-    return record
+    return readFixtureAuthorityLedger(c,store)
   }
   return {issue,ingest,sendProtectedLink,refreshProtectedStatus,projection,authorityLedger}
 }

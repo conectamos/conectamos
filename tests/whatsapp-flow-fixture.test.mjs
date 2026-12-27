@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHmac, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
-import { createFixtureService, parseAuthenticatedCompletions, readFixtureConfiguration, validateInteractiveFlow, redactFixtureLink } from '../lib/flow-fixture.ts';
+import { createFixtureService, parseAuthenticatedCompletions, readFixtureConfiguration, readFixtureSourceConfiguration, readFixtureAuthorityLedger, validateInteractiveFlow, redactFixtureLink } from '../lib/flow-fixture.ts';
 import { createPgFlowFixtureStore } from '../lib/flow-fixture-pg.ts';
 const time = Date.parse('2026-12-27T17:30:00.000Z');
 const date = (ms) => new Date(ms).toISOString();
@@ -13,7 +13,7 @@ const prior = 'wamid.fixture-prior';
 const outbound = 'wamid.fixture-outbound';
 const response = 'wamid.fixture-response';
 const secret = 'synthetic-only-secret-no-real-service';
-const config = readFixtureConfiguration({
+const fixtureEnv = {
     CRM_WHATSAPP_FLOW_FIXTURE_ENABLED: 'true', CRM_WHATSAPP_FLOW_FIXTURE_APPROVED: 'true',
     CRM_WHATSAPP_FLOW_FIXTURE_CASE_REF: 'LAB-WF-ABCDEF012345',
     CRM_WHATSAPP_FLOW_FIXTURE_REQUEST_REF: 'LAB-FLOW-REQ-' + 'a'.repeat(32),
@@ -25,7 +25,8 @@ const config = readFixtureConfiguration({
     CRM_WHATSAPP_FLOW_FIXTURE_OWNER_APPROVAL_DIGEST: 'c'.repeat(64),
     CRM_WHATSAPP_FLOW_FIXTURE_REFERENCE_KEY: randomBytes(32).toString('base64url'),
     CRM_WHATSAPP_APP_SECRET: secret,
-});
+};
+const config = readFixtureConfiguration(fixtureEnv);
 const signed = (object) => {
     const raw = Buffer.from(JSON.stringify(object));
     const signature = 'sha256=' + createHmac('sha256', secret).update(raw).digest('hex');
@@ -278,3 +279,17 @@ test('unknown second transport is held permanently, no repeat or projected closu
         await s.pg.close();
     }
 });
+
+test('source-only control reads a scoped authority ledger while general fixture remains disabled',async()=>{
+ const env={...fixtureEnv,CRM_WHATSAPP_FLOW_FIXTURE_ENABLED:'false',CRM_WHATSAPP_FLOW_FIXTURE_APPROVED:'false',
+  CRM_WHATSAPP_FLOW_FIXTURE_SOURCE_READ_ENABLED:'true',CRM_WHATSAPP_FLOW_FIXTURE_SOURCE_READ_APPROVED:'true'}
+ assert.equal(readFixtureConfiguration(env),null)
+ const source=readFixtureSourceConfiguration(env)
+ assert.ok(source)
+ const reads=[]
+ assert.equal(await readFixtureAuthorityLedger(source,{async current(caseRef){reads.push(caseRef);return null}}),null)
+ assert.deepEqual(reads,[config.caseRef])
+ assert.equal(readFixtureConfiguration(env),null)
+ assert.equal(readFixtureSourceConfiguration({...env,CRM_WHATSAPP_FLOW_FIXTURE_SOURCE_READ_APPROVED:'false'}),null)
+ await assert.rejects(readFixtureAuthorityLedger(source,{async current(){return {caseRef:'LAB-WF-000000000000',scopeDigest:'a'.repeat(64)}}}),/UNVERIFIED/)
+})
