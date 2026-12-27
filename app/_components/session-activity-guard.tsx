@@ -13,8 +13,8 @@ export default function SessionActivityGuard() {
   const pathname = usePathname();
 
   useEffect(() => {
-    // Public CRM notices must remain readable without a session.
-    if (["/privacidad", "/eliminacion-de-datos", "/crm-captura", CRM_INTERNAL_MOBILE_PATH, CRM_INTERNAL_MOBILE_LOGIN]
+    // Public company information and CRM notices must remain readable without a session.
+    if (["/empresa", "/privacidad", "/eliminacion-de-datos", "/crm-captura", CRM_INTERNAL_MOBILE_PATH, CRM_INTERNAL_MOBILE_LOGIN]
       .includes(pathname.replace(/\/+$/, ""))) return;
     let disposed = false;
     let authState: "unknown" | "active" | "inactive" = "unknown";

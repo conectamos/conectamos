@@ -25,12 +25,12 @@ function financialReset(pathname) {
 }
 
 test("leer un aviso público no borra la cookie financiera ni cambia las excepciones financieras vigentes", () => {
-  for (const path of ["/privacidad", "/privacidad/", "/eliminacion-de-datos", "/eliminacion-de-datos/",
+  for (const path of ["/empresa", "/empresa/", "/privacidad", "/privacidad/", "/eliminacion-de-datos", "/eliminacion-de-datos/",
     "/mensajes-internos", "/mensajes-internos/ingresar",
     "/dashboard/financiero", "/dashboard/financiero/cartera", "/dashboard/analitico", "/dashboard/analitico/ventas"]) {
     assert.deepEqual(financialReset(path), [], path);
   }
-  for (const path of ["/", "/dashboard", "/dashboard/crm", "/inventario-principal", "/privacidad/otra"]) {
+  for (const path of ["/", "/dashboard", "/dashboard/crm", "/inventario-principal", "/privacidad/otra", "/empresa/otra"]) {
     assert.deepEqual(financialReset(path), [{ url: "/api/financiero/acceso", method: "DELETE", credentials: "include" }], path);
   }
 });

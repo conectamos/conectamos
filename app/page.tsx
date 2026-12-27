@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import styles from "./login.module.css";
 import { LOGIN_NAVIDENO } from "./login-config";
@@ -1056,6 +1057,13 @@ export default function Home() {
             <LoginLockIcon />
             <span>Acceso exclusivo para personal autorizado</span>
           </div>
+          {!modoChat && (
+            <div className={styles.companyIdentity}>
+              <Link href="/empresa">
+                CONECTAMOS es la marca comercial de FINANSERVICES SAS
+              </Link>
+            </div>
+          )}
         </div>
       </section>
       <div className={styles.mascot} aria-hidden="true">

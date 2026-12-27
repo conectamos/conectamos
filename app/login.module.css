@@ -264,6 +264,27 @@
 
 .footer svg { flex-shrink: 0; width: 18px; height: 18px; }
 
+.companyIdentity {
+  margin-top: 4px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.companyIdentity a {
+  display: inline-flex;
+  min-height: 44px;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  color: #475569;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.companyIdentity a:hover { color: #b91c1c; }
+.companyIdentity a:focus-visible { outline: 2px solid var(--red); outline-offset: 4px; }
+
 @media (max-width: 1023px) {
   .access { padding-bottom: 0; }
   .card { width: min(100%, 520px); }

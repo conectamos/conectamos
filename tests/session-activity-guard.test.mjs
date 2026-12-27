@@ -153,8 +153,8 @@ test("al confirmar la sesión renueva la actividad visible sin esperar un minuto
   p.assertReadOnly(); p.unmount();
 });
 
-test("los dos avisos públicos se leen sin consultar sesión, renovar actividad ni redirigir por 401", async () => {
-  for (const pathname of ["/privacidad", "/privacidad/", "/eliminacion-de-datos", "/eliminacion-de-datos/",
+test("la información empresarial y los avisos públicos se leen sin consultar sesión, renovar actividad ni redirigir por 401", async () => {
+  for (const pathname of ["/empresa", "/empresa/", "/privacidad", "/privacidad/", "/eliminacion-de-datos", "/eliminacion-de-datos/",
     "/mensajes-internos", "/mensajes-internos/ingresar"]) {
     const p = probe({ pathname, get: [() => Response.json({ error: "No autenticado" }, { status: 401 })] });
     await flush(); await p.emit("click"); await p.advance(2 * HOUR);

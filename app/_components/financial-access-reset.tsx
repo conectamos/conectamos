@@ -8,7 +8,7 @@ export default function FinancialAccessReset() {
   const pathname = usePathname();
 
   useEffect(() => {
-    if (["/privacidad", "/eliminacion-de-datos", "/crm-captura", CRM_INTERNAL_MOBILE_PATH, CRM_INTERNAL_MOBILE_LOGIN]
+    if (["/empresa", "/privacidad", "/eliminacion-de-datos", "/crm-captura", CRM_INTERNAL_MOBILE_PATH, CRM_INTERNAL_MOBILE_LOGIN]
       .includes(pathname.replace(/\/+$/, ""))) return;
     if (
       pathname.startsWith("/dashboard/financiero") ||

@@ -160,14 +160,14 @@ test("los recursos públicos no habilitan recibos, archivos privados o rutas API
   assert.equal(paths.puedeAccederRutaBodega("/api/inventario-principal/../ventas"), false);
 });
 
-test("sólo los dos avisos CRM son públicos sin consultar sesión ni abrir páginas o API protegidas", async () => {
+test("la información empresarial y los avisos CRM son públicos sin consultar sesión ni abrir páginas o API protegidas", async () => {
   const h = harness({ rolNombre: "BODEGA", perfilTipo: "BODEGA" });
-  for (const path of ["/privacidad", "/privacidad/", "/eliminacion-de-datos", "/eliminacion-de-datos/"]) {
+  for (const path of ["/empresa", "/empresa/", "/privacidad", "/privacidad/", "/eliminacion-de-datos", "/eliminacion-de-datos/"]) {
     assert.equal(paths.esRutaPublicaBodega(path), true);
     assert.equal((await h.proxy(h.request(path))).next, true);
   }
   assert.equal(h.calls.length, 0, "La lectura pública no depende de credenciales ni base de datos");
-  for (const path of ["/privacidad/otra", "/eliminacion-de-datos/otra", "/api/privacidad", "/api/eliminacion-de-datos"]) {
+  for (const path of ["/empresa/otra", "/api/empresa", "/privacidad/otra", "/eliminacion-de-datos/otra", "/api/privacidad", "/api/eliminacion-de-datos"]) {
     assert.equal(paths.esRutaPublicaBodega(path), false);
     const response = await h.proxy(h.request(path));
     assert.equal(response.status, path.startsWith("/api/") ? 403 : 307, path);
