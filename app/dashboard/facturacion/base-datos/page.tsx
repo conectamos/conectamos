@@ -9,15 +9,23 @@ import {
   resolverFiltroSedeBaseDatos,
 } from "@/lib/facturacion-base-datos-columnas";
 import {
-  getBogotaMonthRangeFromInput,
   getCurrentBogotaMonthInput,
+  getTodayBogotaDateKey,
 } from "@/lib/ventas-utils";
+import { resolverPeriodoBaseDatos } from "@/lib/facturacion-base-datos-periodo";
 import BaseDatosView from "./base-datos-view";
 
 export default async function FacturacionBaseDatosPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ period?: string | string[]; sedeId?: string | string[] }>;
+  searchParams?: Promise<{
+    tipo?: string | string[];
+    period?: string | string[];
+    fecha?: string | string[];
+    desde?: string | string[];
+    hasta?: string | string[];
+    sedeId?: string | string[];
+  }>;
 }) {
   const session = await requireSessionPage();
 
@@ -25,10 +33,17 @@ export default async function FacturacionBaseDatosPage({
     redirect("/dashboard");
   }
 
-  const params = await searchParams;
-  const requestedPeriod = typeof params?.period === "string" ? params.period : getCurrentBogotaMonthInput();
-  const period = getBogotaMonthRangeFromInput(requestedPeriod)?.key || getCurrentBogotaMonthInput();
-  const periodLabel = getBogotaMonthRangeFromInput(period)?.label || period;
+  const params = (await searchParams) ?? {};
+  const periodo = resolverPeriodoBaseDatos(params);
+  const tipo = periodo.valido ? periodo.tipo : params.tipo === "dia" || params.tipo === "rango" ? params.tipo : "mes";
+  const today = getTodayBogotaDateKey();
+  const currentMonth = getCurrentBogotaMonthInput();
+  const period = periodo.valido && periodo.tipo === "mes"
+    ? periodo.key
+    : typeof params.period === "string" ? params.period : currentMonth;
+  const fecha = typeof params.fecha === "string" ? params.fecha : today;
+  const desde = typeof params.desde === "string" ? params.desde : `${currentMonth}-01`;
+  const hasta = typeof params.hasta === "string" ? params.hasta : today;
 
   const sedes = (await prisma.sede.findMany({
     where: { activa: true },
@@ -42,9 +57,9 @@ export default async function FacturacionBaseDatosPage({
     : undefined;
   const sedeInvalida = !filtro.valido || (filtro.sedeId !== null && !sede);
   const sedeFiltro = sedeInvalida ? "" : sede ? String(sede.id) : "TODAS";
-  const exportHref = sedeInvalida
+  const exportHref = sedeInvalida || !periodo.valido
     ? null
-    : "/api/facturador/base-datos?" + new URLSearchParams({ period, sedeId: sedeFiltro }).toString();
+    : "/api/facturador/base-datos?" + new URLSearchParams({ ...periodo.parametros, sedeId: sedeFiltro }).toString();
 
   return (
     <BaseDatosView
@@ -52,8 +67,13 @@ export default async function FacturacionBaseDatosPage({
       logoSrc="/branding/conectamos-logo.png"
       logoWidth={669}
       logoHeight={645}
+      tipo={tipo}
       period={period}
-      periodLabel={periodLabel}
+      fecha={fecha}
+      desde={desde}
+      hasta={hasta}
+      periodLabel={periodo.valido ? periodo.label : "Sin aplicar"}
+      periodError={periodo.valido ? undefined : periodo.error}
       sedes={sedes}
       sedeFiltro={sedeFiltro}
       sedeLabel={sede?.nombre}

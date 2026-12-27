@@ -9,10 +9,7 @@ import {
   esSedeDisponibleBaseDatos,
   resolverFiltroSedeBaseDatos,
 } from "@/lib/facturacion-base-datos-columnas";
-import {
-  getBogotaMonthRangeFromInput,
-  getCurrentBogotaMonthInput,
-} from "@/lib/ventas-utils";
+import { resolverPeriodoBaseDatos } from "@/lib/facturacion-base-datos-periodo";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,12 +33,7 @@ function text(value: unknown) {
   return String(value ?? "").replace(/\s+/g, " ").trim();
 }
 
-function resolveMonth(value: string | null) {
-  const requested = value || getCurrentBogotaMonthInput();
-  return getBogotaMonthRangeFromInput(requested);
-}
-
-function isWithinMonth(value: Date | null | undefined, range: { start: Date; end: Date }) {
+function isWithinPeriod(value: Date | null | undefined, range: { start: Date; end: Date }) {
   if (!value) return false;
   return value >= range.start && value < range.end;
 }
@@ -89,14 +81,14 @@ export async function GET(req: Request) {
     }
 
     const url = new URL(req.url);
-    if (url.searchParams.getAll("period").length > 1 || url.searchParams.getAll("sedeId").length > 1) {
+    const filterNames = ["tipo", "period", "fecha", "desde", "hasta", "sedeId"];
+    if (filterNames.some(name => url.searchParams.getAll(name).length > 1)) {
       return NextResponse.json({ error: "Los filtros no pueden estar repetidos." }, { status: 400 });
     }
-    const period = resolveMonth(url.searchParams.get("period"));
-
-    if (!period) {
+    const period = resolverPeriodoBaseDatos(Object.fromEntries(url.searchParams));
+    if (!period.valido) {
       return NextResponse.json(
-        { error: "Mes invalido. Usa formato YYYY-MM." },
+        { error: period.error },
         { status: 400 }
       );
     }
@@ -195,7 +187,7 @@ export async function GET(req: Request) {
           : undefined;
         const fechaBase = venta?.fecha ?? registro.convertidoEn;
 
-        if (!isWithinMonth(fechaBase, period)) {
+        if (!isWithinPeriod(fechaBase, period)) {
           return null;
         }
 

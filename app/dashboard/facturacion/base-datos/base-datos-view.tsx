@@ -1,6 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
+import BaseDatosFilters from "./base-datos-filters";
 import styles from "./base-datos.module.css";
 
 type BaseDatosViewProps = {
@@ -8,8 +9,13 @@ type BaseDatosViewProps = {
   logoSrc: string;
   logoWidth: number;
   logoHeight: number;
+  tipo: "mes" | "dia" | "rango";
   period: string;
+  fecha: string;
+  desde: string;
+  hasta: string;
   periodLabel: string;
+  periodError?: string;
   sedes: Array<{ id: number; nombre: string }>;
   sedeFiltro: string;
   sedeLabel: string | undefined;
@@ -23,8 +29,13 @@ export default function BaseDatosView({
   logoSrc,
   logoWidth,
   logoHeight,
+  tipo,
   period,
+  fecha,
+  desde,
+  hasta,
   periodLabel,
+  periodError,
   sedes,
   sedeFiltro,
   sedeLabel,
@@ -68,50 +79,17 @@ export default function BaseDatosView({
           <p>Registros convertidos en venta.</p>
         </div>
 
-        <section className={styles.filterCard} aria-label="Filtros de consulta">
-          <form id="base-datos-filtros" method="get" className={styles.filterForm}>
-            <label htmlFor="base-datos-periodo" className={styles.field}>
-              <span>Mes comercial</span>
-              <input
-                id="base-datos-periodo"
-                type="month"
-                name="period"
-                defaultValue={period}
-                required
-                className={styles.control}
-              />
-            </label>
-            <label htmlFor="base-datos-sede" className={styles.field}>
-              <span>Sede</span>
-              <select
-                id="base-datos-sede"
-                name="sedeId"
-                defaultValue={sedeFiltro}
-                required
-                aria-invalid={sedeInvalida || undefined}
-                aria-describedby={sedeInvalida ? "base-datos-sede-error" : undefined}
-                className={styles.control}
-              >
-                {sedeInvalida && <option value="" disabled>Seleccionar sede</option>}
-                <option value="TODAS">Todas las sedes</option>
-                {sedes.map((sede) => (
-                  <option key={sede.id} value={String(sede.id)}>
-                    {sede.nombre}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button type="submit" className={styles.primaryButton}>
-              Consultar
-            </button>
-          </form>
-
-          {sedeInvalida && (
-            <p id="base-datos-sede-error" role="alert" className={styles.error}>
-              La sede indicada no es válida. Selecciona una sede disponible o Todas las sedes y pulsa Consultar para continuar.
-            </p>
-          )}
-        </section>
+        <BaseDatosFilters
+          tipo={tipo}
+          period={period}
+          fecha={fecha}
+          desde={desde}
+          hasta={hasta}
+          periodError={periodError}
+          sedes={sedes}
+          sedeFiltro={sedeFiltro}
+          sedeInvalida={sedeInvalida}
+        />
 
         <section className={styles.exportCard} aria-label="Descarga del Excel">
           <div className={styles.exportBar}>

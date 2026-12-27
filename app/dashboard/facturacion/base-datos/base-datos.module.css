@@ -161,9 +161,21 @@
 
 .filterForm {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.18fr) auto;
+  grid-template-columns: minmax(144px, 0.7fr) minmax(0, 2fr) minmax(150px, 1fr) auto;
   align-items: end;
   gap: 18px;
+}
+
+.dateFields,
+.rangeFields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 14px;
+}
+
+.rangeFields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .field {
@@ -330,6 +342,16 @@
   outline-offset: 3px;
 }
 
+@media (max-width: 1100px) {
+  .filterForm {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  }
+
+  .filterForm .primaryButton {
+    justify-self: end;
+  }
+}
+
 @media (max-width: 760px) {
   .headerInner {
     min-height: 72px;
@@ -341,12 +363,12 @@
   }
 
   .filterForm {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
   }
 
   .filterForm .primaryButton {
-    grid-column: 1 / -1;
+    width: 100%;
   }
 
   .exportBar {
@@ -401,6 +423,10 @@
   }
 
   .filterForm {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rangeFields {
     grid-template-columns: minmax(0, 1fr);
   }
 

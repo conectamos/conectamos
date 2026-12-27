@@ -69,7 +69,7 @@ class NextResponse extends Response {
   static json(data, options) { return Response.json(data, options); }
 }
 
-function fixture(session = admin) {
+function fixture(session = admin, data = {}) {
   const calls = [];
   const prisma = {
     sede: {
@@ -85,7 +85,7 @@ function fixture(session = admin) {
     registroVendedorVenta: {
       async findMany(args) {
         calls.push({ model: "registroVendedorVenta", args });
-        return registros
+        return (data.registros ?? registros)
           .filter(registro => registro.eliminadoEn === null && registro.ventaIdRelacionada !== null
             && (args.where.sedeId === undefined || args.where.sedeId === registro.sedeId))
           .sort((a, b) => b.convertidoEn - a.convertidoEn);
@@ -94,7 +94,7 @@ function fixture(session = admin) {
     venta: {
       async findMany(args) {
         calls.push({ model: "venta", args });
-        return ventas.filter(venta => args.where.id.in.includes(venta.id));
+        return (data.ventas ?? ventas).filter(venta => args.where.id.in.includes(venta.id));
       },
     },
   };
@@ -133,6 +133,7 @@ function fixture(session = admin) {
     calls,
     api: load("app/api/facturador/base-datos/route.ts"),
     page: load("app/dashboard/facturacion/base-datos/page.tsx").default,
+    resolverPeriodo: load("lib/facturacion-base-datos-periodo.ts").resolverPeriodoBaseDatos,
   };
 }
 
@@ -140,12 +141,12 @@ async function consult(page, sedeId, period = month) {
   return (await page({ searchParams: Promise.resolve({ sedeId, period }) })).props;
 }
 
-async function exportFile(api, sedeId, period = month) {
-  const params = new URLSearchParams({ period });
+async function exportFile(api, sedeId, period = month, fileKey = period) {
+  const params = new URLSearchParams(typeof period === "string" ? { period } : period);
   if (sedeId !== undefined) params.set("sedeId", sedeId);
   const response = await api.GET(new Request(baseUrl + "?" + params.toString()));
   assert.equal(response.status, 200);
-  assert.equal(response.headers.get("Content-Disposition"), 'attachment; filename="base-datos-asesores-2026-12.xlsx"');
+  assert.equal(response.headers.get("Content-Disposition"), `attachment; filename="base-datos-asesores-${fileKey}.xlsx"`);
   assert.equal(response.headers.get("Cache-Control"), "private, no-store");
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await response.arrayBuffer());
@@ -249,6 +250,111 @@ test("Excel mantiene las diez columnas, incluye registros históricos en TODAS y
   assert.deepEqual((await exportFile(api, "6")).map(row=>Number(row[0])),[6]);
   assert.equal((await exportFile(api)).length,7);
   assert.equal((await exportFile(api,"")).length,7);
+});
+
+test("el periodo admite el día y el rango inclusivo en Bogotá y conserva el mes comercial", () => {
+  const { resolverPeriodo } = fixture();
+  const day = resolverPeriodo({ tipo: "dia", fecha: "2024-02-29" });
+  assert.equal(day.valido, true);
+  assert.equal(day.start.toISOString(), "2024-02-29T05:00:00.000Z");
+  assert.equal(day.end.toISOString(), "2024-03-01T05:00:00.000Z");
+  assert.equal(day.label, "29/02/2024");
+  assert.deepEqual(day.parametros, { tipo: "dia", fecha: "2024-02-29" });
+
+  const range = resolverPeriodo({ tipo: "rango", desde: "2026-12-30", hasta: "2027-01-02" });
+  assert.equal(range.valido, true);
+  assert.equal(range.start.toISOString(), "2026-12-30T05:00:00.000Z");
+  assert.equal(range.end.toISOString(), "2027-01-03T05:00:00.000Z");
+  assert.equal(range.label, "30/12/2026 al 02/01/2027");
+  assert.deepEqual(range.parametros, { tipo: "rango", desde: "2026-12-30", hasta: "2027-01-02" });
+
+  const sameDay = resolverPeriodo({ tipo: "rango", desde: "2024-02-29", hasta: "2024-02-29" });
+  assert.equal(sameDay.valido, true);
+  assert.equal(sameDay.start.getTime(), day.start.getTime());
+  assert.equal(sameDay.end.getTime(), day.end.getTime());
+
+  const monthly = resolverPeriodo({ tipo: "mes", period: "2026-12" });
+  assert.deepEqual(monthly, resolverPeriodo({ period: "2026-12" }));
+  assert.equal(monthly.start.toISOString(), "2026-12-01T05:00:00.000Z");
+  assert.equal(monthly.end.toISOString(), "2027-01-01T05:00:00.000Z");
+  assert.deepEqual(monthly.parametros, { period: "2026-12" });
+  assert.equal(resolverPeriodo({}).tipo, "mes");
+});
+
+test("las fechas inválidas, los rangos invertidos y los parámetros ambiguos se rechazan antes de consultar datos", async () => {
+  const { api, calls } = fixture();
+  for (const query of [
+    "tipo=semana", "tipo=dia", "tipo=dia&fecha=2026-02-29", "tipo=dia&fecha=2026-04-31",
+    "tipo=dia&fecha=2026-12-1", "tipo=dia&fecha=2026-13-01", "tipo=dia&fecha=0000-01-01",
+    "tipo=mes&period=2026-00", "tipo=mes&period=2026-13", "tipo=mes&period=2026-02-10",
+    "tipo=rango&desde=2026-12-02&hasta=2026-12-01", "tipo=rango&desde=2026-12-01",
+    "tipo=rango&desde=2026-02-30&hasta=2026-03-01", "tipo=rango&hasta=2026-12-01",
+    "tipo=dia&tipo=dia&fecha=2026-12-01", "tipo=dia&fecha=2026-12-01&fecha=2026-12-01",
+    "tipo=rango&desde=2026-12-01&desde=2026-12-01&hasta=2026-12-02",
+    "tipo=rango&desde=2026-12-01&hasta=2026-12-02&hasta=2026-12-03",
+    "tipo=dia&fecha=2026-12-01&period=2026-12", "fecha=2026-12-01",
+  ]) {
+    const response = await api.GET(new Request(baseUrl + "?" + query + "&sedeId=2"));
+    assert.equal(response.status, 400, query);
+    assert.equal(typeof (await response.json()).error, "string", query);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("los Excel de día y rango incluyen exactamente los límites comerciales y respetan la sede", async () => {
+  const boundaryRecords = [
+    registro(20, 2, "2026-11-30T04:59:59.999Z"),
+    registro(21, 2, "2026-11-30T05:00:00.000Z"),
+    registro(22, 2, "2026-12-01T04:59:59.999Z"),
+    registro(23, 2, "2026-12-01T05:00:00.000Z"),
+    registro(24, 2, "2026-12-02T04:59:59.999Z"),
+    registro(25, 2, "2026-12-02T05:00:00.000Z"),
+    registro(26, 3, "2026-12-01T06:00:00.000Z"),
+    registro(27, 2, "2026-11-29T06:00:00.000Z"),
+    registro(28, 2, "2026-12-01T06:00:00.000Z"),
+    registro(29, 2, "2026-12-01T06:00:00.000Z", { eliminadoEn: new Date("2026-12-03T06:00:00.000Z") }),
+    registro(30, 2, "2026-12-01T06:00:00.000Z", { ventaIdRelacionada: null }),
+  ];
+  const { api } = fixture(admin, {
+    registros: boundaryRecords,
+    ventas: [
+      { id: 127, fecha: new Date("2026-12-01T05:00:00.000Z") },
+      { id: 128, fecha: new Date("2026-12-02T05:00:00.000Z") },
+    ],
+  });
+  const ids = rows => rows.map(row => Number(row[0])).sort((a, b) => a - b);
+  const day = { tipo: "dia", fecha: "2026-12-01" };
+  const range = { tipo: "rango", desde: "2026-11-30", hasta: "2026-12-01" };
+  const single = { tipo: "rango", desde: "2026-12-01", hasta: "2026-12-01" };
+  assert.deepEqual(ids(await exportFile(api, "TODAS", day, "2026-12-01")), [23, 24, 26, 27]);
+  assert.deepEqual(ids(await exportFile(api, "2", day, "2026-12-01")), [23, 24, 27]);
+  assert.deepEqual(ids(await exportFile(api, "2", range, "2026-11-30-a-2026-12-01")), [21, 22, 23, 24, 27]);
+  assert.deepEqual(ids(await exportFile(api, "2", single, "2026-12-01-a-2026-12-01")), [23, 24, 27]);
+});
+
+test("la página y su descarga aplican el período consultado de cada modalidad", async () => {
+  const { page } = fixture();
+  for (const [params, label, expectedQuery] of [
+    [{ tipo: "mes", period: "2026-12" }, "diciembre de 2026", { period: "2026-12", sedeId: "2" }],
+    [{ tipo: "dia", fecha: "2026-12-01" }, "01/12/2026", { tipo: "dia", fecha: "2026-12-01", sedeId: "2" }],
+    [{ tipo: "rango", desde: "2026-11-30", hasta: "2026-12-01" }, "30/11/2026 al 01/12/2026", { tipo: "rango", desde: "2026-11-30", hasta: "2026-12-01", sedeId: "2" }],
+  ]) {
+    const props = (await page({ searchParams: Promise.resolve({ ...params, sedeId: "2" }) })).props;
+    assert.equal(props.tipo, params.tipo);
+    assert.equal(props.periodLabel, label);
+    assert.equal(props.sedeLabel, "SEDE 2");
+    assert.deepEqual(Object.fromEntries(new URL(props.exportHref, "https://conectamos.test").searchParams), expectedQuery);
+  }
+  for (const params of [
+    { tipo: "dia", fecha: "2026-02-29" },
+    { tipo: "rango", desde: "2026-12-02", hasta: "2026-12-01" },
+    { tipo: "rango", desde: ["2026-12-01", "2026-12-02"], hasta: "2026-12-03" },
+  ]) {
+    const props = (await page({ searchParams: Promise.resolve({ ...params, sedeId: "2" }) })).props;
+    assert.equal(props.periodLabel, "Sin aplicar");
+    assert.equal(props.exportHref, null);
+    assert.ok(props.periodError);
+  }
 });
 
 test("los accesos desde el inicio usan el permiso central explícito", () => {
