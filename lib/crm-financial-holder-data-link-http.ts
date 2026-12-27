@@ -7,7 +7,8 @@ export const HOLDER_DATA_LINK_ENDPOINT={channel:"movil-holder-data-link-to-conec
 export const HOLDER_DATA_LINK_RECEIPT_ENDPOINT={channel:"conectamos-holder-data-link-receipt-to-movil",path:HOLDER_DATA_LINK_ENDPOINT.path} as const;
 const authorityDomain="conectamos-holder-data-link-authority-v1\n";
 const authorityPurpose="holder-data-link-record-only" as const;
-const maxAuthorityAge=5*60_000;
+const maxAuthorityAge=120_000;
+const maxLinkLifetime=20*60_000;
 const hex=/^[a-f0-9]{64}$/;
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const keyId=/^[A-Za-z0-9_-]{1,64}$/;
@@ -19,6 +20,7 @@ const exact=(value:unknown,keys:readonly string[]):value is Record<string,unknow
 const timestamp=(value:unknown):value is string=>typeof value==="string"&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
 const digest=(value:unknown):value is string=>typeof value==="string"&&hex.test(value);
 const positive=(value:unknown):value is number=>typeof value==="number"&&Number.isSafeInteger(value)&&value>0;
+const allowance=(value:unknown):value is number=>positive(value)&&value<=50;
 const isUuid=(value:unknown):value is string=>typeof value==="string"&&uuid.test(value);
 const isRef=(kind:string,value:unknown):value is string=>typeof value==="string"&&ref(kind).test(value);
 
@@ -56,6 +58,8 @@ function canonical(value:unknown):string{
   if(plain(value))return "{"+Object.keys(value).sort().map(key=>JSON.stringify(key)+":"+canonical(value[key])).join(",")+"}";
   return JSON.stringify(value);
 }
+const archiveRefFor=(caseRef:string,consentEventRef:string)=>"MFIN-E-"+createHash("sha256")
+  .update(canonical(["finser-consent-archive-v1",caseRef,consentEventRef]),"utf8").digest("hex").slice(0,32);
 
 /** Only the official FINSER holder-data endpoint and a canonical opaque 256-bit fragment are allowed. */
 export function validateHolderDataLinkUrl(value:unknown):value is string{
@@ -73,16 +77,18 @@ function parseAuthority(value:unknown):FinancialHolderDataLinkAuthority|null{
     typeof value.signature!=="string"||!/^[A-Za-z0-9_-]{86}$/.test(value.signature)||!exact(value.payload,authorityFields))return null;
   const claim=value.payload;
   if(claim.version!==1||claim.purpose!==authorityPurpose||!digest(claim.requestDigest)||!isUuid(claim.inboundId)||
-    !timestamp(claim.issuedAt)||!timestamp(claim.expiresAt)||!positive(claim.sessionRemaining)||!positive(claim.slotRemaining)||
-    !digest(claim.ownerApprovalDigest)||Date.parse(claim.expiresAt)<=Date.parse(claim.issuedAt))return null;
+    !timestamp(claim.issuedAt)||!timestamp(claim.expiresAt)||!allowance(claim.sessionRemaining)||!allowance(claim.slotRemaining)||
+    !digest(claim.ownerApprovalDigest)||Date.parse(claim.expiresAt)<=Date.parse(claim.issuedAt)||
+    Date.parse(claim.expiresAt)-Date.parse(claim.issuedAt)>maxAuthorityAge)return null;
   return value as unknown as FinancialHolderDataLinkAuthority;
 }
 
 /** Exact wire schema. The holder URL remains in memory and is never projected to a receipt. */
 export function parseFinancialHolderDataLink(value:unknown):FinancialHolderDataLinkRequest|null{
   if(!exact(value,[...unsignedFields,"authority"])||value.version!==1||
-    !isRef("R",value.requestRef)||!isRef("",value.caseRef)||!isRef("V",value.scopeRef)||!isRef("O",value.actorRef)||
+    !isRef("E",value.requestRef)||!isRef("",value.caseRef)||!isRef("V",value.scopeRef)||!isRef("O",value.actorRef)||
     !isRef("C",value.consentRef)||!isRef("E",value.consentEventRef)||!isRef("E",value.archiveRef)||!isRef("E",value.inviteReceiptRef)||
+    value.archiveRef!==archiveRefFor(value.caseRef,value.consentEventRef)||
     !digest(value.authorizationDigest)||!digest(value.archiveSubmissionDigest)||!digest(value.recipientDigest)||
     !positive(value.sourceVersion)||!isUuid(value.conversationId)||!validateHolderDataLinkUrl(value.link)||!timestamp(value.expiresAt)||
     !parseAuthority(value.authority))return null;
@@ -105,8 +111,10 @@ export function verifyHolderDataLinkAuthority(body:FinancialHolderDataLinkReques
       config.publicKey.type!=="public"||config.publicKey.asymmetricKeyType!=="ed25519"||!Number.isFinite(now.getTime()))return null;
     const signed=body.authority,claim=signed.payload,instant=now.getTime(),issued=Date.parse(claim.issuedAt),expires=Date.parse(claim.expiresAt);
     const requestDigest=holderDataLinkRequestDigest(body);
+    const linkExpires=Date.parse(body.expiresAt);
     if(signed.keyId!==config.keyId||claim.requestDigest!==requestDigest||claim.ownerApprovalDigest!==config.ownerApprovalDigest||
-      issued>instant||instant-issued>maxAuthorityAge||expires<=instant||expires>Date.parse(body.expiresAt)||Date.parse(body.expiresAt)<=instant)return null;
+      issued>instant||instant-issued>maxAuthorityAge||expires<=instant||expires>linkExpires||linkExpires<=instant||
+      linkExpires-instant>maxLinkLifetime)return null;
     const signature=Buffer.from(signed.signature,"base64url");
     if(signature.length!==64||signature.toString("base64url")!==signed.signature||
       !verify(null,holderDataLinkAuthoritySigningBytes(claim),config.publicKey,signature))return null;

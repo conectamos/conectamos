@@ -100,10 +100,8 @@ export function createFinancialHolderDataLinkRuntime(p:HolderDataLinkProvision):
         const row=await store.acceptReply(attempt.attemptId,reservation.leaseToken,receipt.providerMessageId);
         if(row.id!==attempt.attemptId||row.wamid!==receipt.providerMessageId||row.contactId!==attempt.recipient||
           row.fingerprint!==binding.fingerprint||!row.acceptedAt||!["accepted","sent","delivered","read"].includes(row.status))throw unavailable();
-        const occurrence=row.status==="accepted"?row.acceptedAt:(row as typeof row&{deliveryAt?:Date|string}).deliveryAt;
-        if(!occurrence)throw unavailable();
         return {receiptRef:holderDataLinkReceiptRef(row.id),status:row.status as "accepted"|"sent"|"delivered"|"read",
-          occurredAt:new Date(occurrence).toISOString()};
+          occurredAt:new Date(row.acceptedAt).toISOString()};
       }catch{
         await store.failReply(attempt.attemptId,reservation.leaseToken,{code:posting?"HOLDER_DATA_LINK_ACK_PENDING":"HOLDER_DATA_LINK_BLOCKED",uncertain:posting});
         throw unavailable();

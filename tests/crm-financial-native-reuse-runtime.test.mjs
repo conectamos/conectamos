@@ -203,15 +203,17 @@ async function holderLab(t,{deny=false,typed=false,adapterBehavior='accepted'}={
     WHERE c.id=$1 AND m.wamid=$2`,[l.current.id,'wamid.LAB_HOLDER_CLICK'])).rows;
   const [decision]=(await l.f.db.query('SELECT * FROM "CrmFinancialConsentDecision"')).rows;
   l.f.advance(1000);
+  if(adapterBehavior==='early')l.f.advance((500-l.f.now().getTime()%1000+1000)%1000);
   addEnv('CRM_FINANCIAL_HOLDER_DATA_LINK_ENABLED','true');addEnv('CRM_FINANCIAL_HOLDER_DATA_LINK_APPROVED','true');addEnv('CRM_WHATSAPP_HUMAN_CONTROL_CONFIRMED','true');
   const pair=generateKeyPairSync('ed25519'),authority={keyId:'lab-holder-issuer',publicKey:pair.publicKey,ownerApprovalDigest:randomBytes(32).toString('hex')};
   const requestKey={id:'lab-holder-request',secret:randomBytes(32)},receiptKey={id:'lab-holder-receipt',secret:randomBytes(32)};
   const link='https://finserpay.com/precalificacion/movil-ai/datos#'+randomBytes(32).toString('base64url');
-  const payload={version:1,requestRef:ref('R'),caseRef:l.caseRef,scopeRef:l.scopeRef,actorRef:l.issue.actorRef,consentRef:issued.consentRef,
-    consentEventRef:decision?.eventRef??ref('E'),authorizationDigest:decision?.authorizationDigest??randomBytes(32).toString('hex'),archiveRef:ref('E'),
+  const consentEventRef=decision?.eventRef??ref('E'),archiveFor=(caseRef,eventRef)=>'MFIN-E-'+createHash('sha256').update(JSON.stringify(['finser-consent-archive-v1',caseRef,eventRef]),'utf8').digest('hex').slice(0,32);
+  const payload={version:1,requestRef:ref('E'),caseRef:l.caseRef,scopeRef:l.scopeRef,actorRef:l.issue.actorRef,consentRef:issued.consentRef,
+    consentEventRef,authorizationDigest:decision?.authorizationDigest??randomBytes(32).toString('hex'),archiveRef:archiveFor(l.caseRef,consentEventRef),
     archiveSubmissionDigest:randomBytes(32).toString('hex'),sourceVersion:source.version,conversationId:l.current.id,
     recipientDigest:financialRecipientDigest(Buffer.from(l.provision.recipientKey,'hex'),l.current.id,scope.wabaId,scope.phoneNumberId,l.first.from),
-    inviteReceiptRef:ref('E'),link,expiresAt:new Date(l.f.now().getTime()+3600000).toISOString()};
+    inviteReceiptRef:ref('E'),link,expiresAt:new Date(l.f.now().getTime()+15*60_000).toISOString()};
   const signedBody=(fields=payload)=>{const claim={version:1,purpose:'holder-data-link-record-only',requestDigest:holderDataLinkRequestDigest(fields),
     inboundId:source.inboundId,issuedAt:l.f.now().toISOString(),expiresAt:new Date(l.f.now().getTime()+120000).toISOString(),
     sessionRemaining:18,slotRemaining:8,ownerApprovalDigest:authority.ownerApprovalDigest};
@@ -226,6 +228,8 @@ async function holderLab(t,{deny=false,typed=false,adapterBehavior='accepted'}={
       await preflight();sends++;
       await l.f.store.ingest({scope,messages:[],statuses:[],echoes:[{id:'wamid.LAB_HOLDER_POST',from:'12025550100',to:l.first.from,phone:null,name:null,
         timestamp:l.f.now().toISOString(),type:'text',text:input.text,replyToId:input.replyToId}],ignored:0});
+      if(adapterBehavior==='early')await l.f.store.ingest({scope,messages:[],statuses:[{id:'wamid.LAB_HOLDER_POST',recipient:l.first.from,status:'delivered',
+        timestamp:new Date(Math.floor(l.f.now().getTime()/1000)*1000).toISOString(),requestId:input.attemptId,errorCodes:[]}],ignored:0});
       if(adapterBehavior==='uncertain')throw Error('LAB ambiguous provider acknowledgement');
       return {recipient:input.recipient,providerMessageId:'wamid.LAB_HOLDER_POST'};}}};
   const runtime=createFinancialHolderDataLinkRuntime(provision);
@@ -235,14 +239,14 @@ async function holderLab(t,{deny=false,typed=false,adapterBehavior='accepted'}={
   const readReceipt=async response=>{assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
     return verifyMfinDelivery(HOLDER_DATA_LINK_RECEIPT_ENDPOINT,{method:'POST',path:HOLDER_DATA_LINK_RECEIPT_ENDPOINT.path,headers:response.headers,
       body:Buffer.from(await response.arrayBuffer())},(_channel,id)=>id===receiptKey.id?receiptKey:null,x=>x,l.f.now()).payload;};
-  return {...l,source,decision,issued,body,link,payload,signedBody,native:l.runtime,runtime,provision,post,makeRequest,readReceipt,attempt:()=>attempt,sends:()=>sends};
+  return {...l,source,decision,issued,body,link,payload,signedBody,archiveFor,native:l.runtime,runtime,provision,post,makeRequest,readReceipt,attempt:()=>attempt,sends:()=>sends};
 }
 
 test('holder-data record-only C02 uses one existing quota slot, signed exact source, dedup, protected echo and ordinary status',async t=>{
   const l=await holderLab(t);assert.equal(configuredFinancialHolderDataLinkRuntime({}),null);
   assert.equal(createFinancialHolderDataLinkRuntime({...l.provision,env:{...l.env,CRM_FINANCIAL_HOLDER_DATA_LINK_APPROVED:'false'}}),null);
   for(const flag of legacyFlags)assert.equal(createFinancialHolderDataLinkRuntime({...l.provision,env:{...l.env,[flag]:'true'}}),null);
-  assert.equal((await l.post(l.makeRequest(l.signedBody({...l.payload,caseRef:l.otherCaseRef})))).status,409);assert.equal(l.sends(),0);
+  assert.equal((await l.post(l.makeRequest(l.signedBody({...l.payload,caseRef:l.otherCaseRef,archiveRef:l.archiveFor(l.otherCaseRef,l.payload.consentEventRef)})))).status,409);assert.equal(l.sends(),0);
   assert.equal((await l.post(l.makeRequest(l.signedBody({...l.payload,authorizationDigest:'f'.repeat(64)})))).status,409);assert.equal(l.sends(),0);
   assert.equal(await l.native.issueConsent(l.issue),null);assert.equal(l.counts().posts,1);
   const nativePost=await l.provision.database.$transaction(async tx=>{const [r]=await tx.$queryRawUnsafe(`SELECT count(*)::integer n FROM "CrmReply" WHERE fingerprint LIKE 'financial:%'`);return r.n;});
@@ -254,7 +258,7 @@ test('holder-data record-only C02 uses one existing quota slot, signed exact sou
   assert.equal(row.attempts,1);assert.equal(row.status,'accepted');assert.equal(row.replyToWamid,'wamid.LAB_HOLDER_CLICK');
   assert.equal(await pilotQuotaRemaining(adapter(l.f.db),l.current.id,l.f.now(),null,false),7);
   assert.deepEqual(await l.readReceipt(await l.post(l.makeRequest())),receipt);assert.equal(l.sends(),1);
-  assert.equal((await l.post(l.makeRequest(l.signedBody({...l.payload,requestRef:ref('R')})))).status,409);assert.equal(l.sends(),1);
+  assert.equal((await l.post(l.makeRequest(l.signedBody({...l.payload,requestRef:ref('E')})))).status,409);assert.equal(l.sends(),1);
   const internalActor=createPilotActor(readPilotConfig(l.f.now()),{conversationId:l.current.id,inboundMessageId:l.source.inboundId,
     requestId:row.requestId,version:l.source.version,text:HOLDER_DATA_LINK_DISPLAY});
   await assert.rejects(createCrmStore(adapter(l.f.db),{now:l.f.now,scope,pilotOnly:true}).claimReply(internalActor,l.current.id,row.requestId));
@@ -289,6 +293,19 @@ test('holder-data cannot follow an ordinary answer to the same click',async t=>{
   await normal.beforeSend(actor,queued.id,claimed.reply.leaseToken);await normal.acceptReply(queued.id,claimed.reply.leaseToken,'wamid.LAB_ANSWER_AFTER_CLICK');
   const blocked=await l.post(l.makeRequest());
   assert.ok([409,503].includes(blocked.status));assert.equal(l.sends(),0);
+});
+
+test('holder-data receipt retains durable acceptance time when a delivery callback arrives before provider ACK',async t=>{
+  const l=await holderLab(t,{adapterBehavior:'early'});
+  const receipt=await l.readReceipt(await l.post(l.makeRequest()));
+  const [row]=(await l.f.db.query('SELECT "acceptedAt","deliveryAt",status FROM "CrmReply" WHERE id=$1',[l.attempt()])).rows;
+  assert.equal(receipt.status,'delivered');assert.equal(row.status,'delivered');assert.equal(l.sends(),1);
+  assert.ok(new Date(row.deliveryAt)<new Date(l.body.authority.payload.issuedAt));
+  assert.equal(receipt.occurredAt,new Date(row.acceptedAt).toISOString());
+  assert.ok(Date.parse(receipt.occurredAt)>=Date.parse(l.body.authority.payload.issuedAt));
+  assert.ok(Date.parse(receipt.occurredAt)<=Date.parse(l.body.expiresAt));
+  assert.deepEqual(await l.readReceipt(await l.post(l.makeRequest())),receipt);
+  assert.equal(l.sends(),1);
 });
 
 test('holder-data failed attempts count against the same daily cap and storage redaction works while disabled',async t=>{

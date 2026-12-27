@@ -829,7 +829,7 @@ export function createCrmStore(database:CrmDatabase = prisma,options:Options={})
             !/^wamid\.[A-Za-z0-9_+/=.-]{1,500}$/.test(prior.wamid)||new Date(prior.acceptedAt)<new Date(prior.sendStartedAt)||
             (prior.status!=="accepted"&&(!prior.deliveryAt||!message.deliveryAt||iso(prior.deliveryAt)!==iso(message.deliveryAt))))return null;
           return {receipt:{receiptRef:holderDataLinkReceiptRef(prior.id),status:prior.status as "accepted"|"sent"|"delivered"|"read",
-            occurredAt:iso(prior.status==="accepted"?prior.acceptedAt:prior.deliveryAt??prior.acceptedAt)}};
+            occurredAt:iso(prior.acceptedAt)}};
         }
         await assertPilotMaySend(tx,config,intent,at);
         const [blocked]=await tx.$queryRawUnsafe<{id:string}[]>(`SELECT id FROM "CrmReply" WHERE "conversationId"=$1::uuid

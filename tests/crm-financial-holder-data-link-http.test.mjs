@@ -22,10 +22,14 @@ const opaque=kind=>'MFIN-'+(kind?kind+'-':'')+randomBytes(16).toString('hex');
 const link='https://finserpay.com/precalificacion/movil-ai/datos#'+randomBytes(32).toString('base64url');
 const receiptRef=opaque('E');
 
-const unsigned=()=>({version:1,requestRef:opaque('R'),caseRef:opaque(''),scopeRef:opaque('V'),actorRef:opaque('O'),
-  consentRef:opaque('C'),consentEventRef:opaque('E'),authorizationDigest:'b'.repeat(64),archiveRef:opaque('E'),
-  archiveSubmissionDigest:'c'.repeat(64),sourceVersion:8,conversationId:randomUUID(),recipientDigest:'d'.repeat(64),
-  inviteReceiptRef:opaque('E'),link,expiresAt:date(15*60_000)});
+const archiveFor=(caseRef,eventRef)=>'MFIN-E-'+createHash('sha256').update(JSON.stringify(['finser-consent-archive-v1',caseRef,eventRef]),'utf8').digest('hex').slice(0,32);
+const unsigned=()=>{
+  const caseRef=opaque(''),consentEventRef=opaque('E');
+  return {version:1,requestRef:opaque('E'),caseRef,scopeRef:opaque('V'),actorRef:opaque('O'),
+    consentRef:opaque('C'),consentEventRef,authorizationDigest:'b'.repeat(64),archiveRef:archiveFor(caseRef,consentEventRef),
+    archiveSubmissionDigest:'c'.repeat(64),sourceVersion:8,conversationId:randomUUID(),recipientDigest:'d'.repeat(64),
+    inviteReceiptRef:opaque('E'),link,expiresAt:date(15*60_000)};
+};
 function signed(body=unsigned(),claimOverrides={},signingKey=privateKey){
   const claim={version:1,purpose:'holder-data-link-record-only',requestDigest:holderDataLinkRequestDigest(body),inboundId:randomUUID(),
     issuedAt:date(-500),expiresAt:date(60_000),sessionRemaining:19,slotRemaining:3,ownerApprovalDigest:authorityConfig.ownerApprovalDigest,...claimOverrides};
@@ -79,7 +83,7 @@ test('strict URL and canonical request grammar reject lookalike domains, queries
   const body=signed();
   assert.deepEqual(parseFinancialHolderDataLink(body),body);
   for(const bad of [{...body,privateId:'fixture'}, {...body,archiveRecordDigest:body.archiveSubmissionDigest,archiveSubmissionDigest:undefined},
-    {...body,sourceVersion:0},{...body,requestRef:opaque('E')},{...body,inviteReceiptRef:opaque('R')},
+    {...body,sourceVersion:0},{...body,requestRef:opaque('R')},{...body,inviteReceiptRef:opaque('R')},{...body,archiveRef:opaque('E')},
     {...body,authority:{...body.authority,payload:{...body.authority.payload,other:'fixture'}}}])assert.equal(parseFinancialHolderDataLink(bad),null);
 });
 
@@ -123,7 +127,8 @@ test('authority mismatch, wrong signer, expiry/age, empty budget, and exact appr
   const variants=[changed,signed(body,{},other),signed(body,{ownerApprovalDigest:'e'.repeat(64)}),
     signed(body,{issuedAt:date(-300_001)}),signed(body,{issuedAt:date(1_000)}),
     signed(body,{issuedAt:date(-60_000),expiresAt:date(-1)}),
-    signed(body,{expiresAt:date(16*60_000)}),signed(body,{slotRemaining:0}),
+    signed(body,{issuedAt:date(0),expiresAt:date(120_001)}),signed(body,{slotRemaining:0}),signed(body,{slotRemaining:51}),signed(body,{sessionRemaining:51}),
+    signed({...body,expiresAt:date(20*60_000+1)}),signed({...body,requestRef:opaque('R')}),signed({...body,archiveRef:opaque('E')}),
     signed({...body,expiresAt:date(-1)},{issuedAt:date(-60_000),expiresAt:date(-1)})];
   for(const value of variants){
     const response=await post(http(transport(value)));
@@ -131,6 +136,8 @@ test('authority mismatch, wrong signer, expiry/age, empty budget, and exact appr
     assert.equal((await response.text()).includes(link),false);
   }
   assert.equal(calls,0);
+  const maxValid=signed({...body,expiresAt:date(20*60_000)},{issuedAt:date(0),expiresAt:date(120_000),sessionRemaining:50,slotRemaining:50});
+  assert.ok(verifyHolderDataLinkAuthority(maxValid,authorityConfig,now));
 });
 
 test('missing or reused receipt key never calls service and uncertain outcome stays non-200 without private content',async()=>{
