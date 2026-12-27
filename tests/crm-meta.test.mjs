@@ -80,6 +80,21 @@ test("business app echoes are outgoing and cannot impersonate this business line
   const result=adapter().parseWebhook(...signed(body));assert.equal(result.messages.length,0);assert.equal(result.echoes.length,1);
   change.value.message_echoes[0].from=customer;assert.equal(adapter().parseWebhook(...signed(body)).echoes.length,0);
 });
+test("fixture native replies and interactive echoes do not become CRM content; protected link echoes are redacted",()=>{
+  const token="A".repeat(43),url=`https://finserpay.com/precalificacion/movil-ai/flow-fixture#${token}`;
+  const native={id:"wamid.NATIVE_FIXTURE",from:customer,timestamp:String(instant/1000-20),type:"interactive",context:{id:receipt},
+    interactive:{type:"nfm_reply",nfm_reply:{name:"flow",body:"Sent",response_json:JSON.stringify({status:"received",flow_token:token})}}};
+  const ordinary={id:"wamid.ORDINARY_TEXT",from:customer,timestamp:String(instant/1000-10),type:"text",text:{body:"Consulta ordinaria"}};
+  const body=event([native,ordinary]);
+  const echoBase={from:config.CRM_WHATSAPP_DISPLAY_PHONE.slice(1),to:customer,timestamp:String(instant/1000-15)};
+  body.entry[0].changes.push({field:"smb_message_echoes",value:{messaging_product:"whatsapp",metadata:{phone_number_id:config.CRM_WHATSAPP_PHONE_NUMBER_ID},
+    message_echoes:[{...echoBase,id:receipt,type:"interactive",interactive:{type:"flow",body:{text:"Prueba"}}},
+      {...echoBase,id:"wamid.PROTECTED_LINK",type:"text",text:{body:`Completa el formulario: ${url}`}}]}});
+  const result=adapter().parseWebhook(...signed(body));
+  assert.deepEqual(result.messages.map(m=>({id:m.id,text:m.text})),[{id:ordinary.id,text:ordinary.text.body}]);
+  assert.deepEqual(result.echoes.map(m=>({id:m.id,text:m.text})),[{id:"wamid.PROTECTED_LINK",text:"Completa el formulario: [Formulario protegido de prueba]"}]);
+  assert.equal(JSON.stringify(result).includes(token),false);
+});
 test("Graph verification requires exact number and membership of own WABA",async()=>{
   const mock=transport((url)=>url.pathname.endsWith("/phone_numbers")?json({data:[]}):undefined);
   await assert.rejects(adapter({fetch:mock.fetch}).verifyConnection(),{code:"META_SCOPE_MISMATCH"});

@@ -1,14 +1,19 @@
 import {createHash,createPublicKey} from 'node:crypto'
+
+function isBlankMetaPublicKey(value:unknown):boolean{
+ return typeof value==='string'&&value.length<=64&&!/[^ \t\r\n]/.test(value)
+}
+
 export function parseFixtureEncryptionState(raw:unknown){
  const value=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw as {data?:unknown}:null
  if(!value||!Array.isArray(value.data)||value.data.length>1)throw new Error('FLOW_FIXTURE_ENCRYPTION_UNVERIFIED')
  if(value.data.length===0)return {keyPresent:false,signatureValid:false,spkiSha256:null}
  const row=value.data[0]
  if(!row||Object.getPrototypeOf(row)!==Object.prototype)throw new Error('FLOW_FIXTURE_ENCRYPTION_UNVERIFIED')
- // Meta represents an unregistered key on this line as exactly empty + MISMATCH.
- // No coercion, whitespace normalization, or inference from status alone.
+ // The authenticated Meta response for this line contained a blank key with MISMATCH.
+ // Accept bounded ASCII formatting whitespace only, never a placeholder or malformed key.
  if(Object.hasOwn(row,'business_public_key')&&Object.hasOwn(row,'business_public_key_signature_status')&&
-   row.business_public_key===''&&row.business_public_key_signature_status==='MISMATCH')
+   isBlankMetaPublicKey(row.business_public_key)&&row.business_public_key_signature_status==='MISMATCH')
    return {keyPresent:false,signatureValid:false,spkiSha256:null}
  if(typeof row.business_public_key!=='string'||
    row.business_public_key.length>16_000||!/^-----BEGIN PUBLIC KEY-----[\r\n][A-Za-z0-9+\/=\r\n]+-----END PUBLIC KEY-----[\r\n]*$/.test(row.business_public_key)||
@@ -39,7 +44,7 @@ export function describeFixtureEncryptionShape(raw:unknown){
  if(!row||typeof row!=='object'||Array.isArray(row))return {data:'array',rows:'one',row:'non-object'} as const
  const key=row.business_public_key
  const keyShape=!Object.hasOwn(row,'business_public_key')?'missing':key===null?'null':typeof key!=='string'?'non-string':
-  key===''?'empty':key.startsWith('-----BEGIN PUBLIC KEY-----')?'public-pem-like':'other-string'
+  key===''?'empty':isBlankMetaPublicKey(key)?'blank-whitespace':key.startsWith('-----BEGIN PUBLIC KEY-----')?'public-pem-like':'other-string'
  const signature=row.business_public_key_signature_status
  const signatureShape=!Object.hasOwn(row,'business_public_key_signature_status')?'missing':signature===null?'null':typeof signature!=='string'?'non-string':
   signature==='VALID'?'VALID':signature==='MISMATCH'?'MISMATCH':signature.trim()===''?'empty':'other-string'

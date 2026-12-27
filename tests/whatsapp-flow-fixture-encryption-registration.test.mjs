@@ -104,8 +104,8 @@ test('draft status, independent flags, fingerprint, and public-key-only validati
  }finally{await invalid.db.close()}
 })
 
-test('exact Meta empty MISMATCH permits one guarded registration, while a later existing MISMATCH key blocks',async()=>{
- const absentRows=[{business_public_key:'',business_public_key_signature_status:'MISMATCH'}]
+test('Meta bounded blank MISMATCH permits one guarded registration, while a later existing MISMATCH key blocks',async()=>{
+ const absentRows=[{business_public_key:' \r\n\t ',business_public_key_signature_status:'MISMATCH'}]
  const s=await scenario({absentRows})
  try{
   assert.deepEqual(await s.service.register(input),{status:'verified',keyPresent:true,signatureValid:true,spkiSha256})
@@ -119,7 +119,7 @@ test('exact Meta empty MISMATCH permits one guarded registration, while a later 
   assert.equal(competing.counts().posts,0)
   assert.equal((await competing.db.query('SELECT state FROM movil_flow_fixture.encryption_registration')).rows[0].state,'uncertain')
  }finally{await competing.db.close()}
- const ambiguous=await scenario({absentRows:[{business_public_key:' ',business_public_key_signature_status:'MISMATCH'}]})
+ const ambiguous=await scenario({absentRows:[{business_public_key:' \rNULL\n ',business_public_key_signature_status:'MISMATCH'}]})
  try{
   await assert.rejects(ambiguous.service.register(input),/HELD/)
   assert.equal(ambiguous.counts().posts,0)
