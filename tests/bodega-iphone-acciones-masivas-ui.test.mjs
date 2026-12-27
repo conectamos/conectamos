@@ -404,7 +404,7 @@ test('la tabla identifica la sede destino de los envíos actuales y distingue lo
   assert.doesNotMatch(inventoryCell(tree, archivedReturned.imei, 'Por recuperar de sede'), /Envío\s*#?\s*94/);
 });
 
-test('el indicador de envíos cuenta solo los equipos actualmente recibidos en las sedes', () => {
+test('el indicador de envíos cuenta stock en sede y vendidos pendientes de cobro', () => {
   const [available, returned, pending, inBranch, soldAtBranch, archivedReturned] = destinationFixtures;
   const returnedWithHistory = { ...returned, sedeId: 2, sedeNombre: 'SEDE 1' };
   const soldWithBalance = { ...soldAtBranch, porRecuperar: 350000 };
@@ -420,22 +420,25 @@ test('el indicador de envíos cuenta solo los equipos actualmente recibidos en l
   }
 
   let tree = warehouse.render();
-  assert.equal(metric(tree, 'Equipos enviados'), '2');
+  assert.equal(metric(tree, 'Equipos enviados'), '3');
   assert.equal(metric(tree, 'Por recuperar de las sedes'), '$ 1.450.000');
 
   button(tree, 'Equipos eliminados').props.onClick();
   tree = warehouse.render();
-  assert.equal(metric(tree, 'Equipos enviados'), '2');
+  assert.equal(metric(tree, 'Equipos enviados'), '3');
   assert.equal(metric(tree, 'Por recuperar de las sedes'), '$ 1.450.000');
   const archivedRow = control(tree, node => node.type === 'tr' && normalizedText(node).includes(archivedReturned.imei));
   button(archivedRow, 'Ver detalle').props.onClick();
   assert.deepEqual(control(warehouse.render(), node => node.props?.['data-dialog']).props.action, { type: 'history', item: archivedReturned });
   assert.deepEqual(warehouse.calls, []);
 
-  const withoutActiveShipments = probe('workspace', undefined, [available, returnedWithHistory, pending, soldWithBalance, archivedReturned, archivedInBranch]);
-  tree = withoutActiveShipments.render();
-  assert.equal(metric(tree, 'Equipos enviados'), '0');
+  const onlySoldDue = probe('workspace', undefined, [available, returnedWithHistory, pending, soldWithBalance, archivedReturned, archivedInBranch]);
+  tree = onlySoldDue.render();
+  assert.equal(metric(tree, 'Equipos enviados'), '1');
   assert.equal(metric(tree, 'Por recuperar de las sedes'), '$ 350.000');
+  button(tree, 'Vendidos por cobrar 1').props.onClick();
+  assert.deepEqual(elements(onlySoldDue.render()).filter(node => node.type === 'code').map(normalizedText), [soldWithBalance.imei]);
+  assert.equal(metric(probe('workspace', undefined, [soldAtBranch, archivedReturned]).render(), 'Equipos enviados'), '0');
 });
 
 test('el filtro de sede muestra los envíos actuales de cada sede y excluye los traslados devueltos', () => {
