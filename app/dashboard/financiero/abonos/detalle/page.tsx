@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { triggerLiveRefresh, useLiveRefresh } from "@/lib/use-live-refresh";
+import type { MedioPagoAbono } from "@/lib/abonos-financieros";
+import { MedioPagoAbonoField, medioPagoVisible } from "../medio-pago-abono";
 
 type Sede = {
   id: number;
@@ -12,6 +14,7 @@ type Sede = {
 type AbonoItem = {
   id: number;
   tipo: string;
+  medioPago?: MedioPagoAbono;
   entidad: string | null;
   valor: number;
   observacion: string | null;
@@ -57,6 +60,7 @@ export default function DetalleAbonosPage() {
   const [sedeFiltro, setSedeFiltro] = useState("");
   const [editandoId, setEditandoId] = useState<number | null>(null);
   const [tipoEditando, setTipoEditando] = useState("TRANSFERENCIA");
+  const [medioPagoEditando, setMedioPagoEditando] = useState<MedioPagoAbono>("EFECTIVO");
   const [entidadEditando, setEntidadEditando] = useState("");
   const [valorEditando, setValorEditando] = useState("");
   const [observacionEditando, setObservacionEditando] = useState("");
@@ -98,9 +102,9 @@ export default function DetalleAbonosPage() {
     } catch {}
   };
 
-  const cargar = async (sedeId?: string) => {
+  const cargar = async (sedeId?: string, preservarMensaje = false) => {
     try {
-      setMensaje("");
+      if (!preservarMensaje) setMensaje("");
 
       const query =
         sedeId && Number(sedeId) > 0
@@ -135,7 +139,7 @@ export default function DetalleAbonosPage() {
 
   useLiveRefresh(async () => {
     await cargarUsuario();
-    await cargar(sedeFiltro);
+    await cargar(sedeFiltro, true);
   }, { intervalMs: 10000 });
 
   const totalAbonos = useMemo(
@@ -150,6 +154,7 @@ export default function DetalleAbonosPage() {
   const cerrarEdicion = () => {
     setEditandoId(null);
     setTipoEditando("TRANSFERENCIA");
+    setMedioPagoEditando("EFECTIVO");
     setEntidadEditando("");
     setValorEditando("");
     setObservacionEditando("");
@@ -157,8 +162,10 @@ export default function DetalleAbonosPage() {
   };
 
   const abrirEdicion = (item: AbonoItem) => {
+    setMensaje("");
     setEditandoId(item.id);
     setTipoEditando(item.tipo);
+    setMedioPagoEditando(medioPagoVisible(item.tipo, item.medioPago));
     setEntidadEditando(item.entidad ?? "");
     setValorEditando(String(Number(item.valor || 0)));
     setObservacionEditando(item.observacion ?? "");
@@ -166,7 +173,19 @@ export default function DetalleAbonosPage() {
   };
 
   const guardarEdicion = async () => {
-    if (!editandoId) return;
+    if (!editandoId || procesando || !esAdmin) return;
+    if (!sedeEditando) {
+      setMensaje("Debes seleccionar la sede destino del abono");
+      return;
+    }
+    if (tipoEditando === "FINANCIERA" && !entidadEditando) {
+      setMensaje("Debes seleccionar una financiera");
+      return;
+    }
+    if (!Number.isFinite(Number(valorEditando)) || Number(valorEditando) <= 0) {
+      setMensaje("El valor debe ser mayor a cero");
+      return;
+    }
 
     try {
       setProcesando(true);
@@ -180,6 +199,7 @@ export default function DetalleAbonosPage() {
         body: JSON.stringify({
           id: editandoId,
           tipo: tipoEditando,
+          medioPago: tipoEditando === "FINANCIERA" ? medioPagoEditando : "EFECTIVO",
           entidad: tipoEditando === "FINANCIERA" ? entidadEditando : null,
           valor: Number(valorEditando || 0),
           observacion: observacionEditando,
@@ -197,7 +217,7 @@ export default function DetalleAbonosPage() {
       setMensaje("✅ Abono actualizado correctamente");
       triggerLiveRefresh("abono-financiero-actualizado");
       cerrarEdicion();
-      await cargar(sedeFiltro);
+      await cargar(sedeFiltro, true);
     } catch {
       setMensaje("❌ Error actualizando abono");
     } finally {
@@ -320,8 +340,8 @@ export default function DetalleAbonosPage() {
           </div>
         )}
 
-        {mensaje && (
-          <div className="mb-6 rounded-2xl border border-slate-200 bg-white px-4 py-4 text-sm font-medium text-slate-700 shadow-sm">
+        {mensaje && editandoId === null && (
+          <div role={mensaje.startsWith("✅") ? "status" : "alert"} className="mb-6 rounded-2xl border border-slate-200 bg-white px-4 py-4 text-sm font-medium text-slate-700 shadow-sm">
             {mensaje}
           </div>
         )}
@@ -341,7 +361,8 @@ export default function DetalleAbonosPage() {
                   <th className="px-6 py-4 font-semibold">Fecha</th>
                   <th className="px-6 py-4 font-semibold">Tipo</th>
                   <th className="px-6 py-4 font-semibold">Entidad</th>
-                  <th className="px-6 py-4 font-semibold">Valor</th>
+                  <th scope="col" className="px-6 py-4 font-semibold whitespace-nowrap">Medio de pago</th>
+                  <th className="px-6 py-4 text-right font-semibold">Valor</th>
                   <th className="px-6 py-4 font-semibold">Observación</th>
                   <th className="px-6 py-4 font-semibold">Sede</th>
                   {esAdmin && (
@@ -354,7 +375,7 @@ export default function DetalleAbonosPage() {
                 {items.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={esAdmin ? 8 : 7}
+                      colSpan={esAdmin ? 9 : 8}
                       className="px-6 py-12 text-center text-slate-500"
                     >
                       No hay abonos registrados.
@@ -374,7 +395,15 @@ export default function DetalleAbonosPage() {
                       </td>
                       <td className="px-6 py-4">{item.tipo}</td>
                       <td className="px-6 py-4">{item.entidad ?? "-"}</td>
-                      <td className="px-6 py-4 font-semibold text-emerald-700">
+                      <td className="px-6 py-4">
+                        <span className="block font-medium text-slate-900">
+                          {medioPagoVisible(item.tipo, item.medioPago) === "TRANSFERENCIA" ? "Transferencia" : "Efectivo"}
+                        </span>
+                        <span className="block whitespace-nowrap text-xs text-slate-500">
+                          {medioPagoVisible(item.tipo, item.medioPago) === "TRANSFERENCIA" ? "Transferencias" : "Caja disponible"}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 text-right font-semibold text-emerald-700">
                         {formatoPesos(item.valor)}
                       </td>
                       <td className="px-6 py-4">{item.observacion ?? "-"}</td>
@@ -416,10 +445,10 @@ export default function DetalleAbonosPage() {
 
         {esAdmin && editandoId !== null && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-            <div className="w-full max-w-2xl rounded-3xl bg-white p-6 shadow-2xl">
+            <div role="dialog" aria-modal="true" aria-labelledby="editar-abono-titulo" className="max-h-[calc(100dvh-2rem)] w-full max-w-2xl overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <h3 className="text-2xl font-bold text-slate-950">
+                  <h3 id="editar-abono-titulo" className="text-2xl font-bold text-slate-950">
                     Editar abono
                   </h3>
                   <p className="mt-2 text-sm text-slate-600">
@@ -430,22 +459,25 @@ export default function DetalleAbonosPage() {
                 <button
                   type="button"
                   onClick={cerrarEdicion}
-                  className="rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+                  disabled={procesando}
+                  className="rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-70"
                 >
                   Cerrar
                 </button>
               </div>
 
-              <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
+              <fieldset disabled={procesando} className="mt-6 grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
                 <div>
-                  <label className="mb-2 block text-sm font-semibold text-slate-700">
+                  <label htmlFor="editar-abono-tipo" className="mb-2 block text-sm font-semibold text-slate-700">
                     Tipo
                   </label>
                   <select
+                    id="editar-abono-tipo"
                     value={tipoEditando}
                     onChange={(e) => {
                       const value = e.target.value;
                       setTipoEditando(value);
+                      setMedioPagoEditando("EFECTIVO");
                       if (value !== "FINANCIERA") {
                         setEntidadEditando("");
                       }
@@ -458,10 +490,11 @@ export default function DetalleAbonosPage() {
                 </div>
 
                 <div>
-                  <label className="mb-2 block text-sm font-semibold text-slate-700">
+                  <label htmlFor="editar-abono-sede" className="mb-2 block text-sm font-semibold text-slate-700">
                     Sede
                   </label>
                   <select
+                    id="editar-abono-sede"
                     value={sedeEditando}
                     onChange={(e) => setSedeEditando(e.target.value)}
                     className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none focus:border-red-500 focus:ring-2 focus:ring-red-200"
@@ -476,15 +509,19 @@ export default function DetalleAbonosPage() {
                 </div>
 
                 <div>
-                  <label className="mb-2 block text-sm font-semibold text-slate-700">
+                  <label htmlFor="editar-abono-entidad" className="mb-2 block text-sm font-semibold text-slate-700">
                     Entidad
                   </label>
                   {tipoEditando === "FINANCIERA" ? (
                     <select
+                      id="editar-abono-entidad"
                       value={entidadEditando}
                       onChange={(e) => setEntidadEditando(e.target.value)}
                       className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none focus:border-red-500 focus:ring-2 focus:ring-red-200"
                     >
+                      {entidadEditando && !financieras.includes(entidadEditando) && (
+                        <option value={entidadEditando}>{entidadEditando}</option>
+                      )}
                       {financieras.map((financiera) => (
                         <option key={financiera} value={financiera}>
                           {financiera || "Seleccionar financiera"}
@@ -493,6 +530,7 @@ export default function DetalleAbonosPage() {
                     </select>
                   ) : (
                     <input
+                      id="editar-abono-entidad"
                       value="TRANSFERENCIA"
                       readOnly
                       className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-700 outline-none"
@@ -501,10 +539,11 @@ export default function DetalleAbonosPage() {
                 </div>
 
                 <div>
-                  <label className="mb-2 block text-sm font-semibold text-slate-700">
+                  <label htmlFor="editar-abono-valor" className="mb-2 block text-sm font-semibold text-slate-700">
                     Valor
                   </label>
                   <input
+                    id="editar-abono-valor"
                     type="number"
                     min="1"
                     value={valorEditando}
@@ -513,17 +552,31 @@ export default function DetalleAbonosPage() {
                   />
                 </div>
 
+                <MedioPagoAbonoField
+                  id="editar-abono-medio-pago"
+                  tipo={tipoEditando}
+                  value={medioPagoEditando}
+                  onChange={setMedioPagoEditando}
+                />
+
                 <div className="md:col-span-2">
-                  <label className="mb-2 block text-sm font-semibold text-slate-700">
+                  <label htmlFor="editar-abono-observacion" className="mb-2 block text-sm font-semibold text-slate-700">
                     Observación
                   </label>
                   <input
+                    id="editar-abono-observacion"
                     value={observacionEditando}
                     onChange={(e) => setObservacionEditando(e.target.value)}
                     className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none focus:border-red-500 focus:ring-2 focus:ring-red-200"
                   />
                 </div>
-              </div>
+              </fieldset>
+
+              {mensaje && (
+                <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                  {mensaje}
+                </p>
+              )}
 
               <div className="mt-6 flex flex-col gap-3 sm:flex-row">
                 <button

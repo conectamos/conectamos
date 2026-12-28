@@ -9,6 +9,7 @@ import {
   etiquetaSedeAcreedora,
 } from "@/lib/prestamos";
 import { extraerFinancierasDetalle } from "@/lib/ventas-financieras";
+import { aplicarAbonosFinancieros } from "@/lib/abonos-financieros-saldos";
 
 const CONCEPTO_GASTO_CARTERA = "GASTO CARTERA";
 const MOVIMIENTOS_PAGO_FINANCIERO = [
@@ -752,7 +753,7 @@ export async function getFinancialDashboardSummary(options?: {
 
   let cajaGeneralVentas = 0;
   let transferenciasVentas = 0;
-  const financieras: Record<string, number> = {};
+  const financierasVentas: Record<string, number> = {};
 
   for (const venta of ventas) {
     cajaGeneralVentas += valorCajaOperativa(n(venta.cajaOficina), venta.sede?.soloInventarioPorCobrar);
@@ -773,33 +774,15 @@ export async function getFinancialDashboardSummary(options?: {
 
     for (const financiera of detalleFinancieras) {
       agregarFinancieraNeta(
-        financieras,
+        financierasVentas,
         String(financiera.nombre || "").trim().toUpperCase(),
         n(financiera.valorNeto)
       );
     }
   }
 
-  let abonosTransferencia = 0;
-  const abonosFinancieras: Record<string, number> = {};
-
-  for (const abono of abonos) {
-    const tipo = String(abono.tipo || "").trim().toUpperCase();
-
-    if (tipo === "TRANSFERENCIA") {
-      abonosTransferencia += n(abono.valor);
-    } else if (tipo === "FINANCIERA") {
-      const entidad = String(abono.entidad || "").trim().toUpperCase();
-      if (!abonosFinancieras[entidad]) {
-        abonosFinancieras[entidad] = 0;
-      }
-      abonosFinancieras[entidad] += n(abono.valor);
-    }
-  }
-
-  for (const [nombre, valorNeto] of Object.entries(financieras)) {
-    financieras[nombre] = valorNeto - n(abonosFinancieras[nombre]);
-  }
+  const { financieras, abonosTransferencia, saldoTransferencias } =
+    aplicarAbonosFinancieros(financierasVentas, transferenciasVentas, abonos);
 
   const ingresosCaja = movimientosCaja
     .filter((m) => String(m.tipo || "").trim().toUpperCase() === "INGRESO")
@@ -898,7 +881,7 @@ export async function getFinancialDashboardSummary(options?: {
     cajaDisponible: cajaGeneralVentas + saldoCaja,
     transferenciasVentas,
     abonosTransferencia,
-    saldoTransferencias: transferenciasVentas - abonosTransferencia,
+    saldoTransferencias,
     deudaEquipos,
     financieras,
     valorPendiente,

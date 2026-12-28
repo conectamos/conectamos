@@ -550,6 +550,9 @@ test("caja acumulada real suma caja de ventas e ingresos menos egresos, excluye 
     ]; } },
   };
   const helper = loadTypeScript("lib/dashboard-financial-summary.ts", {
+    "@/lib/abonos-financieros-saldos": loadTypeScript("lib/abonos-financieros-saldos.ts", {
+      "@/lib/abonos-financieros": loadTypeScript("lib/abonos-financieros.ts"),
+    }),
     "@/lib/cash-sede-policy": loadTypeScript("lib/cash-sede-policy.ts"),
     "@/lib/bodega-iphone-balance": {},
     "@/lib/prisma": { __esModule: true, default: prisma },

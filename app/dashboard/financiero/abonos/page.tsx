@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { triggerLiveRefresh } from "@/lib/use-live-refresh";
+import type { MedioPagoAbono } from "@/lib/abonos-financieros";
+import { MedioPagoAbonoField } from "./medio-pago-abono";
 
 type CatalogoPersonalResponse = {
   financieras: Array<{ nombre: string }>;
@@ -39,6 +41,7 @@ export default function AbonosFinancierosPage() {
   const [sedes, setSedes] = useState<Sede[]>([]);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [tipo, setTipo] = useState("TRANSFERENCIA");
+  const [medioPago, setMedioPago] = useState<MedioPagoAbono>("EFECTIVO");
   const [entidad, setEntidad] = useState("");
   const [sedeId, setSedeId] = useState("");
   const [valor, setValor] = useState("");
@@ -95,6 +98,7 @@ export default function AbonosFinancierosPage() {
   }, []);
 
   const guardar = async () => {
+    if (guardando) return;
     try {
       setGuardando(true);
       setMensaje("");
@@ -109,6 +113,16 @@ export default function AbonosFinancierosPage() {
         return;
       }
 
+      if (tipo === "FINANCIERA" && !entidad) {
+        setMensaje("Debes seleccionar una financiera");
+        return;
+      }
+
+      if (!Number.isFinite(Number(valor)) || Number(valor) <= 0) {
+        setMensaje("El valor debe ser mayor a cero");
+        return;
+      }
+
       const res = await fetch("/api/financiero/abonos", {
         method: "POST",
         headers: {
@@ -116,6 +130,7 @@ export default function AbonosFinancierosPage() {
         },
         body: JSON.stringify({
           tipo,
+          medioPago: tipo === "FINANCIERA" ? medioPago : "EFECTIVO",
           entidad: tipo === "FINANCIERA" ? entidad : null,
           valor: Number(valor || 0),
           observacion,
@@ -133,6 +148,7 @@ export default function AbonosFinancierosPage() {
       setMensaje("✅ Abono registrado correctamente");
       triggerLiveRefresh("abono-financiero-creado");
       setTipo("TRANSFERENCIA");
+      setMedioPago("EFECTIVO");
       setEntidad("");
       setValor("");
       setObservacion("");
@@ -168,13 +184,14 @@ export default function AbonosFinancierosPage() {
         </div>
 
         <div className="rounded-[28px] bg-white p-6 shadow-xl ring-1 ring-slate-200">
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+          <fieldset disabled={guardando} className="grid min-w-0 grid-cols-1 gap-5 md:grid-cols-2">
             {esAdmin && (
               <div className="md:col-span-2">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">
+                <label htmlFor="abono-sede" className="mb-2 block text-sm font-semibold text-slate-700">
                   Sede destino
                 </label>
                 <select
+                  id="abono-sede"
                   value={sedeId}
                   onChange={(e) => setSedeId(e.target.value)}
                   className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none focus:border-red-500 focus:ring-2 focus:ring-red-200"
@@ -190,13 +207,15 @@ export default function AbonosFinancierosPage() {
             )}
 
             <div>
-              <label className="mb-2 block text-sm font-semibold text-slate-700">
+              <label htmlFor="abono-tipo" className="mb-2 block text-sm font-semibold text-slate-700">
                 Tipo
               </label>
               <select
+                id="abono-tipo"
                 value={tipo}
                 onChange={(e) => {
                   setTipo(e.target.value);
+                  setMedioPago("EFECTIVO");
                   if (e.target.value !== "FINANCIERA") {
                     setEntidad("");
                   }
@@ -210,10 +229,11 @@ export default function AbonosFinancierosPage() {
 
             {tipo === "FINANCIERA" ? (
               <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700">
+                <label htmlFor="abono-entidad" className="mb-2 block text-sm font-semibold text-slate-700">
                   Financiera
                 </label>
                 <select
+                  id="abono-entidad"
                   value={entidad}
                   onChange={(e) => setEntidad(e.target.value)}
                   className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none focus:border-red-500 focus:ring-2 focus:ring-red-200"
@@ -227,10 +247,11 @@ export default function AbonosFinancierosPage() {
               </div>
             ) : (
               <div>
-                <label className="mb-2 block text-sm font-semibold text-slate-700">
+                <label htmlFor="abono-entidad" className="mb-2 block text-sm font-semibold text-slate-700">
                   Entidad
                 </label>
                 <input
+                  id="abono-entidad"
                   value={tipo}
                   readOnly
                   className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-700 outline-none"
@@ -238,11 +259,20 @@ export default function AbonosFinancierosPage() {
               </div>
             )}
 
+            <MedioPagoAbonoField
+              id="abono-medio-pago"
+              tipo={tipo}
+              value={medioPago}
+              onChange={setMedioPago}
+            />
+
             <div>
-              <label className="mb-2 block text-sm font-semibold text-slate-700">
+              <label htmlFor="abono-valor" className="mb-2 block text-sm font-semibold text-slate-700">
                 Valor
               </label>
               <input
+                id="abono-valor"
+                inputMode="numeric"
                 value={valor ? formatoPesos(valor) : ""}
                 onChange={(e) => setValor(limpiarNumero(e.target.value))}
                 className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none focus:border-red-500 focus:ring-2 focus:ring-red-200"
@@ -250,16 +280,17 @@ export default function AbonosFinancierosPage() {
             </div>
 
             <div>
-              <label className="mb-2 block text-sm font-semibold text-slate-700">
+              <label htmlFor="abono-observacion" className="mb-2 block text-sm font-semibold text-slate-700">
                 Observación
               </label>
               <input
+                id="abono-observacion"
                 value={observacion}
                 onChange={(e) => setObservacion(e.target.value)}
                 className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-slate-900 outline-none focus:border-red-500 focus:ring-2 focus:ring-red-200"
               />
             </div>
-          </div>
+          </fieldset>
 
           <div className="mt-6 flex gap-3">
             <button
@@ -273,7 +304,7 @@ export default function AbonosFinancierosPage() {
           </div>
 
           {mensaje && (
-            <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-4 text-center text-base font-medium text-slate-700">
+            <div role={mensaje.startsWith("✅") ? "status" : "alert"} className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-4 text-center text-base font-medium text-slate-700">
               {mensaje}
             </div>
           )}

@@ -103,6 +103,9 @@ function serverProbe({ sessionUser = admin, database = databaseProbe() } = {}) {
     "@/lib/cartera-expense-registration": registration,
   });
   const financialRoute = load("app/api/financiero/route.ts", {
+    "@/lib/abonos-financieros-saldos": load("lib/abonos-financieros-saldos.ts", {
+      "@/lib/abonos-financieros": load("lib/abonos-financieros.ts"),
+    }),
     "@/lib/cash-sede-policy": load("lib/cash-sede-policy.ts"),
     "@/lib/bodega-iphone-balance": { obtenerCobroIphoneParaBalance: async () => ({ inventariosInternos: new Set(), prestamosInternos: new Set(), porCobrar: 0, porPagar: 0 }) },
     ...dependencies, "next/server": { NextResponse }, "@/lib/financial-access": financialAccess,
