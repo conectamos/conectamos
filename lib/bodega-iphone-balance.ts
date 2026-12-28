@@ -1,6 +1,5 @@
 import type { Prisma } from "@/app/generated/prisma/client";
 import { esquemaIphoneDisponible } from "@/lib/bodega-iphone-data";
-import { IPHONE_ANGIE } from "@/lib/bodega-iphone-domain";
 
 export async function obtenerCobroIphoneParaBalance(
   db: Pick<Prisma.TransactionClient, "$queryRaw">,
@@ -24,7 +23,7 @@ export async function obtenerCobroIphoneParaBalance(
     SELECT t."inventarioSedeId", t."prestamoId", p."sedeOrigenId", p."sedeDestinoId", p."costo"::float8 AS costo,
       CASE WHEN ${fechaCorte}::timestamptz IS NULL THEN (
         t.estado = 'RECIBIDO' AND p.estado IN ('APROBADO', 'PAGO_PENDIENTE_APROBACION', 'DEVOLUCION_PENDIENTE')
-        AND i."estadoFinanciero" = 'DEUDA' AND i."deboA" = ${IPHONE_ANGIE}
+        AND i."estadoFinanciero" = 'DEUDA' AND upper(trim(regexp_replace(i."deboA", '[[:space:]]+', ' ', 'g'))) IN ('IPHONE ANGIE', 'PROVEEDOR IPHONE ANGIE', 'ANGIE', 'PROVEEDOR ANGIE')
       ) ELSE (
         SELECT COUNT(*) FILTER (WHERE e.tipo = 'PRESTAMO_RECIBIDO') > 0
           AND COUNT(*) FILTER (WHERE e.tipo IN ('PAGO_SEDE', 'PRESTAMO_DEVUELTO')) = 0

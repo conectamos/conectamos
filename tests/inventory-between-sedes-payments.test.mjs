@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { modules, admin } from "./invoice-payments-test-helpers.mjs";
 
-const sedes = [1, 2, 3, 4].map((id) => ({ id, nombre: `SEDE ${id}` }));
+const sedes = [...[1, 2, 3, 4].map((id) => ({ id, nombre: `SEDE ${id}` })), { id: 5, nombre: "BODEGA PRINCIPAL" }, { id: 6, nombre: "BODEGA IPHONE" }];
 const responseMock = { NextResponse: { json: (body, init) => Response.json(body, init) } };
 const imei = "000000000000010";
 const destino = { id: 10, imei, sedeId: 1, referencia: "Equipo QA", costo: 1_234,
@@ -22,7 +22,7 @@ function matches(row, where = {}) {
   });
 }
 
-function fixture({ items = [destino, origen], loans = [prestamo], session = admin } = {}) {
+function fixture({ items = [destino, origen], loans = [prestamo], session = admin, pending = [], transfers = [] } = {}) {
   const calls = [];
   const select = (kind, rows) => async ({ where, orderBy }) => {
     calls.push({ kind, where });
@@ -46,6 +46,15 @@ function fixture({ items = [destino, origen], loans = [prestamo], session = admi
     "@/lib/inventory-intake-registration": {},
     "@/lib/inventory-intake-access": {},
     "@/lib/inventory-intake-policy": {},
+    "@/lib/inventario-pagos-proveedor": {
+      listarSolicitudesPagoProveedorPendientes: async ({ inventarioIds }) => {
+        calls.push({ kind: "pending", inventarioIds });
+        return pending.filter((request) => inventarioIds.includes(request.inventarioId));
+      },
+    },
+    "@/lib/bodega-iphone-data": {
+      obtenerTrasladosIphone: async (_db, ids) => transfers.filter((transfer) => ids.includes(transfer.prestamoId)),
+    },
   } }).load("app/api/inventario/route.ts");
   return { calls, async get(sedeId = "1") {
     const response = await api.GET(new Request(`https://qa.test/api/inventario?sedeId=${sedeId}`));
@@ -90,6 +99,34 @@ test("Una solicitud de pago pendiente se muestra con su enlace y conserva ínteg
   assert.deepEqual(row.prestamoEntrantePago, enlace(pendiente));
   assert.equal(row.deudaPendiente, destino.costo);
   assert.equal(row.estadoFinanciero, "DEUDA");
+});
+
+test("Inventario identifica el pendiente por ID o préstamo de proveedor entrante, conservando identidad, deuda y cobertura", async () => {
+  const legacy = { ...destino, deboA: "Proveedor FINSER" };
+  const finser = { ...legacy, id: 11, imei: "000000000000011", deboA: "Proveedor Finser", origen: "PRINCIPAL" };
+  const angie = { ...legacy, id: 12, imei: "000000000000012", deboA: "Proveedor IPHONE ANGIE" };
+  const outgoing = { ...legacy, id: 13, imei: "000000000000013", origen: "PRINCIPAL" };
+  const stale = { ...legacy, id: 14, imei: "000000000000014", deboA: "Proveedor EMOVIL" };
+  const unlinked = { ...angie, id: 15, imei: "000000000000015" };
+  const foreign = { ...angie, id: 16, sedeId: 3, imei: "000000000000016" };
+  const pendingLoan = (item, id, sedeOrigenId, sedeDestinoId = item.sedeId) =>
+    ({ ...prestamo, id, imei: item.imei, sedeOrigenId, sedeDestinoId, estado: "PAGO_PENDIENTE_APROBACION" });
+  const x = fixture({
+    session: { ...admin, rolNombre: "SUPERVISOR", sedeId: 1 },
+    items: [legacy, finser, angie, outgoing, stale, unlinked, foreign],
+    pending: [legacy, stale, foreign].map((item) => ({ inventarioId: item.id })),
+    loans: [pendingLoan(finser, 101, 5), pendingLoan(angie, 102, 6), pendingLoan(outgoing, 103, 1, 3), pendingLoan(unlinked, 104, 6)],
+    transfers: [
+      { prestamoId: 102, inventarioSedeId: angie.id, estado: "RECIBIDO" },
+      { prestamoId: 104, inventarioSedeId: 9999, estado: "RECIBIDO" },
+    ],
+  });
+  const rows = await x.get("3");
+  assert.equal(rows.length, 6);
+  assert.deepEqual(rows.filter((row) => row.pagoProveedorPendiente).map((row) => row.id).sort(), [10, 11, 12, 14]);
+  assert.ok(rows.every((row) => row.deudaPendiente === destino.costo && row.estadoFinanciero === "DEUDA"));
+  assert.ok(rows.every((row) => !row.prestamoEntrantePago && !("inventarioPrincipalId" in row)));
+  assert.deepEqual(x.calls.find((call) => call.kind === "pending").inventarioIds.sort(), [10, 11, 12, 13, 14, 15]);
 });
 
 test("El enlace se omite ante proveedor, estado no activo, acreedor ajeno, importe no pagable o vínculo ambiguo", async () => {

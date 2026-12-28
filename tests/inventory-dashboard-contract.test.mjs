@@ -504,7 +504,8 @@ test("confirmación lista todos los equipos elegibles y acreedores separados, y 
   assert.ok(text.includes("ID 101") && text.includes("ID 102"));
   for (const item of stock) { assert.ok(text.includes(item.referencia), item.referencia); assert.ok(text.includes(item.imei), item.imei); }
   assert.ok(!text.includes("No pagable por estado"));
-  const confirm = elements(dialog).find((node) => node?.type === "button" && textOf(node) === "Confirmar pago");
+  assert.match(text, /pagos a Angie y Finser requieren aprobación/);
+  const confirm = elements(dialog).find((node) => node?.type === "button" && textOf(node) === "Enviar para aprobación");
   await confirm.props.onClick();
   assert.deepEqual(paid, stock.map((item) => item.id));
   assert.deepEqual(probe.state.idsSeleccionados, []);
@@ -527,6 +528,50 @@ test("operaciones conservan resultado y bloqueos parciales tras recargar inventa
   const changed = pageProbe();
   await changed.view.cambiarEstado(items[0], "PENDIENTE");
   assert.match(changed.state.mensaje, /Estado actualizado a PENDIENTE/);
+});
+
+test("Angie y Finser muestran la aprobación obligatoria, bloquean pagos pendientes y preservan otros proveedores", { skip: baselineMode }, async () => {
+  const legacy = { ...items[0], id: 510, deboA: "Proveedor IPHONE ANGIE", origen: "COMPRA" };
+  const pending = { ...items[0], id: 511, deboA: "Proveedor FINSER", pagoProveedorPendiente: true };
+  const ordinary = { ...items[0], id: 512, deboA: "Proveedor EMOVIL", origen: "COMPRA" };
+  const paid = [];
+  const rows = [legacy, pending, ordinary];
+  const probe = pageProbe({ pestana: "deudas", items: rows, idsSeleccionados: rows.map((item) => item.id) }, {
+    "/api/inventario/pagar-deuda": (_url, options) => {
+      paid.push(JSON.parse(options.body).id);
+      return { ok: true, data: { ok: true } };
+    },
+  });
+  assert.equal(probe.view.totalSeleccionDeuda, rows.reduce((total, row) => total + row.costo, 0));
+  assert.deepEqual(probe.view.itemsSeleccionadosParaPago.map((item) => item.id), [legacy.id, ordinary.id]);
+  const pendingAction = probe.view.accionesEquipo(pending).find((action) => action.key === "pago-pendiente");
+  assert.equal(pendingAction.label, "Pago pendiente de aprobación");
+  assert.equal(pendingAction.disabled, true);
+  assert.ok(!probe.view.accionesEquipo(pending).some((action) => action.key === "pago"));
+  assert.equal(probe.view.accionesEquipo(ordinary).find((action) => action.key === "pago").label, "Pagar deuda");
+  for (const variant of ["debt", "default"]) {
+    const row = inventoryParts.InventoryRow({ item: pending, selected: false, expanded: false, destino: "—", actions: [], variant,
+      onSelect() {}, onToggle() {} });
+    assert.match(textOf(row), /Pago pendiente de aprobación/);
+  }
+  const request = probe.view.accionesEquipo(legacy).find((action) => action.key === "pago");
+  assert.equal(request.label, "Solicitar pago");
+  request.onClick();
+  const tree = probe.render().tree;
+  assert.match(textOf(tree), /El pago quedará pendiente de aprobación/);
+  assert.deepEqual(paid, []);
+  const confirm = elements(tree).find((node) => node?.type === "button" && textOf(node) === "Enviar para aprobación");
+  await confirm.props.onClick();
+  assert.deepEqual(paid, [legacy.id]);
+  const bulk = pageProbe({ pestana: "deudas", items: rows, idsSeleccionados: rows.map((item) => item.id) }, {
+    "/api/inventario/pagar-deuda": (_url, options) => {
+      paid.push(JSON.parse(options.body).id);
+      return { ok: true, data: { ok: true } };
+    },
+  });
+  await bulk.view.ejecutarPagoMasivo();
+  assert.deepEqual(paid, [legacy.id, legacy.id, ordinary.id]);
+  assert.match(bulk.state.mensaje, /1 solicitud pendiente de aprobación del pago/);
 });
 
 const deudaEntreSedesFixture = (id, cost, prestamoEstado = "APROBADO") => ({
@@ -1002,7 +1047,15 @@ function apiProbe(user, options = {}) {
     "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: record("ensure-schema", undefined) }, "@/lib/siigo": {},
     "@/lib/inventory-intake-registration": {},
     "@/lib/bodega-iphone-logistica": { procesarPrestamoIphone: async () => null, NOMBRE_BODEGA_IPHONE: "BODEGA IPHONE" },
-    "@/lib/bodega-iphone-data": { obtenerTrasladoIphonePorInventario: async () => null },
+    "@/lib/bodega-iphone-data": { obtenerTrasladoIphonePorInventario: async () => null, obtenerTrasladosIphone: async () => [] },
+    "@/lib/inventario-pagos-proveedor": {
+      listarSolicitudesPagoProveedorPendientes: async () => [],
+      ensureSolicitudesPagoProveedorSchema: async () => {},
+      obtenerSolicitudPagoProveedorPendiente: async () => null,
+    },
+    "@/lib/inventario-pago-directo-proveedor": loadTypeScript("lib/inventario-pago-directo-proveedor.ts", {
+      "@/lib/prestamos": prestamos, "@/lib/bodega-iphone-data": {},
+    }),
     "@/lib/bodega-iphone-domain": { IphoneError: Error, IPHONE_ANGIE: "IPHONE ANGIE" },
     "@/lib/inventory-intake-access": intakeAccess,
     "@/lib/inventory-intake-policy": { consultarPermisoIngresoSede: async () => false, leerIngresoDirectoSede: async () => false },

@@ -151,6 +151,8 @@ function serverProbe({ user = ADMIN, database = databaseProbe(), activeReference
     },
     "@/lib/sedes": { esSedeVentas: name => name === "VENTAS" },
     "@/lib/inventory-creditors": { nombreHistoricoAcreedor() {}, obtenerSaldoPendienteInventario() {}, resolverIdentidadesAcreedores() {} },
+    "@/lib/inventario-pagos-proveedor": {},
+    "@/lib/bodega-iphone-data": {},
   };
   const principal = load("app/api/inventario-principal/route.ts", imports);
   const sede = load("app/api/inventario/route.ts", imports);

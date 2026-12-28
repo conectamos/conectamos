@@ -27,7 +27,7 @@ const admin = { id: 7, sedeId: 1, rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR
 const equipo = {
   id: 10, imei: "000000000000010", referencia: "Equipo real", color: "NEGRO", costo: 123_456.75,
   sedeId: 1, sede: { id: 1, nombre: "SEDE 1" }, estadoActual: "BODEGA", estadoAnterior: null,
-  estadoFinanciero: "DEUDA", deboA: "Proveedor Finser", origen: "MANUAL", inventarioPrincipalId: null,
+  estadoFinanciero: "DEUDA", deboA: "Proveedor Tecnosuper", origen: "MANUAL", inventarioPrincipalId: null,
 };
 const responseMock = { NextResponse: { json: (body, options) => new Response(JSON.stringify(body), { status: options?.status ?? 200, headers: { "Content-Type": "application/json" } }) } };
 const copy = (value) => structuredClone(value);
@@ -50,7 +50,7 @@ function matches(record, where = {}) {
 function database(options = {}) {
   const state = {
     items: copy(options.items ?? [equipo]), loans: copy(options.loans ?? []), cash: [], history: [],
-    siteCash: copy(options.siteCash ?? []), principal: copy(options.principal ?? []),
+    siteCash: copy(options.siteCash ?? []), principal: copy(options.principal ?? []), solicitudes: [],
     sedes: copy(options.sedes ?? [{ id: 1, nombre: "SEDE 1" }, { id: 2, nombre: "SEDE 2" }, { id: 99, nombre: "BODEGA PRINCIPAL" }]),
   };
   const calls = [];
@@ -103,8 +103,42 @@ function database(options = {}) {
     };
     return {
       async $queryRaw(strings, ...values) {
+        const sql = strings.join("?");
+        if (sql.includes("pg_advisory_xact_lock")) return [];
+        if (sql.includes('"InventarioSolicitudPagoProveedor"')) {
+          if (sql.includes("INSERT INTO")) {
+            const [inventarioId, sedeId, imei, referencia, acreedor, valor, estadoEquipo, origen,
+              inventarioPrincipalId, solicitadoPorId, solicitadoPor] = values;
+            const row = { id: nextId++, inventarioId, sedeId, imei, referencia, acreedor, valor,
+              estadoEquipo, origen, inventarioPrincipalId, solicitadoPorId, solicitadoPor,
+              estado: "PENDIENTE", solicitadoEn: new Date() };
+            return write("solicitud-create", { row }, (target) => {
+              assert.ok(!target.solicitudes.some((r) => r.inventarioId === inventarioId && r.estado === "PENDIENTE"));
+              target.solicitudes.push(copy(row));
+              return [{ id: row.id }];
+            });
+          }
+          if (sql.includes('SELECT "inventarioId"')) {
+            return read("solicitud-reference", values, (target) => target.solicitudes.filter((row) => row.id === values[0]).map(({ inventarioId }) => ({ inventarioId })));
+          }
+          if (sql.includes("FOR UPDATE")) {
+            return read("solicitud-lock", values, (target) => target.solicitudes.filter((row) => row.id === values[0]));
+          }
+          if (sql.includes('SELECT "id" FROM')) {
+            return read("solicitud-pendiente", values, (target) => target.solicitudes
+              .filter((row) => row.inventarioId === values[0] && row.estado === "PENDIENTE")
+              .map(({ id }) => ({ id })));
+          }
+          const [sedeId, , inventarioIds] = values;
+          const pendientes = data().solicitudes.filter((row) => row.estado === "PENDIENTE" &&
+            (sedeId == null || row.sedeId === sedeId));
+          if (sql.includes("COUNT(*)")) {
+            return [{ total: BigInt(pendientes.filter((row) => !inventarioIds || row.solicitadoEn < inventarioIds).length) }];
+          }
+          return pendientes.filter((row) => inventarioIds == null || inventarioIds.includes(row.inventarioId)).map(copy);
+        }
         assert.ok(transaction);
-        assert.match(strings.join("?"), /SELECT "id" FROM "InventarioSede".*FOR UPDATE/s);
+        assert.match(sql, /SELECT "id" FROM "InventarioSede".*FOR UPDATE/s);
         const id = values[0];
         if (!beforeLockApplied && options.beforeLock) {
           beforeLockApplied = true;
@@ -115,6 +149,18 @@ function database(options = {}) {
         transaction.draft = copy(state);
         calls.push({ name: "lock", transaction: transaction.id, id });
         return state.items.some((item) => item.id === id) ? [{ id }] : [];
+      },
+      async $executeRaw(strings, ...values) {
+        const sql = strings.join("?");
+        if (sql.includes("CREATE TABLE") || sql.includes("CREATE UNIQUE INDEX") || sql.includes("CREATE INDEX")) return 0;
+        assert.match(sql, /UPDATE "InventarioSolicitudPagoProveedor"/);
+        const [estado, resueltoPorId, resueltoPor, id] = values;
+        return write("solicitud-resolver", { id, estado }, (target) => {
+          const row = target.solicitudes.find((solicitud) => solicitud.id === id && solicitud.estado === "PENDIENTE");
+          if (!row) return 0;
+          Object.assign(row, { estado, resueltoPorId, resueltoPor, resueltoEn: new Date() });
+          return 1;
+        });
       },
       inventarioSede: {
         findUnique: (args) => read("inventory-read", args, (target) => target.items.find((item) => matches(item, args.where)) ?? null),
@@ -173,15 +219,38 @@ function database(options = {}) {
 
 function paymentProbe(options = {}, user = admin) {
   const db = database(options);
-  const { POST } = load(paymentSource, {
+  const iphoneData = { obtenerTrasladoIphonePorInventario: async () => null, ...options.iphoneData };
+  const solicitudes = load("lib/inventario-pagos-proveedor.ts", {
+    "@/lib/prisma": { __esModule: true, default: db.prisma },
+    "@/lib/prestamos": prestamos,
+  });
+  const directo = load("lib/inventario-pago-directo-proveedor.ts", {
+    "@/lib/prestamos": prestamos, "@/lib/bodega-iphone-data": iphoneData,
+  });
+  const imports = {
     "next/server": responseMock,
     "@/lib/prisma": { __esModule: true, default: db.prisma },
     "@/lib/auth": { getSessionUser: async () => user },
     "@/lib/access-control": access, "@/lib/prestamos": prestamos,
-    "@/lib/bodega-iphone-data": options.iphoneData ?? {},
+    "@/lib/bodega-iphone-data": iphoneData,
     "@/lib/bodega-iphone-domain": { IPHONE_ANGIE: "IPHONE ANGIE" },
-  });
-  return { ...db, pay: (id = 10, extra = {}) => POST(new Request("https://qa.test/api/inventario/pagar-deuda", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, ...extra }) })) };
+    "@/lib/inventario-pago-directo-proveedor": directo,
+    "@/lib/inventario-pagos-proveedor": solicitudes,
+  };
+  const { POST } = load(paymentSource, imports);
+  const patch = (actor, id, accion) => {
+    const { PATCH } = load("app/api/inventario/pagos-proveedor/route.ts", {
+      ...imports, "@/lib/auth": { getSessionUser: async () => actor },
+    });
+    return PATCH(new Request("https://qa.test/api/inventario/pagos-proveedor", {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, accion }),
+    }));
+  };
+  return {
+    ...db, solicitudes,
+    pay: (id = 10, extra = {}) => POST(new Request("https://qa.test/api/inventario/pagar-deuda", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, ...extra }) })),
+    patch,
+  };
 }
 
 function creditorProbe() {
@@ -285,6 +354,8 @@ test("GET incorpora IDs reales y saldo sin cambiar cobertura, IMEI, origen, fact
       "@/lib/inventory-intake-access": {},
       "@/lib/inventory-intake-policy": {},
       "@/lib/active-operational-entities": load("lib/active-operational-entities.ts"),
+      "@/lib/inventario-pagos-proveedor": { listarSolicitudesPagoProveedorPendientes: async () => [] },
+      "@/lib/bodega-iphone-data": { obtenerTrasladosIphone: async () => [] },
     });
     const result = await route.GET(new Request("https://qa.test/api/inventario?sedeId=1"));
     assert.equal(result.status, 200);
@@ -321,6 +392,8 @@ test("GET y pago rechazan sesión/perfiles antes de consultar o crear metadatos"
       "@/lib/inventory-intake-access": {},
       "@/lib/inventory-intake-policy": {},
       "@/lib/active-operational-entities": load("lib/active-operational-entities.ts"),
+      "@/lib/inventario-pagos-proveedor": { listarSolicitudesPagoProveedorPendientes: async () => [] },
+      "@/lib/bodega-iphone-data": { obtenerTrasladosIphone: async () => [] },
     });
     assert.equal((await route.GET(new Request("https://qa.test/api/inventario"))).status, user ? 403 : 401);
     assert.equal(metadataCalls, 0);
@@ -494,4 +567,142 @@ test("fallo intermedio revierte egreso, estado e historial y permite reintento s
   assert.equal(probe.state.items[0].estadoFinanciero, "PAGO");
   assert.equal(probe.state.cash.length, 1);
   assert.equal(probe.state.history.length, 1);
+});
+test("Angie y Finser históricos solicitan aprobación en todos los estados admitidos", async () => {
+  for (const deboA of ["iPhone Angie", "Proveedor IPHONE ANGIE", "ANGIE", "Proveedor Finser", " PROVEEDOR FINSER ", "Proveedor Fínser"]) {
+    assert.equal(prestamos.esProveedorPagoRequiereAprobacion(deboA), true);
+    for (const estadoActual of ["BODEGA", "VENDIDO", "PRESTAMO", "TRASLADO", "PRESTAMO_PAGO"]) {
+      const item = { ...equipo, deboA, estadoActual };
+      const probe = paymentProbe({ items: [item] }, { ...admin, rolNombre: "SUPERVISOR" });
+      const response = await probe.pay(10, { costo: 1, sedeId: 999 });
+      assert.equal(response.status, 200);
+      assert.equal(probe.state.items[0].estadoFinanciero, "DEUDA");
+      assert.equal(probe.state.items[0].costo, equipo.costo);
+      assert.equal(probe.state.items[0].deboA, deboA);
+      assert.equal(probe.state.cash.length, 0);
+      assert.equal(probe.state.loans.length, 0);
+      assert.equal(probe.state.siteCash.length, 0);
+      const { solicitudId } = await response.json();
+      const solicitud = probe.state.solicitudes[0];
+      assert.equal(solicitud.id, solicitudId);
+      assert.equal(solicitud.acreedor, deboA);
+      assert.equal(solicitud.valor, equipo.costo);
+      assert.equal(solicitud.solicitadoPorId, admin.id);
+      assert.equal(solicitud.estado, "PENDIENTE");
+      const approved = await probe.patch(admin, solicitudId, "APROBAR");
+      assert.equal(approved.status, 200);
+      assert.equal(probe.state.solicitudes[0].estado, "APROBADA");
+      assert.equal(probe.state.solicitudes[0].resueltoPorId, admin.id);
+      assert.equal(probe.state.cash.length, 1);
+      assert.equal(probe.state.cash[0].valor, equipo.costo);
+      assert.equal(probe.state.siteCash.length, 0);
+      assert.equal(probe.state.loans.length, 0);
+      if (estadoActual === "PRESTAMO") assert.equal(probe.state.items.length, 0);
+      else {
+        assert.equal(probe.state.items[0].estadoFinanciero, "PAGO");
+        assert.equal(probe.state.items[0].estadoActual, estadoActual);
+      }
+    }
+  }
+  assert.equal(prestamos.esProveedorPagoRequiereAprobacion("Proveedor Finser y terceros"), false);
+  assert.equal(prestamos.esProveedorPagoRequiereAprobacion("Proveedor Angie celular"), false);
+});
+
+test("solicitud concurrente y doble aprobación de Finser crean exactamente un egreso", async () => {
+  const probe = paymentProbe({ items: [{ ...equipo, deboA: "Proveedor Finser" }] });
+  const results = await Promise.all([probe.pay(), probe.pay()]);
+  assert.deepEqual(results.map((result) => result.status).sort(), [200, 409]);
+  assert.equal(probe.state.solicitudes.length, 1);
+  assert.equal(probe.state.cash.length, 0);
+  assert.equal((await probe.solicitudes.listarSolicitudesPagoProveedorPendientes()).length, 1);
+  assert.equal((await probe.solicitudes.listarSolicitudesPagoProveedorPendientes({ sedeId: 2 })).length, 0);
+  assert.equal((await probe.solicitudes.listarSolicitudesPagoProveedorPendientes({ inventarioIds: [] })).length, 0);
+  assert.equal(await probe.solicitudes.contarSolicitudesPagoProveedorPendientes({ sedeId: 1 }), 1);
+  const id = probe.state.solicitudes[0].id;
+  const resolutions = await Promise.all([probe.patch(admin, id, "APROBAR"), probe.patch(admin, id, "APROBAR")]);
+  assert.deepEqual(resolutions.map((result) => result.status).sort(), [200, 409]);
+  assert.equal(probe.state.cash.length, 1);
+  assert.equal(probe.state.history.length, 1);
+  assert.equal(await probe.solicitudes.contarSolicitudesPagoProveedorPendientes(), 0);
+});
+
+test("solo administrador central resuelve pagos, rechazo conserva deuda y habilita nueva solicitud", async () => {
+  const probe = paymentProbe({ items: [{ ...equipo, deboA: "Proveedor IPHONE ANGIE" }] });
+  assert.equal((await probe.pay()).status, 200);
+  const id = probe.state.solicitudes[0].id;
+  for (const actor of [null, { ...admin, rolNombre: "SUPERVISOR" }, { ...admin, rolNombre: "AUDITOR" }, { ...admin, perfilTipo: "BODEGA" }]) {
+    for (const accion of ["APROBAR", "RECHAZAR"]) {
+      const response = await probe.patch(actor, id, accion);
+      assert.equal(response.status, actor ? 403 : 401);
+    }
+  }
+  assert.equal((await probe.patch(admin, id, "RECHAZAR")).status, 200);
+  assert.equal(probe.state.solicitudes[0].estado, "RECHAZADA");
+  assert.equal(probe.state.items[0].estadoFinanciero, "DEUDA");
+  assert.equal(probe.state.cash.length, 0);
+  assert.equal((await probe.pay()).status, 200);
+  assert.equal(probe.state.solicitudes.length, 2);
+  assert.notEqual(probe.state.solicitudes[1].id, id);
+  assert.equal((await probe.patch(admin, id, "APROBAR")).status, 409);
+});
+
+test("aprobar revalida deuda, acreedor, costo, vínculo y sede, y tolera la venta del equipo", async () => {
+  for (const change of [
+    (state) => { state.items[0].costo++; },
+    (state) => { state.items[0].deboA = "Proveedor diferente"; },
+    (state) => { state.items[0].sedeId = 2; },
+    (state) => { state.items[0].estadoFinanciero = "PAGO"; },
+    (state) => { state.items[0].estadoActual = "GARANTIA"; },
+    (state) => { state.principal.push({ id: 70, imei: equipo.imei }); },
+    (state) => { state.items = []; },
+  ]) {
+    const probe = paymentProbe({ items: [{ ...equipo, deboA: "Proveedor Finser" }] });
+    assert.equal((await probe.pay()).status, 200);
+    const id = probe.state.solicitudes[0].id;
+    change(probe.state);
+    assert.equal((await probe.patch(admin, id, "APROBAR")).status, 409);
+    assert.equal(probe.state.solicitudes[0].estado, "PENDIENTE");
+    assert.equal(probe.state.cash.length, 0);
+    assert.equal((await probe.patch(admin, id, "RECHAZAR")).status, 200);
+  }
+  const sold = paymentProbe({ items: [{ ...equipo, deboA: "Proveedor Finser" }] });
+  assert.equal((await sold.pay()).status, 200);
+  sold.state.items[0].estadoActual = "VENDIDO";
+  assert.equal((await sold.patch(admin, sold.state.solicitudes[0].id, "APROBAR")).status, 200);
+  assert.equal(sold.state.items[0].estadoActual, "VENDIDO");
+  assert.equal(sold.state.items[0].estadoFinanciero, "PAGO");
+});
+
+test("fallo final de aprobación revierte egreso y resolución; permite reintentarlo", async () => {
+  const probe = paymentProbe({
+    items: [{ ...equipo, deboA: "Proveedor Finser" }],
+    failWrite: "solicitud-resolver", failOnce: true,
+  });
+  assert.equal((await probe.pay()).status, 200);
+  const id = probe.state.solicitudes[0].id;
+  assert.equal((await probe.patch(admin, id, "APROBAR")).status, 500);
+  assert.equal(probe.state.cash.length, 0);
+  assert.equal(probe.state.history.length, 0);
+  assert.equal(probe.state.items[0].estadoFinanciero, "DEUDA");
+  assert.equal(probe.state.solicitudes[0].estado, "PENDIENTE");
+  assert.equal((await probe.patch(admin, id, "APROBAR")).status, 200);
+  assert.equal(probe.state.cash.length, 1);
+});
+
+test("vínculo real iPhone con alias conserva solicitud en préstamos y no crea solicitud externa", async () => {
+  const fixture = { ...equipo, deboA: "Proveedor IPHONE ANGIE", origen: "BODEGA_IPHONE" };
+  const eventos = [];
+  const probe = paymentProbe({
+    items: [fixture], loans: [{ id: 80, imei: equipo.imei, sedeOrigenId: 99, sedeDestinoId: 1, estado: "APROBADO", costo: 654_000 }],
+    iphoneData: {
+      obtenerTrasladoIphonePorInventario: async () => ({ estado: "RECIBIDO", prestamoId: 80, inventarioSedeId: 10, equipoId: 55 }),
+      agregarEventoIphone: async (...args) => eventos.push(args),
+    },
+  });
+  assert.equal((await probe.pay()).status, 200);
+  assert.equal(probe.state.solicitudes.length, 0);
+  assert.equal(probe.state.loans[0].estado, "PAGO_PENDIENTE_APROBACION");
+  assert.equal(probe.state.siteCash[0].tipo, "PENDIENTE_APROBACION");
+  assert.equal(probe.state.cash.length, 0);
+  assert.equal(eventos.length, 1);
 });

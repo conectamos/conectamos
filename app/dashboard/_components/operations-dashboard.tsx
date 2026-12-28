@@ -1202,7 +1202,7 @@ export default function OperationsDashboard({
         <section className={styles.pending} aria-label="Pendientes operativos">
           <div className={styles.pendingTitle}><span><DashboardIcon name="warning" /></span>Pendientes <strong>{operationalAvailable ? formatoNumero(operational.pendientesTotal) : "No disponibles"}</strong></div>
           {operationalAvailable && <>
-            {!esStand && <Link href="/dashboard/aprobaciones" aria-label={`${operational.aprobacionesPendientes} aprobaciones: ${operational.detalleAprobaciones.prestamos} de préstamos y ${operational.detalleAprobaciones.ventas} de ventas`}><strong>{formatoNumero(operational.aprobacionesPendientes)}</strong> aprobaciones</Link>}
+            {!esStand && <Link href="/dashboard/aprobaciones" aria-label={`${operational.aprobacionesPendientes} aprobaciones: ${operational.detalleAprobaciones.prestamos} de préstamos, ${operational.detalleAprobaciones.ventas} de ventas y ${operational.detalleAprobaciones.pagosProveedor} pagos a proveedores`}><strong>{formatoNumero(operational.aprobacionesPendientes)}</strong> aprobaciones</Link>}
             <Link href="/prestamos"><strong>{formatoNumero(operational.prestamosActivos)}</strong> préstamos sin cierre</Link>
             <Link href="/inventario" prefetch={false}><strong>{formatoNumero(operational.inventarioAtencion)}</strong> equipos por revisar</Link>
           </>}

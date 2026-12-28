@@ -96,6 +96,13 @@
 .actionLink { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 44px; padding: 10px 16px; border-radius: 8px; background: #e30613; color: #fff; font-size: 14px; line-height: 1.4; font-weight: 600; }
 .actionLink svg { width: 18px; height: 18px; flex-shrink: 0; }
 .actionLink:hover { background: #c80511; }
+.paymentActions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.paymentActions .actionLink { border: 0; cursor: pointer; }
+.paymentActions .actionLink:disabled { cursor: wait; }
+.paymentWaiting { color: #64748b; font-size: 14px; line-height: 1.5; }
+.paymentFeedback { margin: 16px 30px 0; padding: 12px 16px; border: 1px solid; border-radius: 10px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.paymentSuccess { border-color: #a7f3d0; background: #ecfdf5; color: #065f46; }
+.paymentError { border-color: #fecaca; background: #fef2f2; color: #b91c1c; }
 .loading { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; min-height: 456px; padding: 48px 30px; color: #64748b; }
 .loading > p { margin: 0; font-size: 15px; }
 .spinner { display: inline-block; width: 20px; height: 20px; flex: 0 0 20px; border: 2px solid #dce3ec; border-top-color: #e30613; border-radius: 50%; animation: spin 1s linear infinite; }
@@ -178,6 +185,9 @@
   .requestDetails > div:last-child { text-align: left; }
   .requestFooter { margin-left: 0; align-items: flex-start; flex-direction: column; gap: 12px; }
   .requestFooter .actionLink { width: 100%; }
+  .paymentActions { width: 100%; }
+  .paymentActions .button, .paymentActions .actionLink { width: auto; flex: 1 1 140px; }
+  .paymentFeedback { margin: 12px 18px 0; }
   .loading { padding: 30px 20px; min-height: 400px; }
 }
 @media (max-width: 420px) {

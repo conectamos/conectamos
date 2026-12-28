@@ -125,6 +125,11 @@ test("el proveedor de compra permanece visible y los pagos a proveedor y entre s
   assert.equal(abonado.porRecuperar, 1200000);
   assert.deepEqual((await db.pg.query('SELECT id FROM "CajaMovimiento"')).rows, []);
 
+  await db.pg.query('UPDATE "InventarioSede" SET "deboA" = $1 WHERE id = $2', ["Proveedor IPHONE ANGIE", filaSede.id]);
+  const [alias] = await items(api);
+  assert.equal(alias.porRecuperar, 1200000);
+  await db.pg.query('UPDATE "InventarioSede" SET "deboA" = $1 WHERE id = $2', ["IPHONE ANGIE", filaSede.id]);
+
   const sedeSolicita = db.load("app/api/prestamos/solicitar-pago/route.ts", iphoneOperadorSede);
   const solicitado = await post(sedeSolicita, { id: prestamoId });
   assert.equal(solicitado.status, 200);

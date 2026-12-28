@@ -1,4 +1,5 @@
 import prisma from "@/lib/prisma";
+import { contarSolicitudesPagoProveedorPendientes } from "@/lib/inventario-pagos-proveedor";
 
 const ESTADOS_APROBACION_PRESTAMO = [
   "PENDIENTE",
@@ -47,6 +48,7 @@ export async function getDashboardOperationalSummary(
     prestamosActivos,
     inventarioAtencion,
     registrosVentaPorEstado,
+    pagosProveedorPendientes,
   ] = await Promise.all([
     prisma.inventarioSede.count({
       where: {
@@ -104,6 +106,7 @@ export async function getDashboardOperationalSummary(
           },
         })
       : Promise.resolve([]),
+    contarSolicitudesPagoProveedorPendientes({ sedeId, fechaCorte: options.fechaCorte }),
   ]);
 
   const ventasPendientes = registrosVentaPorEstado.reduce(
@@ -113,7 +116,7 @@ export async function getDashboardOperationalSummary(
         : total,
     0
   );
-  const aprobacionesPendientes = prestamosPorAprobar + ventasPendientes;
+  const aprobacionesPendientes = prestamosPorAprobar + ventasPendientes + pagosProveedorPendientes;
   const pendientesTotal =
     aprobacionesPendientes + prestamosActivos + inventarioAtencion;
 
@@ -126,6 +129,7 @@ export async function getDashboardOperationalSummary(
     detalleAprobaciones: {
       prestamos: prestamosPorAprobar,
       ventas: ventasPendientes,
+      pagosProveedor: pagosProveedorPendientes,
     },
   };
 }

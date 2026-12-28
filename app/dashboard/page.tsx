@@ -146,6 +146,7 @@ function createEmptyOperationalSummary(): OperationalSummary {
     detalleAprobaciones: {
       prestamos: 0,
       ventas: 0,
+      pagosProveedor: 0,
     },
   };
 }

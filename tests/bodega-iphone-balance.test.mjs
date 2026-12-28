@@ -35,6 +35,11 @@ test("el balance consolida saldos internos y reconoce el cobro de la bodega desd
   assert.equal((await cobertura()).porCobrar, 1_800_000);
   assert.equal((await obtenerCobroIphoneParaBalance(prisma, 1, new Date(recepcion - 1))).porCobrar, 0);
 
+  await pg.query('UPDATE "InventarioSede" SET "deboA" = $1 WHERE id = $2', [" proveedor  iPhone Angie ", 2]);
+  assert.equal((await cobertura()).porCobrar, 1_800_000);
+  assert.equal((await obtenerCobroIphoneParaBalance(prisma, 2)).porPagar, 1_800_000);
+  await pg.query('UPDATE "InventarioSede" SET "deboA" = $1 WHERE id = $2', ["IPHONE ANGIE", 2]);
+
   await procesarPrestamoIphone(id, "SOLICITAR_DEVOLUCION", iphoneOperadorSede);
   assert.equal((await cobertura()).porCobrar, 1_800_000);
   assert.equal((await obtenerCobroIphoneParaBalance(prisma, 2)).porPagar, 1_800_000);

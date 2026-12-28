@@ -188,7 +188,7 @@ function consultarIphones(db: QueryDb, incluirArchivados: boolean, equipoId: num
       to_char(o."vencimiento", 'YYYY-MM-DD') AS vencimiento,
       (CASE WHEN t."estado" = 'RECIBIDO'
         AND p."estado" IN ('APROBADO', 'PAGO_PENDIENTE_APROBACION', 'DEVOLUCION_PENDIENTE')
-        AND i."estadoFinanciero" = 'DEUDA' AND i."deboA" = ${IPHONE_ANGIE} THEN p."costo" ELSE 0 END)::float8 AS "porRecuperar",
+        AND i."estadoFinanciero" = 'DEUDA' AND upper(trim(regexp_replace(i."deboA", '[[:space:]]+', ' ', 'g'))) IN ('IPHONE ANGIE', 'PROVEEDOR IPHONE ANGIE', 'ANGIE', 'PROVEEDOR ANGIE') THEN p."costo" ELSE 0 END)::float8 AS "porRecuperar",
       e."archivado", h.enviado,
       NOT e."archivado" AND NOT h.activo AS "puedeEliminar",
       NOT e."archivado" AND (

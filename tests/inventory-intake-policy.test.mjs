@@ -107,6 +107,8 @@ function harness({ user, value, beforeRegister = () => {}, failSettingsRead = fa
     },
     "@/lib/sedes": { esSedeVentas: () => false },
     "@/lib/inventory-creditors": {},
+    "@/lib/inventario-pagos-proveedor": {},
+    "@/lib/bodega-iphone-data": {},
     "@/lib/record-catalog-media": {},
   };
   const setting = load("app/api/admin/inventario-ingreso/route.ts", imports);

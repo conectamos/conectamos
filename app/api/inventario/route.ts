@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { esRolBodega, puedeAccederModulosOperativos } from "@/lib/access-control";
-import { esDeudaEntreSedes, esEstadoDeuda } from "@/lib/prestamos";
+import { esAcreedorPagoIphoneAngie, esDeudaEntreSedes, esEstadoDeuda, esProveedorPagoRequiereAprobacion, NOMBRE_SEDE_BODEGA } from "@/lib/prestamos";
+import { listarSolicitudesPagoProveedorPendientes } from "@/lib/inventario-pagos-proveedor";
+import { obtenerTrasladosIphone } from "@/lib/bodega-iphone-data";
 import { esSedeVentas } from "@/lib/sedes";
 import { normalizarTipoProducto } from "@/lib/product-types";
 import { ensureVendorProfilesSchema } from "@/lib/vendor-profile-schema";
@@ -64,6 +66,7 @@ export async function GET(req: Request) {
         estadoActual: true,
         estadoFinanciero: true,
         origen: true,
+        inventarioPrincipalId: true,
         sedeId: true,
         sede: {
           select: {
@@ -95,6 +98,10 @@ export async function GET(req: Request) {
       (item) => esEstadoDeuda(item.estadoFinanciero) && esDeudaEntreSedes(item.deboA)
     );
     const sedesDeudorasIds = [...new Set(deudasEntreSedes.map((item) => item.sedeId))];
+    const deudasProveedor = inventario.filter(
+      (item) => esEstadoDeuda(item.estadoFinanciero) && esProveedorPagoRequiereAprobacion(item.deboA)
+    );
+    const sedesDeudorasProveedorIds = [...new Set(deudasProveedor.map((item) => item.sedeId))];
     const estadosPrestamoPagable = ["APROBADO", "PAGO_PENDIENTE_APROBACION"];
 
     const prestamosRelacionados =
@@ -109,6 +116,10 @@ export async function GET(req: Request) {
                 ...(sedesDeudorasIds.length ? [{
                   sedeDestinoId: { in: sedesDeudorasIds },
                   estado: { in: estadosPrestamoPagable },
+                }] : []),
+                ...(sedesDeudorasProveedorIds.length ? [{
+                  sedeDestinoId: { in: sedesDeudorasProveedorIds },
+                  estado: "PAGO_PENDIENTE_APROBACION",
                 }] : []),
               ],
               estado: {
@@ -189,6 +200,38 @@ export async function GET(req: Request) {
       cantidadInventarioPorSede.set(key, (cantidadInventarioPorSede.get(key) ?? 0) + 1);
     }
 
+    const deudasVisiblesIds = inventario.filter((item) => esEstadoDeuda(item.estadoFinanciero)).map((item) => item.id);
+    const solicitudesProveedor = deudasVisiblesIds.length
+      ? await listarSolicitudesPagoProveedorPendientes({ inventarioIds: deudasVisiblesIds })
+      : [];
+    const pagosProveedorPendientes = new Set(solicitudesProveedor.map((solicitud) => solicitud.inventarioId));
+    const pendientesPorDestino = (item: (typeof inventario)[number]) =>
+      (prestamosPorDestino.get(`${item.imei}|${item.sedeId}`) ?? [])
+        .filter((prestamo) => prestamo.estado === "PAGO_PENDIENTE_APROBACION");
+    const prestamosProveedorIds = [...new Set(deudasProveedor.flatMap((item) =>
+      pendientesPorDestino(item).map((prestamo) => prestamo.id)
+    ))];
+    const trasladosIphone = prestamosProveedorIds.length
+      ? await obtenerTrasladosIphone(prisma, prestamosProveedorIds)
+      : [];
+    const trasladosIphonePorPrestamo = new Map(trasladosIphone.map((traslado) => [traslado.prestamoId, traslado]));
+    for (const item of deudasProveedor) {
+      const pendientes = pendientesPorDestino(item);
+      if (esAcreedorPagoIphoneAngie(item.deboA) && pendientes.some((prestamo) => {
+        const traslado = trasladosIphonePorPrestamo.get(prestamo.id);
+        return traslado?.estado === "RECIBIDO" && traslado.inventarioSedeId === item.id;
+      })) {
+        pagosProveedorPendientes.add(item.id);
+      } else if (cantidadInventarioPorSede.get(`${item.imei}|${item.sedeId}`) === 1 &&
+        (item.inventarioPrincipalId || String(item.origen || "").trim().toUpperCase() === "PRINCIPAL") &&
+        pendientes.some((prestamo) =>
+          !trasladosIphonePorPrestamo.has(prestamo.id) &&
+          sedesPorId.get(prestamo.sedeOrigenId)?.nombre.trim().toUpperCase() === NOMBRE_SEDE_BODEGA
+        )) {
+        pagosProveedorPendientes.add(item.id);
+      }
+    }
+
     const posiblesPagosPorInventario = new Map<number, (typeof prestamosRelacionados)[number]>();
     for (const item of deudasEntreSedes) {
       const key = `${item.imei}|${item.sedeId}`;
@@ -262,9 +305,11 @@ export async function GET(req: Request) {
 
       return {
         ...inventarioItem,
+        inventarioPrincipalId: undefined,
         acreedorId: acreedor?.id ?? null,
         acreedorNombre: acreedor?.nombre ?? null,
         deudaPendiente: obtenerSaldoPendienteInventario(item),
+        pagoProveedorPendiente: pagosProveedorPendientes.has(item.id),
         prestamoEntrantePago,
         facturaStand: facturaStandItem
           ? {

@@ -20,6 +20,7 @@ export type InventoryItem = {
   deboA: string | null;
   acreedorId?: number | null;
   acreedorNombre?: string | null;
+  pagoProveedorPendiente?: boolean;
   estadoActual: string | null;
   estadoFinanciero: string | null;
   origen: string | null;
@@ -182,7 +183,7 @@ export function InventoryRow({ item, selected, onSelect, expanded, onToggle, des
         <span className={styles.equipmentMeta}>{item.color ?? "-"} · ID {item.id}</span>
         <span className={styles.imei}>IMEI: {item.imei}</span>
         {debt && <span className={styles.equipmentCreditor}>Acreedor: {creditorLabel}</span>}
-        {debt && item.prestamoEntrantePago?.estado === "PAGO_PENDIENTE_APROBACION" && <span className={styles.equipmentCreditor}>Pago pendiente de aprobación</span>}
+        {(item.pagoProveedorPendiente || (debt && item.prestamoEntrantePago?.estado === "PAGO_PENDIENTE_APROBACION")) && <span className={styles.equipmentCreditor}>Pago pendiente de aprobación</span>}
       </td>
       <td className={`${styles.costCell} ${item.costo < 0 ? styles.negative : ""}`} data-label="Costo">{formatoPesos(item.costo)}</td>
       <td className={styles.sedeCell} data-label="Sede">{item.sede?.nombre ?? "Sede sin configurar"}</td>

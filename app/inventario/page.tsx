@@ -4,7 +4,7 @@ import { esRolBodega, puedeAccederCierre, puedeAccederModulosOperativos } from "
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { esDeudaEntreSedes } from "@/lib/prestamos";
+import { esDeudaEntreSedes, esProveedorPagoRequiereAprobacion } from "@/lib/prestamos";
 import { useLiveRefresh } from "@/lib/use-live-refresh";
 import { esSedeOperativaInventario } from "@/lib/sedes";
 import { TIPOS_PRODUCTO } from "@/lib/product-types";
@@ -33,6 +33,7 @@ type InventarioItem = {
   acreedorId?: number | null;
   acreedorNombre?: string | null;
   deudaPendiente?: number;
+  pagoProveedorPendiente?: boolean;
   estadoActual: string | null;
   estadoFinanciero: string | null;
   origen: string | null;
@@ -267,6 +268,7 @@ export default function InventarioPage() {
   const [confirmacionPagoEntreSedes, setConfirmacionPagoEntreSedes] = useState<ConfirmacionPagoEntreSedes | null>(null);
   const [errorPagoEntreSedes, setErrorPagoEntreSedes] = useState("");
   const solicitudPagoEntreSedesEnCurso = useRef(false);
+  const pagoProveedorEnCurso = useRef(false);
   const pagoMasivoDialog = useRef<HTMLDivElement>(null);
   const [itemPago, setItemPago] = useState<InventarioItem | null>(null);
   const [idsSeleccionados, setIdsSeleccionados] = useState<number[]>([]);
@@ -891,14 +893,22 @@ export default function InventarioPage() {
   };
 
   const abrirPagoDeuda = (item: InventarioItem) => {
+    if (!puedePagarDeuda(item)) return;
     setItemPago(item);
     setMostrarModalPago(true);
   };
 
   const pagarDeuda = async () => {
-    if (!itemPago) return;
+    if (!itemPago || cargando || pagoProveedorEnCurso.current) return;
+    const vigente = items.find((item) => item.id === itemPago.id);
+    if (!vigente || !puedePagarDeuda(vigente)) {
+      setMensaje("Este equipo ya no tiene una deuda disponible para pagar.");
+      return;
+    }
+    const requiereAprobacion = esProveedorPagoRequiereAprobacion(vigente.deboA);
 
     try {
+      pagoProveedorEnCurso.current = true;
       setCargando(true);
       setMensaje("");
 
@@ -916,16 +926,25 @@ export default function InventarioPage() {
 
       if (!res.ok) {
         setMensaje(data.error || "Error pagando deuda");
+        if (requiereAprobacion) await cargarInventario(true);
         return;
       }
 
-      setMensaje(data.mensaje || "Deuda pagada correctamente");
+      if (requiereAprobacion) {
+        setItems((actuales) => actuales.map((item) => item.id === vigente.id
+          ? { ...item, pagoProveedorPendiente: true }
+          : item));
+      }
+      setMensaje(data.mensaje || (requiereAprobacion
+        ? "Solicitud de pago enviada para aprobación"
+        : "Deuda pagada correctamente"));
       setMostrarModalPago(false);
       setItemPago(null);
       await cargarInventario(true);
     } catch {
       setMensaje("Error pagando deuda");
     } finally {
+      pagoProveedorEnCurso.current = false;
       setCargando(false);
     }
   };
@@ -973,7 +992,7 @@ export default function InventarioPage() {
       "TRASLADO",
     ].includes(estadoActual);
 
-    if (estado !== "DEUDA") return false;
+    if (estado !== "DEUDA" || item.pagoProveedorPendiente) return false;
     if (esDeudaEntreSedes(deboA)) return false;
 
     return deudaProveedor && estadoPermitePagoProveedor;
@@ -986,6 +1005,7 @@ export default function InventarioPage() {
     const prestamo = item.prestamoEntrantePago;
     return Boolean(
       user && puedeGestionarPagoEntreSedes && tieneDeudaEntreSedes(item) &&
+      !item.pagoProveedorPendiente &&
       prestamo && prestamo.estado === "APROBADO" &&
       prestamo.sedeDestinoId === item.sedeId &&
       Number.isFinite(prestamo.costo) && prestamo.costo > 0 &&
@@ -1027,6 +1047,10 @@ export default function InventarioPage() {
     () => itemsSeleccionados.filter((item) => puedePagarDeuda(item)),
     [itemsSeleccionados]
   );
+  const solicitudesPendientesProveedor = itemsSeleccionados.filter((item) => item.pagoProveedorPendiente).length;
+  const pagosProveedorRequierenAprobacion = itemsSeleccionadosParaPago.filter((item) => esProveedorPagoRequiereAprobacion(item.deboA)).length;
+  const itemPagoVigente = items.find((item) => item.id === itemPago?.id);
+  const pagoIndividualRequiereAprobacion = esProveedorPagoRequiereAprobacion(itemPago?.deboA);
 
   const seleccionDeudasEntreSedes = itemsVista.filter(
     (item) => idsSeleccionados.includes(item.id) && tieneDeudaEntreSedes(item)
@@ -1312,16 +1336,19 @@ export default function InventarioPage() {
   };
 
   const ejecutarPagoMasivo = async () => {
+    if (cargando || pagoProveedorEnCurso.current) return;
     if (itemsSeleccionadosParaPago.length === 0) {
       setMensaje("No hay equipos seleccionados con deuda pagable");
       return;
     }
 
     try {
+      pagoProveedorEnCurso.current = true;
       setCargando(true);
       setMensaje("");
 
       let procesados = 0;
+      let enviadosAprobacion = 0;
       const errores: string[] = [];
 
       for (const item of itemsSeleccionadosParaPago) {
@@ -1339,6 +1366,12 @@ export default function InventarioPage() {
 
         if (res.ok) {
           procesados += 1;
+          if (esProveedorPagoRequiereAprobacion(item.deboA)) {
+            enviadosAprobacion += 1;
+            setItems((actuales) => actuales.map((actual) => actual.id === item.id
+              ? { ...actual, pagoProveedorPendiente: true }
+              : actual));
+          }
         } else {
           errores.push(`${item.imei}: ${data.error || "Error pagando deuda"}`);
         }
@@ -1349,6 +1382,7 @@ export default function InventarioPage() {
           `Pago masivo finalizado: ${procesados} solicitud${
             procesados === 1 ? "" : "es"
           } procesada${procesados === 1 ? "" : "s"}.`,
+          enviadosAprobacion > 0 ? `${enviadosAprobacion} solicitud${enviadosAprobacion === 1 ? "" : "es"} pendiente${enviadosAprobacion === 1 ? "" : "s"} de aprobación del pago.` : "",
           errores.length
             ? `${errores.length} no se procesaron. ${errores.slice(0, 3).join(" | ")}`
             : "",
@@ -1362,6 +1396,7 @@ export default function InventarioPage() {
     } catch {
       setMensaje("Error ejecutando pago masivo");
     } finally {
+      pagoProveedorEnCurso.current = false;
       setCargando(false);
     }
   };
@@ -1586,7 +1621,8 @@ export default function InventarioPage() {
     if (puedeEnviarPrestamo(item)) acciones.push({ key: "prestamo", label: "Enviar a sede", icon: "send", onClick: () => abrirPrestamo(item), disabled: cargando });
     if (puedePasarAPendiente(item)) acciones.push({ key: "pendiente", label: "Marcar pendiente", icon: "clock", onClick: () => void cambiarEstado(item, "PENDIENTE"), disabled: cargando });
     if (puedePasarAGarantia(item)) acciones.push({ key: "garantia", label: "Marcar garantía", icon: "shield", onClick: () => void cambiarEstado(item, "GARANTIA"), disabled: cargando });
-    if (puedePagarDeuda(item)) acciones.push({ key: "pago", label: "Pagar deuda", icon: "coins", onClick: () => abrirPagoDeuda(item), disabled: cargando });
+    if (puedePagarDeuda(item)) acciones.push({ key: "pago", label: esProveedorPagoRequiereAprobacion(item.deboA) ? "Solicitar pago" : "Pagar deuda", icon: "coins", onClick: () => abrirPagoDeuda(item), disabled: cargando });
+    else if (item.pagoProveedorPendiente) acciones.push({ key: "pago-pendiente", label: "Pago pendiente de aprobación", icon: "clock", disabled: true });
     if (pestana === "deudas" && puedeSolicitarPagoEntreSedes(item)) acciones.push({ key: "pago-sede", label: "Solicitar pago entre sedes", icon: "coins", onClick: () => abrirPagoEntreSedes([item]), disabled: cargando || cargandoInventario });
     else if (pestana === "deudas" && tieneDeudaEntreSedes(item) && item.prestamoEntrantePago?.estado === "PAGO_PENDIENTE_APROBACION") acciones.push({ key: "pago-sede", label: "Pago pendiente de aprobación", icon: "clock", disabled: true });
     if (puedeRegistrarCambioEquipo(item)) acciones.push({ key: "cambio", label: String(item.estadoActual || "").toUpperCase() === "VENDIDO" ? "Reemplazar equipo vendido" : "Registrar cambio de equipo", icon: "transfer", onClick: () => abrirCambioEquipo(item), disabled: cargando });
@@ -1872,6 +1908,7 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
                     {idsSeleccionados.length > seleccionDeudasEntreSedes.length + itemsSeleccionadosParaPago.length && " Los demás no aplican por estado o reglas actuales."}
                   </p>
                 ) : idsSeleccionados.length > itemsSeleccionadosParaPago.length && <p className={styles.paymentEligibility}>{itemsSeleccionadosParaPago.length} equipos aptos para pago · {formatoPesos(totalPagoMasivo)}. Los demás no aplican por estado, tipo de deuda o reglas actuales.</p>}
+                {solicitudesPendientesProveedor > 0 && <p className={styles.paymentEligibility} aria-live="polite">{solicitudesPendientesProveedor} {solicitudesPendientesProveedor === 1 ? "equipo" : "equipos"} con pago pendiente de aprobación de proveedor.</p>}
                 {idsSeleccionados.length > 0 && <details className={styles.moreBulkOperations}><summary>Más operaciones para la selección</summary>{operacionesMasivas}</details>}
                 {tablaEquipos}
               </section>
@@ -2159,13 +2196,14 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
               </section>)}
             </div>
             {itemsSeleccionadosParaPago.some((item) => String(item.origen || "").toUpperCase() === "PRINCIPAL") && <p className={styles.paymentEligibility}>Las deudas con origen Principal siguen el flujo actual de aprobación antes de registrarse como pagadas.</p>}
+            {pagosProveedorRequierenAprobacion > 0 && <p className={styles.paymentEligibility}>{pagosProveedorRequierenAprobacion === 1 ? "1 pago a Angie o Finser requiere aprobación" : `${pagosProveedorRequierenAprobacion} pagos a Angie y Finser requieren aprobación`}. El saldo y la caja se actualizarán al aprobar el pago.</p>}
             <div className="mt-6 flex gap-3">
               <button
                 onClick={ejecutarPagoMasivo}
                 disabled={cargando || itemsSeleccionadosParaPago.length === 0}
                 className="flex-1 rounded-2xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-70"
               >
-                Confirmar pago
+                {pagosProveedorRequierenAprobacion > 0 && pagosProveedorRequierenAprobacion === itemsSeleccionadosParaPago.length ? "Enviar para aprobación" : "Confirmar pago"}
               </button>
 
               <button
@@ -2296,7 +2334,7 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
         <div className={styles.modal}>
           <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
             <h3 className="text-xl font-bold text-slate-900">
-              Pagar deuda del equipo
+              {pagoIndividualRequiereAprobacion ? "Solicitar pago de deuda" : "Pagar deuda del equipo"}
             </h3>
 
             <p className="mt-2 text-sm text-slate-600">
@@ -2313,14 +2351,16 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
               Valor a pagar:{" "}
               <span className="font-semibold">{formatoPesos(deudaPendienteInventario(itemPago))}</span>
             </p>
+            {pagoIndividualRequiereAprobacion && <p className={styles.paymentEligibility}>El pago quedará pendiente de aprobación. El saldo y la caja se actualizarán al aprobarlo.</p>}
+            {itemPagoVigente?.pagoProveedorPendiente && <p role="status" className={styles.paymentEligibility}>Este pago ya está pendiente de aprobación.</p>}
 
             <div className="mt-6 flex gap-3">
               <button
                 onClick={pagarDeuda}
-                disabled={cargando}
+                disabled={cargando || !itemPagoVigente || !puedePagarDeuda(itemPagoVigente)}
                 className="flex-1 rounded-2xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-70"
               >
-                Confirmar pago
+                {pagoIndividualRequiereAprobacion ? "Enviar para aprobación" : "Confirmar pago"}
               </button>
 
               <button

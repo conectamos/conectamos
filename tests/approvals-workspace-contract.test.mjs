@@ -18,14 +18,14 @@ function load(path, imports = {}, injected = {}, transform = (source) => source)
   const output = ts.transpileModule(transform(readFileSync(join(ROOT, path), "utf8")), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
-  const module = { exports: {} };
+  const loadedModule = { exports: {} };
   new Function("require", "module", "exports", "console", ...Object.keys(injected), output)((name) => {
     if (name === "react/jsx-runtime") return jsx;
     if (name.endsWith(".module.css")) return css;
     assert.ok(name in imports, `Dependencia inesperada: ${name}`);
     return imports[name];
-  }, module, module.exports, { error() {}, warn() {} }, ...Object.values(injected));
-  return module.exports;
+  }, loadedModule, loadedModule.exports, { error() {}, warn() {} }, ...Object.values(injected));
+  return loadedModule.exports;
 }
 
 const access = load("lib/access-control.ts");
@@ -46,7 +46,7 @@ const summary = { total: 6, prestamos: 2, pagos: 2, devoluciones: 1, ventas: 1, 
 const data = { ok: true, cobertura: "Cobertura autorizada", resumen: summary, items };
 const emptyData = { ok: true, cobertura: "SEDE 1", resumen: { total: 0, prestamos: 0, pagos: 0, devoluciones: 0, ventas: 0, alta: 0 }, items: [] };
 
-function workspaceProbe({ source = workspacePath, initial = {}, user = session, response = { ok: true, data }, fetchImpl } = {}) {
+function workspaceProbe({ source = workspacePath, initial = {}, user = session, response = { ok: true, data }, fetchImpl, confirmImpl = () => true } = {}) {
   const sourceText = readFileSync(join(ROOT, source), "utf8");
   const ast = ts.createSourceFile(source, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const component = ast.statements.find((node) => ts.isFunctionDeclaration(node) && node.modifiers?.some((entry) => entry.kind === ts.SyntaxKind.DefaultKeyword));
@@ -61,7 +61,10 @@ function workspaceProbe({ source = workspacePath, initial = {}, user = session, 
   const state = { data, cargando: false, ...initial };
   const calls = [];
   const effects = [];
+  const confirmations = [];
+  const refs = [];
   let cursor = 0;
+  let refCursor = 0;
   let captured;
   const hooks = {
     useState(value) {
@@ -69,6 +72,11 @@ function workspaceProbe({ source = workspacePath, initial = {}, user = session, 
       assert.ok(name, "Estado inesperado");
       if (!(name in state)) state[name] = typeof value === "function" ? value() : value;
       return [state[name], (next) => { state[name] = typeof next === "function" ? next(state[name]) : next; }];
+    },
+    useRef(value) {
+      const index = refCursor++;
+      if (!refs[index]) refs[index] = { current: value };
+      return refs[index];
     },
     useCallback: (fn) => fn, useMemo: (fn) => fn(), useEffect: (fn) => { effects.push(fn); },
   };
@@ -87,15 +95,16 @@ function workspaceProbe({ source = workspacePath, initial = {}, user = session, 
   }
   const Workspace = load(source, imports, {
     __capture: (value) => { captured = value; },
+    window: { confirm: (message) => { confirmations.push(message); return confirmImpl(message); } },
     fetch: async (url, options) => {
       calls.push({ url, options });
       const result = fetchImpl ? await fetchImpl(url, options) : response;
       return { ok: result.ok, json: async () => result.data };
     },
   }, (text) => `${text.slice(0, lastReturn.getStart(ast))}__capture({${captureNames.join(",")}});\n${text.slice(lastReturn.getStart(ast))}`).default;
-  const render = () => { cursor = 0; const tree = Workspace({ session: user }); return { tree, view: captured }; };
+  const render = () => { cursor = 0; refCursor = 0; const tree = Workspace({ session: user }); return { tree, view: captured }; };
   render();
-  return { state, calls, effects, render, get view() { return captured; } };
+  return { state, calls, effects, confirmations, render, get view() { return captured; } };
 }
 
 function elements(node) {
@@ -307,7 +316,7 @@ function matches(record, where = {}) {
   });
 }
 
-function apiProbe(user = apiSession, { failQuery = false, loans = loanRows, sales = saleRows } = {}) {
+function apiProbe(user = apiSession, { failQuery = false, loans = loanRows, sales = saleRows, providerPayments = [] } = {}) {
   const calls = [];
   const query = (name, rows) => async (args) => {
     calls.push({ name, args });
@@ -325,6 +334,13 @@ function apiProbe(user = apiSession, { failQuery = false, loans = loanRows, sale
     "@/lib/prisma": { __esModule: true, default: { prestamoSede: { findMany: query("loans", loans) }, sede: { findMany: query("sites", sites) }, registroVendedorVenta: { findMany: query("sales", sales) } } },
     "@/lib/access-control": access,
     "@/lib/prestamos": loanHelpers,
+    "@/lib/inventario-pagos-proveedor": {
+      listarSolicitudesPagoProveedorPendientes: async (args) => {
+        calls.push({ name: "provider-payments", args });
+        if (failQuery) throw new Error("Fallo de base de datos");
+        return providerPayments;
+      },
+    },
   });
   return { ...route, calls };
 }
@@ -406,4 +422,136 @@ test("consulta vacía y fallo del servidor permanecen diferenciados", async () =
   const failed = await apiProbe(apiSession, { failQuery: true }).GET();
   assert.equal(failed.status, 500);
   assert.deepEqual(await failed.json(), { error: "Error cargando la bandeja de aprobaciones" });
+});
+
+const pagosProveedor = [
+  { id: 51, inventarioId: 100, imei: "000000000000100", referencia: "iPhone recibido", acreedor: "iPhone Angie", valor: 1_250_000.5, sedeId: 1, solicitadoEn: date(10) },
+  { id: 52, inventarioId: 101, imei: "000000000000101", referencia: "Equipo acreditado", acreedor: "Proveedor FINSER", valor: 720_000, sedeId: 2, solicitadoEn: date(11) },
+];
+
+test("los pagos de Angie y Finser preservan acreedor, sede, equipo, valor, fecha y todos los contadores", async () => {
+  const probe = apiProbe(apiSession, { providerPayments: pagosProveedor });
+  const response = await probe.GET();
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(probe.calls.find((call) => call.name === "provider-payments").args, { sedeId: null });
+  assert.deepEqual(body.resumen, { total: 10, prestamos: 2, pagos: 4, devoluciones: 1, ventas: 3, alta: 4 });
+  assert.deepEqual(body.items.slice(0, 2).map((item) => item.id), ["pago-proveedor-52", "pago-proveedor-51"]);
+  for (const pago of pagosProveedor) {
+    const item = body.items.find((entry) => entry.pagoProveedorId === pago.id);
+    assert.equal(item.categoria, "pagos");
+    assert.equal(item.proveedor, pago.acreedor);
+    assert.equal(item.sedeOrigen, `SEDE ${pago.sedeId}`);
+    assert.equal(item.imei, pago.imei);
+    assert.equal(item.referencia, pago.referencia);
+    assert.equal(item.valor, pago.valor);
+    assert.equal(item.fecha, pago.solicitadoEn.toISOString());
+    assert.equal(item.puedeAprobarPagoProveedor, true);
+    assert.equal(item.estado, "PENDIENTE");
+  }
+});
+
+test("el auditor consulta sin aprobar y los perfiles de sede no reciben pagos de proveedor ajenos", async () => {
+  for (const user of [
+    { ...apiSession, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" },
+    { ...apiSession, perfilTipo: "AUDITOR" },
+    { ...apiSession, rolNombre: "SUPERVISOR", perfilTipo: "SUPERVISOR_TIENDA" },
+    { ...apiSession, perfilTipo: "SUPERVISOR_TIENDA" },
+  ]) {
+    // El mock devuelve todas las solicitudes de forma deliberada; la bandeja también
+    // debe respetar el alcance incluso si recibe más registros de los esperados.
+    const probe = apiProbe(user, { providerPayments: pagosProveedor });
+    const body = await (await probe.GET()).json();
+    const esAuditor = user.perfilTipo === "AUDITOR";
+    assert.deepEqual(probe.calls.find((call) => call.name === "provider-payments").args, { sedeId: esAuditor ? null : 1 });
+    const pagos = body.items.filter((item) => item.pagoProveedorId != null);
+    assert.deepEqual(pagos.map((item) => item.pagoProveedorId), esAuditor ? [52, 51] : [51]);
+    assert.ok(pagos.every((item) => item.puedeAprobarPagoProveedor === false));
+    assert.ok(pagos.every((item) => item.accion === "Pendiente de aprobación"));
+  }
+});
+
+const pagoUi = {
+  id: "pago-proveedor-51", titulo: "Pago pendiente a proveedor #51", categoria: "pagos",
+  detalle: "Solicitud de SEDE 1", estado: "PENDIENTE", fecha: date(10).toISOString(),
+  href: "/inventario", accion: "Aprobar pago", prioridad: "alta",
+  imei: pagosProveedor[0].imei, referencia: pagosProveedor[0].referencia,
+  proveedor: pagosProveedor[0].acreedor, sedeOrigen: "SEDE 1", valor: pagosProveedor[0].valor,
+  pagoProveedorId: 51, puedeAprobarPagoProveedor: true,
+};
+const proveedorData = {
+  ...data,
+  resumen: { ...summary, total: 7, pagos: 3, alta: 3 },
+  items: [pagoUi, ...items],
+};
+
+test("las tarjetas del proveedor permiten búsqueda, muestran datos y ofrecen acciones únicamente si el servidor autoriza", { skip: baseline }, () => {
+  const probe = workspaceProbe({ initial: { data: proveedorData, filtro: "pagos", busqueda: "angie" } });
+  const tree = probe.render().tree;
+  assert.deepEqual(probe.view.itemsFiltrados.map((item) => item.id), [pagoUi.id]);
+  const card = control(tree, (node) => node.type === "article" && node.props["aria-label"] === pagoUi.titulo);
+  const texto = textOf(card);
+  assert.ok(texto.includes("Pago a proveedor"));
+  assert.ok(texto.includes(pagoUi.proveedor));
+  assert.ok(texto.includes(pagoUi.imei));
+  assert.ok(texto.includes("SEDE 1"));
+  assert.ok(texto.includes("1.250.000,5"));
+  assert.ok(texto.includes("PENDIENTE DE APROBACIÓN"));
+  assert.ok(control(card, (node) => node.type === "button" && textOf(node) === "Aprobar pago"));
+  assert.ok(control(card, (node) => node.type === "button" && textOf(node) === "Rechazar"));
+
+  const sinPermiso = workspaceProbe({ initial: { data: { ...proveedorData, items: [{ ...pagoUi, puedeAprobarPagoProveedor: false }, ...items] }, filtro: "pagos", busqueda: "angie" } });
+  const cardSinPermiso = control(sinPermiso.render().tree, (node) => node.type === "article" && node.props["aria-label"] === pagoUi.titulo);
+  assert.ok(textOf(cardSinPermiso).includes("En espera del administrador central"));
+  assert.equal(elements(cardSinPermiso).some((node) => node.type === "button"), false);
+});
+
+test("aprobar requiere confirmación expresa, evita dobles envíos, recarga y conserva los filtros", { skip: baseline }, async () => {
+  const cancelado = workspaceProbe({ confirmImpl: () => false, initial: { data: proveedorData } });
+  await cancelado.view.resolverPagoProveedor(pagoUi, "APROBAR");
+  assert.equal(cancelado.confirmations.length, 1);
+  assert.equal(cancelado.calls.length, 0);
+
+  let completarPago;
+  const pagoPendiente = new Promise((resolve) => { completarPago = resolve; });
+  const probe = workspaceProbe({
+    initial: { data: proveedorData, filtro: "pagos", busqueda: "angie" },
+    fetchImpl: (url) => url === "/api/inventario/pagos-proveedor" ? pagoPendiente : { ok: true, data },
+  });
+  const solicitar = probe.view.resolverPagoProveedor(pagoUi, "APROBAR");
+  await probe.view.resolverPagoProveedor(pagoUi, "APROBAR");
+  assert.equal(probe.confirmations.length, 1);
+  assert.match(probe.confirmations[0], /1\.250\.000,5/);
+  assert.match(probe.confirmations[0], /SEDE 1/);
+  assert.equal(probe.state.procesandoPagoId, 51);
+  assert.equal(probe.calls.length, 1);
+  assert.deepEqual(JSON.parse(probe.calls[0].options.body), { id: 51, accion: "APROBAR" });
+  assert.equal(probe.calls[0].options.method, "PATCH");
+  const tarjeta = control(probe.render().tree, (node) => node.type === "article" && node.props["aria-label"] === pagoUi.titulo);
+  assert.ok(control(tarjeta, (node) => node.type === "button" && textOf(node) === "Procesando…").props.disabled);
+  assert.ok(control(tarjeta, (node) => node.type === "button" && textOf(node) === "Rechazar").props.disabled);
+  completarPago({ ok: true, data: {} });
+  await solicitar;
+  assert.deepEqual(probe.calls[1], { url: "/api/dashboard/aprobaciones", options: { cache: "no-store" } });
+  assert.equal(probe.state.procesandoPagoId, null);
+  assert.deepEqual(probe.state.data, data);
+  assert.equal(probe.state.filtro, "pagos");
+  assert.equal(probe.state.busqueda, "angie");
+  assert.equal(probe.state.resultadoPago.error, false);
+});
+
+test("rechazar no marca pagado y un error conserva la tarjeta y libera la acción", { skip: baseline }, async () => {
+  const probe = workspaceProbe({
+    initial: { data: proveedorData },
+    fetchImpl: () => ({ ok: false, data: { error: "La solicitud cambió de estado" } }),
+  });
+  await probe.view.resolverPagoProveedor(pagoUi, "RECHAZAR");
+  assert.match(probe.confirmations[0], /La deuda seguirá pendiente/);
+  assert.deepEqual(JSON.parse(probe.calls[0].options.body), { id: 51, accion: "RECHAZAR" });
+  assert.deepEqual(probe.state.data, proveedorData);
+  assert.equal(probe.state.resultadoPago.error, true);
+  assert.equal(probe.state.procesandoPagoId, null);
+  assert.ok(textOf(probe.render().tree).includes("La solicitud cambió de estado"));
+  await probe.view.resolverPagoProveedor({ ...pagoUi, puedeAprobarPagoProveedor: false }, "APROBAR");
+  assert.equal(probe.calls.length, 1);
 });

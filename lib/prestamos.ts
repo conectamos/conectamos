@@ -123,6 +123,21 @@ export function esDeudaEntreSedes(deboA: string | null | undefined) {
   return !esDeudaProveedor(acreedor);
 }
 
+function normalizarProveedorPago(deboA: string | null | undefined) {
+  return String(deboA || "").normalize("NFKD").replace(/\p{M}/gu, "")
+    .trim().replace(/\s+/g, " ").toUpperCase()
+    .replace(/^PROVEEDOR\s+/, "");
+}
+
+export function esAcreedorPagoIphoneAngie(deboA: string | null | undefined) {
+  const nombre = normalizarProveedorPago(deboA);
+  return nombre === "IPHONE ANGIE" || nombre === "ANGIE";
+}
+
+export function esProveedorPagoRequiereAprobacion(deboA: string | null | undefined) {
+  return esAcreedorPagoIphoneAngie(deboA) || normalizarProveedorPago(deboA) === "FINSER";
+}
+
 export function esDeudaProveedor(deboA: string | null | undefined) {
   const acreedor = normalizarTexto(deboA);
 
@@ -130,7 +145,7 @@ export function esDeudaProveedor(deboA: string | null | undefined) {
     return false;
   }
 
-  return PROVEEDOR_KEYWORDS.some((keyword) => acreedor.includes(keyword));
+  return esProveedorPagoRequiereAprobacion(deboA) || PROVEEDOR_KEYWORDS.some((keyword) => acreedor.includes(keyword));
 }
 
 export function esProveedorFinser(deboA: string | null | undefined) {

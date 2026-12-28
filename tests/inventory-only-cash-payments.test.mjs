@@ -39,8 +39,15 @@ function setup({ destinationOnly = false, originOnly = false, warehouse = true, 
     const db = {
       async $queryRaw(_sql, ids) {
         assert.ok(transaction);
+        const sql = _sql.join(" ");
+        if (sql.includes("pg_advisory_xact_lock") || sql.includes('"InventarioSolicitudPagoProveedor"')) return [];
         const result = tables.inventarioSede.filter((row) => (Array.isArray(ids) ? ids : [ids]).includes(row.id));
         return copy(result);
+      },
+      async $executeRaw(sql) {
+        assert.ok(transaction);
+        assert.match(sql.join(" "), /CREATE (TABLE|(?:UNIQUE )?INDEX) IF NOT EXISTS/);
+        return 0;
       },
     };
     for (const name of Object.keys(tables)) {

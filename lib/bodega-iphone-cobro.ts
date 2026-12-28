@@ -1,7 +1,7 @@
 import type { Prisma } from "@/app/generated/prisma/client";
 import { obtenerTrasladosIphone } from "@/lib/bodega-iphone-data";
-import { IPHONE_ANGIE, type IphoneTraslado } from "@/lib/bodega-iphone-domain";
-import { esEstadoDeuda } from "@/lib/prestamos";
+import type { IphoneTraslado } from "@/lib/bodega-iphone-domain";
+import { esAcreedorPagoIphoneAngie, esEstadoDeuda } from "@/lib/prestamos";
 
 export class CobroSedeIphoneModificadoError extends Error {
   constructor() {
@@ -19,7 +19,7 @@ export async function obtenerTrasladosIphoneParaCobro(
 ) {
   const inventarios = new Map<number, DatosCobro>();
   for (const { prestamoId, inventario } of solicitudes) {
-    if (inventario?.deboA === IPHONE_ANGIE && esEstadoDeuda(inventario.estadoFinanciero)) {
+    if (inventario && esAcreedorPagoIphoneAngie(inventario.deboA) && esEstadoDeuda(inventario.estadoFinanciero)) {
       inventarios.set(prestamoId, inventario);
     }
   }
@@ -60,7 +60,7 @@ export async function bloquearInventariosParaCobroIphone(
   `;
   if (
     equipos.length !== ids.length ||
-    equipos.some((equipo) => equipo.deboA !== IPHONE_ANGIE || !esEstadoDeuda(equipo.estadoFinanciero))
+    equipos.some((equipo) => !esAcreedorPagoIphoneAngie(equipo.deboA) || !esEstadoDeuda(equipo.estadoFinanciero))
   ) {
     throw new CobroSedeIphoneModificadoError();
   }

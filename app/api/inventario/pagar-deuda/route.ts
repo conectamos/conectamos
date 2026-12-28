@@ -2,13 +2,13 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeAccederModulosOperativos } from "@/lib/access-control";
-import { agregarEventoIphone, obtenerTrasladoIphonePorInventario } from "@/lib/bodega-iphone-data";
-import { IPHONE_ANGIE } from "@/lib/bodega-iphone-domain";
+import { agregarEventoIphone } from "@/lib/bodega-iphone-data";
+import { inventarioPagoSelect, estadoPermitePagoProveedor, obtenerContextoPagoProveedor, liquidarPagoDirectoProveedor } from "@/lib/inventario-pago-directo-proveedor";
+import { ensureSolicitudesPagoProveedorSchema, obtenerSolicitudPagoProveedorPendiente, crearSolicitudPagoProveedor } from "@/lib/inventario-pagos-proveedor";
 import {
-  NOMBRE_SEDE_BODEGA,
   etiquetaSedeAcreedora,
   esDeudaEntreSedes,
-  esDeudaProveedor,
+  esProveedorPagoRequiereAprobacion,
   esEstadoDeuda,
 } from "@/lib/prestamos";
 
@@ -36,6 +36,8 @@ export async function POST(req: Request) {
 
     const esAdmin = ["ADMIN", "AUDITOR"].includes(String(user.rolNombre || "").toUpperCase());
 
+    await ensureSolicitudesPagoProveedorSchema();
+
     return await prisma.$transaction(async (tx) => {
       // Lock the debt before reading its current status, scope and cost. A
       // competing payment waits and then observes the committed settlement or
@@ -50,26 +52,7 @@ export async function POST(req: Request) {
 
       const item = await tx.inventarioSede.findUnique({
         where: { id },
-        select: {
-          id: true,
-          imei: true,
-          referencia: true,
-          color: true,
-          costo: true,
-          sedeId: true,
-          estadoActual: true,
-          estadoAnterior: true,
-          estadoFinanciero: true,
-          deboA: true,
-          origen: true,
-          inventarioPrincipalId: true,
-          sede: {
-            select: {
-              nombre: true,
-              soloInventarioPorCobrar: true,
-            },
-          },
-        },
+        select: inventarioPagoSelect,
       });
 
       if (!item) {
@@ -90,25 +73,9 @@ export async function POST(req: Request) {
         );
       }
 
-      const estadoActual = String(item.estadoActual || "").toUpperCase();
-      const deudaProveedor = esDeudaProveedor(item.deboA);
-      const equipoPrestadoConDeudaProveedor =
-        estadoActual === "PRESTAMO" && deudaProveedor;
-      const equipoTrasladadoConDeudaProveedor =
-        estadoActual === "TRASLADO" && deudaProveedor;
-      const equipoPrestamoPagoConDeudaProveedor =
-        estadoActual === "PRESTAMO_PAGO" && deudaProveedor;
-      const equipoYaVendido = estadoActual === "VENDIDO";
       const sedeItemNombre = etiquetaSedeAcreedora(item.sedeId, item.sede?.nombre);
-      const sedeSoloInventario = item.sede?.soloInventarioPorCobrar === true;
 
-      if (
-        estadoActual !== "BODEGA" &&
-        estadoActual !== "VENDIDO" &&
-        !equipoPrestadoConDeudaProveedor &&
-        !equipoTrasladadoConDeudaProveedor &&
-        !equipoPrestamoPagoConDeudaProveedor
-      ) {
+      if (!estadoPermitePagoProveedor(item)) {
         return NextResponse.json(
           {
             error:
@@ -128,63 +95,22 @@ export async function POST(req: Request) {
         );
       }
 
-      const trasladoIphone = item.deboA === IPHONE_ANGIE
-        ? await obtenerTrasladoIphonePorInventario(tx, item.id)
-        : null;
-      const sedeBodegaPrincipal = await tx.sede.findFirst({
-        where: {
-          nombre: {
-            equals: NOMBRE_SEDE_BODEGA,
-            mode: "insensitive",
-          },
-        },
-        select: {
-          id: true,
-        },
-      });
-      const sedeBodegaId = sedeBodegaPrincipal?.id ?? -1;
-      const inventarioPrincipalRelacionado = trasladoIphone
-        ? null
-        : await tx.inventarioPrincipal.findUnique({
-            where: item.inventarioPrincipalId ? { id: item.inventarioPrincipalId } : { imei: item.imei },
-            select: { id: true },
-          });
-      const inventarioPrincipalRelacionadoId =
-        item.inventarioPrincipalId || inventarioPrincipalRelacionado?.id || null;
+      const pendiente = await obtenerSolicitudPagoProveedorPendiente(tx, item.id);
+      if (pendiente) {
+        return NextResponse.json(
+          { error: "Este pago ya está pendiente de aprobación", solicitudId: pendiente.id },
+          { status: 409 }
+        );
+      }
 
-      const prestamosActivos = await tx.prestamoSede.findMany({
-        where: {
-          imei: item.imei,
-          estado: {
-            in: ["APROBADO", "PAGO_PENDIENTE_APROBACION"],
-          },
-        },
-        select: {
-          id: true,
-          sedeOrigenId: true,
-          sedeDestinoId: true,
-          estado: true,
-          costo: true,
-        },
-      });
+      const {
+        trasladoIphone, sedeBodegaId, inventarioPrincipalRelacionadoId, prestamosActivos,
+        deudaProveedorDebeAprobarBodegaPrincipal, prestamoBodegaPrincipal,
+      } = await obtenerContextoPagoProveedor(tx, item);
 
-      const deudaProveedorDebeAprobarBodegaPrincipal =
-        esDeudaProveedor(item.deboA) &&
-        (Boolean(trasladoIphone) ||
-          (item.sedeId !== sedeBodegaId &&
-            (String(item.origen || "").trim().toUpperCase() === "PRINCIPAL" ||
-              !!inventarioPrincipalRelacionadoId)));
-      const prestamosDestinoActual = prestamosActivos.filter(
-        (prestamo) => prestamo.sedeDestinoId === item.sedeId
-      );
-      const prestamoBodegaPrincipal = trasladoIphone
-        ? prestamosDestinoActual.find((prestamo) => prestamo.id === trasladoIphone.prestamoId)
-        : deudaProveedorDebeAprobarBodegaPrincipal
-          ? prestamosDestinoActual.find((prestamo) => prestamo.sedeOrigenId === sedeBodegaId) ||
-            prestamosDestinoActual[0]
-          : null;
-
-      if (trasladoIphone && (trasladoIphone.estado !== "RECIBIDO" || !prestamoBodegaPrincipal)) {
+      if (trasladoIphone && (
+        trasladoIphone.estado !== "RECIBIDO" || trasladoIphone.inventarioSedeId !== item.id || !prestamoBodegaPrincipal
+      )) {
         return NextResponse.json(
           { error: "El cobro iPhone cambió de estado. Actualiza la página e inténtalo de nuevo." },
           { status: 409 }
@@ -324,210 +250,21 @@ export async function POST(req: Request) {
         });
       }
 
-      const prestamosConPlaceholder = prestamosActivos.filter(
-        (prestamo) => prestamo.sedeOrigenId !== item.sedeId
-      );
-      const prestamosPorCobrarDesdeEstaSede = prestamosActivos.filter(
-        (prestamo) => prestamo.sedeOrigenId === item.sedeId
-      );
-
-      if (equipoPrestadoConDeudaProveedor) {
-        if (!sedeSoloInventario) await tx.cajaMovimiento.create({
-          data: {
-            tipo: "EGRESO",
-            concepto: "PAGO DEUDA INVENTARIO",
-            valor: item.costo,
-            descripcion: `Pago de deuda del equipo prestado IMEI ${item.imei}${item.deboA ? ` a ${item.deboA}` : ""}`,
-            sedeId: item.sedeId,
-          },
+      if (esProveedorPagoRequiereAprobacion(item.deboA)) {
+        const solicitud = await crearSolicitudPagoProveedor(tx, item, {
+          id: user.id,
+          nombre: user.perfilNombre || user.nombre,
         });
-
-        if (prestamosPorCobrarDesdeEstaSede.length > 0) {
-          await tx.inventarioSede.update({
-            where: { id: item.id },
-            data: {
-              estadoFinanciero: "PAGO",
-              deboA: null,
-              estadoAnterior: item.estadoAnterior || item.estadoActual || null,
-              estadoActual: "PRESTAMO",
-              fechaMovimiento: new Date(),
-              observacion:
-                "Deuda pagada al proveedor. El equipo sigue prestado hasta que la sede destino pague.",
-            },
-          });
-        } else {
-          await tx.inventarioSede.delete({
-            where: { id: item.id },
-          });
-        }
-
-        await tx.movimientoInventario.create({
-          data: {
-            imei: item.imei,
-            tipoMovimiento: "PAGO_DEUDA_INVENTARIO",
-            referencia: item.referencia,
-            color: item.color || null,
-            costo: item.costo,
-            sedeId: item.sedeId,
-            deboA: null,
-            estadoFinanciero: "PAGO",
-            origen: item.origen || "INVENTARIO",
-            observacion:
-              prestamosPorCobrarDesdeEstaSede.length > 0
-                ? "Se pago la deuda al proveedor. Queda pendiente el cobro del prestamo a la sede destino."
-                : "Se pago la deuda al proveedor y se retiro el registro informativo del prestamo.",
-          },
-        });
-
         return NextResponse.json({
           ok: true,
-          mensaje: "Deuda pagada correctamente",
+          mensaje: "Solicitud de pago a proveedor enviada para aprobación de Administración central.",
+          solicitudId: solicitud.id,
         });
       }
 
-      if (equipoTrasladadoConDeudaProveedor || equipoPrestamoPagoConDeudaProveedor) {
-        if (!sedeSoloInventario) await tx.cajaMovimiento.create({
-          data: {
-            tipo: "EGRESO",
-            concepto: "PAGO DEUDA INVENTARIO",
-            valor: item.costo,
-            descripcion: `Pago de deuda del equipo trasladado IMEI ${item.imei}${item.deboA ? ` a ${item.deboA}` : ""}`,
-            sedeId: item.sedeId,
-          },
-        });
+      await liquidarPagoDirectoProveedor(tx, item, prestamosActivos);
+      return NextResponse.json({ ok: true, mensaje: "Deuda pagada correctamente" });
 
-        await tx.inventarioSede.update({
-          where: { id: item.id },
-          data: {
-            estadoFinanciero: "PAGO",
-            deboA: null,
-            estadoAnterior: item.estadoAnterior || item.estadoActual || null,
-            estadoActual: estadoActual === "PRESTAMO_PAGO" ? "PRESTAMO_PAGO" : "TRASLADO",
-            fechaMovimiento: new Date(),
-            observacion:
-              estadoActual === "PRESTAMO_PAGO"
-                ? "Deuda pagada al proveedor. El registro queda como prestamo pago."
-                : "Deuda pagada al proveedor. El registro queda como traslado operativo.",
-          },
-        });
-
-        await tx.movimientoInventario.create({
-          data: {
-            imei: item.imei,
-            tipoMovimiento: "PAGO_DEUDA_INVENTARIO",
-            referencia: item.referencia,
-            color: item.color || null,
-            costo: item.costo,
-            sedeId: item.sedeId,
-            deboA: null,
-            estadoFinanciero: "PAGO",
-            origen: item.origen || estadoActual,
-            observacion:
-              estadoActual === "PRESTAMO_PAGO"
-                ? "Se pago la deuda al proveedor de un prestamo ya pagado por la sede destino."
-                : "Se pago la deuda al proveedor de un equipo ya trasladado.",
-          },
-        });
-
-        return NextResponse.json({
-          ok: true,
-          mensaje: "Deuda pagada correctamente",
-        });
-      }
-
-      if (!sedeSoloInventario) await tx.cajaMovimiento.create({
-        data: {
-          tipo: "EGRESO",
-          concepto: "PAGO DEUDA INVENTARIO",
-          valor: item.costo,
-          descripcion: `Pago de deuda del equipo IMEI ${item.imei}${item.deboA ? ` a ${item.deboA}` : ""}`,
-          sedeId: item.sedeId,
-        },
-      });
-
-      await tx.inventarioSede.update({
-        where: { id: item.id },
-        data: {
-          estadoFinanciero: "PAGO",
-          deboA: null,
-          estadoAnterior: equipoYaVendido
-            ? item.estadoAnterior || item.estadoActual || null
-            : item.estadoActual || null,
-          estadoActual: equipoYaVendido ? "VENDIDO" : "BODEGA",
-          fechaMovimiento: new Date(),
-          observacion: equipoYaVendido
-            ? "Deuda pagada al proveedor. Equipo vendido queda en PAGO."
-            : "Deuda pagada al proveedor. Equipo queda en PAGO.",
-        },
-      });
-
-      if (prestamosActivos.length > 0) {
-        await tx.prestamoSede.updateMany({
-          where: {
-            id: {
-              in: prestamosActivos.map((prestamo) => prestamo.id),
-            },
-          },
-          data: {
-            estado: "PAGADO",
-            fechaAprobacionPago: new Date(),
-          },
-        });
-
-        for (const prestamo of prestamosConPlaceholder) {
-          await tx.inventarioSede.deleteMany({
-            where: {
-              imei: item.imei,
-              sedeId: prestamo.sedeOrigenId,
-              estadoActual: "PRESTAMO",
-            },
-          });
-
-          await tx.movimientoCajaSede.updateMany({
-            where: {
-              prestamoId: prestamo.id,
-              tipo: "PENDIENTE_APROBACION",
-            },
-            data: {
-              tipo: "ANULADO",
-            },
-          });
-        }
-
-        await tx.inventarioPrincipal.updateMany({
-          where: {
-            imei: item.imei,
-            estado: "PRESTAMO",
-          },
-          data: {
-            estado: "PAGO",
-            estadoCobro: "PAGADO",
-          },
-        });
-      }
-
-      await tx.movimientoInventario.create({
-        data: {
-          imei: item.imei,
-          tipoMovimiento: "PAGO_DEUDA_INVENTARIO",
-          referencia: item.referencia,
-          color: item.color || null,
-          costo: item.costo,
-          sedeId: item.sedeId,
-          deboA: null,
-          estadoFinanciero: "PAGO",
-          origen: item.origen || "INVENTARIO",
-          observacion:
-            prestamosActivos.length > 0
-              ? "Se pago la deuda del proveedor y se cerraron los prestamos activos del equipo."
-              : "Se pago la deuda del equipo.",
-        },
-      });
-
-      return NextResponse.json({
-        ok: true,
-        mensaje: "Deuda pagada correctamente",
-      });
     }, { isolationLevel: "ReadCommitted", timeout: 15_000 });
   } catch (error) {
     console.error("ERROR PAGAR DEUDA INVENTARIO:", error);

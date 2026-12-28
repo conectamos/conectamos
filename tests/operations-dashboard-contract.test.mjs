@@ -70,7 +70,7 @@ const baseSession = {
 const operationalFixture = {
   equiposEnBodega: 19, aprobacionesPendientes: 7, prestamosActivos: 2,
   inventarioAtencion: 3, pendientesTotal: 12,
-  detalleAprobaciones: { prestamos: 4, ventas: 3 },
+  detalleAprobaciones: { prestamos: 4, ventas: 3, pagosProveedor: 0 },
 };
 const financialFixture = { cajaGeneralVentas: 90_000_000.25, saldoCaja: -3_000_000.5, cajaDisponible: 86_999_999.75 };
 function comercialFixture(period) {
@@ -506,7 +506,7 @@ test("un fallo parcial conserva las otras fuentes y marca explícitamente el ind
   }
 });
 
-test("pendientes reales cuentan sólo estados abiertos y aplican sede/corte a inventario y ambos extremos del préstamo", async () => {
+test("pendientes reales incluyen pagos a proveedores y aplican sede/corte a inventario y préstamos", async () => {
   const calls = [];
   const record = (name, result) => async (args) => { calls.push({ name, args }); return result; };
   const prisma = {
@@ -520,10 +520,20 @@ test("pendientes reales cuentan sólo estados abiertos y aplican sede/corte a in
       { estadoVentaRegistro: null, _count: { _all: 1 } },
     ]) },
   };
-  const helper = loadTypeScript("lib/dashboard-overview.ts", { "@/lib/prisma": { __esModule: true, default: prisma } });
+  const providerCalls = [];
+  const helper = loadTypeScript("lib/dashboard-overview.ts", {
+    "@/lib/prisma": { __esModule: true, default: prisma },
+    "@/lib/inventario-pagos-proveedor": {
+      contarSolicitudesPagoProveedorPendientes: async (scope) => {
+        providerCalls.push(scope);
+        return scope.sedeId === 2 ? 3 : 1;
+      },
+    },
+  });
   const fechaCorte = new Date("2026-10-01T05:00:00Z");
   const summary = await helper.getDashboardOperationalSummary({ sedeId: 2, fechaCorte, incluirBodegaPrincipal: true, puedeVerAprobacionesVenta: true });
-  assert.deepEqual(summary, { equiposEnBodega: 24, aprobacionesPendientes: 8, prestamosActivos: 2, inventarioAtencion: 3, pendientesTotal: 13, detalleAprobaciones: { prestamos: 4, ventas: 4 } });
+  assert.deepEqual(summary, { equiposEnBodega: 24, aprobacionesPendientes: 11, prestamosActivos: 2, inventarioAtencion: 3, pendientesTotal: 16, detalleAprobaciones: { prestamos: 4, ventas: 4, pagosProveedor: 3 } });
+  assert.deepEqual(providerCalls, [{ sedeId: 2, fechaCorte }]);
   for (const call of calls) {
     assert.deepEqual(call.args.where.createdAt, { lt: fechaCorte });
     if (call.name === "prestamo") assert.deepEqual(call.args.where.OR, [{ sedeOrigenId: 2 }, { sedeDestinoId: 2 }]);
@@ -536,6 +546,8 @@ test("pendientes reales cuentan sólo estados abiertos y aplican sede/corte a in
   const restricted = await helper.getDashboardOperationalSummary({ sedeId: 3, fechaCorte });
   assert.equal(restricted.equiposEnBodega, 19);
   assert.equal(restricted.detalleAprobaciones.ventas, 0);
+  assert.equal(restricted.detalleAprobaciones.pagosProveedor, 1);
+  assert.deepEqual(providerCalls.at(-1), { sedeId: 3, fechaCorte });
   assert.ok(!calls.some((call) => ["principal", "registros"].includes(call.name)));
 });
 

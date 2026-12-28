@@ -2,11 +2,15 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import {
+  esAdministradorCentral,
+  esPerfilAuditor,
   esPerfilAdministrativo,
   esPerfilRegistroVenta,
   esRolAdministrativo,
+  normalizarPerfilTipo,
   puedeAccederModulosOperativos,
 } from "@/lib/access-control";
+import { listarSolicitudesPagoProveedorPendientes } from "@/lib/inventario-pagos-proveedor";
 import { etiquetaSedeAcreedora } from "@/lib/prestamos";
 
 type BandejaItem = {
@@ -20,6 +24,9 @@ type BandejaItem = {
   id: string;
   imei?: string | null;
   prioridad: "alta" | "media" | "normal";
+  pagoProveedorId?: number;
+  puedeAprobarPagoProveedor?: boolean;
+  proveedor?: string;
   referencia?: string | null;
   sedeDestino?: string | null;
   sedeOrigen?: string | null;
@@ -66,6 +73,16 @@ export async function GET() {
     const sedeId = Number(session.sedeId || 0);
     const perfilVendedor = esPerfilRegistroVenta(session.perfilTipo);
     const puedeVerAprobacionesVenta = !perfilVendedor;
+    const puedeAprobarPagoProveedor = esAdministradorCentral(session);
+    const accesoTotalPagosProveedor = puedeAprobarPagoProveedor ||
+      (esRolAdministrativo(session.rolNombre) &&
+        (!normalizarPerfilTipo(session.perfilTipo) || esPerfilAuditor(session.perfilTipo)));
+
+    const solicitudesProveedor = accesoTotalPagosProveedor || (Number.isSafeInteger(sedeId) && sedeId > 0)
+      ? (await listarSolicitudesPagoProveedorPendientes({
+          sedeId: accesoTotalPagosProveedor ? null : sedeId,
+        })).filter((solicitud) => accesoTotalPagosProveedor || solicitud.sedeId === sedeId)
+      : [];
 
     const prestamos = await prisma.prestamoSede.findMany({
       where: {
@@ -86,10 +103,13 @@ export async function GET() {
 
     const sedeIds = Array.from(
       new Set(
-        prestamos.flatMap((prestamo) => [
-          prestamo.sedeOrigenId,
-          prestamo.sedeDestinoId,
-        ])
+        [
+          ...prestamos.flatMap((prestamo) => [
+            prestamo.sedeOrigenId,
+            prestamo.sedeDestinoId,
+          ]),
+          ...solicitudesProveedor.map((solicitud) => solicitud.sedeId),
+        ]
       )
     );
     const sedes =
@@ -226,7 +246,26 @@ export async function GET() {
         valor: registro.creditoAutorizado ? Number(registro.creditoAutorizado) : null,
       }));
 
-    const items = [...itemsPrestamos, ...itemsVentas].sort(
+    const itemsPagosProveedor: BandejaItem[] = solicitudesProveedor.map((solicitud) => ({
+      accion: puedeAprobarPagoProveedor ? "Aprobar pago" : "Pendiente de aprobación",
+      categoria: "pagos",
+      detalle: `Solicitud de ${sedeNombre(solicitud.sedeId)} para pagar al proveedor ${solicitud.acreedor}. Requiere aprobación del administrador central.`,
+      estado: "PENDIENTE",
+      fecha: serializarFecha(solicitud.solicitadoEn),
+      href: "/inventario",
+      id: `pago-proveedor-${solicitud.id}`,
+      imei: solicitud.imei,
+      pagoProveedorId: solicitud.id,
+      puedeAprobarPagoProveedor,
+      proveedor: solicitud.acreedor,
+      prioridad: "alta",
+      referencia: solicitud.referencia,
+      sedeOrigen: sedeNombre(solicitud.sedeId),
+      titulo: `Pago pendiente a proveedor #${solicitud.id}`,
+      valor: Number(solicitud.valor),
+    }));
+
+    const items = [...itemsPrestamos, ...itemsVentas, ...itemsPagosProveedor].sort(
       (a, b) => new Date(b.fecha).getTime() - new Date(a.fecha).getTime()
     );
 
