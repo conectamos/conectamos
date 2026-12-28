@@ -1,6 +1,6 @@
 import prisma from "@/lib/prisma";
 import { obtenerCobroIphoneParaBalance } from "@/lib/bodega-iphone-balance";
-import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
+import { valorCajaOperativa, whereCajaOperativa, whereCajaMovimientoOperativa, whereIngresoCajaBodegaIphone } from "@/lib/cash-sede-policy";
 import {
   NOMBRE_SEDE_BODEGA,
   esDeudaEntreSedes,
@@ -503,6 +503,9 @@ async function readCashSummary(options: {
   const whereSede = Array.isArray(inventoryOnly) ? { sedeId: { in: inventoryOnly } } : inventoryOnly
     ? { ...(options?.sedeId ? { sedeId: options.sedeId } : {}), sede: { soloInventarioPorCobrar: true } }
     : whereCajaOperativa(options?.sedeId);
+  const whereMovimientos = inventoryOnly
+    ? { ...whereSede, AND: [{ NOT: whereIngresoCajaBodegaIphone() }] }
+    : whereCajaMovimientoOperativa(options?.sedeId);
   const whereFechaVenta = fechaCorte
     ? { fecha: { lt: fechaCorte }, createdAt: { lt: fechaCorte } }
     : {};
@@ -520,7 +523,7 @@ async function readCashSummary(options: {
     prisma.cajaMovimiento.groupBy({
       by: ["tipo"],
       where: {
-        ...whereSede,
+        ...whereMovimientos,
         ...(fechaCorte ? { createdAt: { lt: fechaCorte } } : {}),
         tipo: {
           in: ["INGRESO", "EGRESO"],
@@ -633,7 +636,7 @@ export async function getFinancialDashboardSummary(options?: {
     }),
     prisma.cajaMovimiento.findMany({
       where: {
-        ...whereCajaOperativa(options?.sedeId),
+        ...whereCajaMovimientoOperativa(options?.sedeId),
         ...whereFechaCreacion,
         NOT: {
           concepto: CONCEPTO_GASTO_CARTERA,

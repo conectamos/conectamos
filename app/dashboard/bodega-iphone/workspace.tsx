@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
+import Link from "next/link";
 import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_components/dashboard-icon";
 import { CONDICIONES_IPHONE, LIMITE_LOTE_IPHONE, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
-import { formatoNumero, formatoPesos } from "@/lib/monthly-reports-view";
+import { formatoFechaHora, formatoNumero, formatoPesos } from "@/lib/monthly-reports-view";
 import WarehouseDialog, { type SedeOption, type WarehouseAction } from "./warehouse-dialog";
 import {
   available, conditionLabels, dateLabel, dueLabels, dueStatus, exportInventory, financialLabels, iphoneRequest,
@@ -12,6 +13,12 @@ import {
 import styles from "./warehouse.module.css";
 
 type WarehouseData = { items: IphoneItem[]; sedes: SedeOption[]; proveedores: IphoneProveedor[]; hoy: string };
+type IphoneCash = {
+  ingresos: number;
+  cantidad: number;
+  movimientos: { id: number; fecha: string; valor: number; descripcion: string | null }[];
+};
+type IphoneCashResult = { data: IphoneCash; error?: never } | { data?: never; error: string } | null;
 type Filters = {
   query: string; condition: string; color: string; site: string; financial: string; due: string; from: string; to: string;
 };
@@ -76,6 +83,35 @@ function WarehouseSummary({ items, today }: { items: IphoneItem[]; today: string
       </article>
     </section>
   );
+}
+
+function WarehouseCash({ result, onRefresh }: { result: IphoneCashResult; onRefresh: () => void }) {
+  const cash = result?.data;
+  return <section id="caja-iphone" className={`${styles.inventory} ${styles.cashSection}`} aria-labelledby="iphone-cash-title" aria-busy={!result}>
+    <div className={styles.cashHeader}>
+      <SectionHeading icon="cash" id="iphone-cash-title" title="Caja de Bodega iPhone" description="Ingresos por pagos de iPhone Angie aprobados desde las sedes." />
+      <div className={styles.headerActions}>
+        <Link href="/caja?cuenta=BODEGA_IPHONE" className={styles.button}>Ver movimientos</Link>
+        <button type="button" className={styles.button} onClick={onRefresh} disabled={!result}><DashboardIcon name="refresh" /> Actualizar caja</button>
+      </div>
+    </div>
+    {!result && <p role="status" className={styles.cashEmpty}>Consultando ingresos de Bodega iPhone…</p>}
+    {result?.error && <p role="alert" className={styles.error}>{result.error}</p>}
+    {cash && <>
+      <dl className={styles.cashMetrics}>
+        <div><dt>Ingresos acumulados</dt><dd className={styles.cashTotal}>{formatoPesos(cash.ingresos)}</dd></div>
+        <div><dt>Movimientos de ingreso</dt><dd>{formatoNumero(cash.cantidad)}</dd></div>
+      </dl>
+      {cash.movimientos.length === 0 ? <p className={styles.cashEmpty}>Todavía no hay ingresos registrados en esta caja.</p> : <details className={styles.cashLedger}>
+        <summary>Últimos movimientos <span>{formatoNumero(cash.movimientos.length)} de {formatoNumero(cash.cantidad)}</span></summary>
+        <ul aria-label="Ingresos recientes de Bodega iPhone">{cash.movimientos.map((item) => <li key={item.id}>
+          <time dateTime={item.fecha}>{formatoFechaHora(item.fecha)}</time>
+          <span>{item.descripcion || "Pago de iPhone Angie"}</span>
+          <strong>{formatoPesos(item.valor)}</strong>
+        </li>)}</ul>
+      </details>}
+    </>}
+  </section>;
 }
 
 function FilterPanel({ filters, items, sedes, update, clear, exportControl }: {
@@ -179,6 +215,8 @@ export default function IphoneWarehouse() {
   const [result, setResult] = useState<{ data?: WarehouseData; error?: string } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [reload, setReload] = useState(0);
+  const [cashResult, setCashResult] = useState<IphoneCashResult>(null);
+  const [cashReload, setCashReload] = useState(0);
   const [notice, setNotice] = useState("");
   const [exportError, setExportError] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -199,10 +237,31 @@ export default function IphoneWarehouse() {
     return () => controller.abort();
   }, [reload]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    void iphoneRequest<{ caja: IphoneCash }>({ signal: controller.signal }, "?caja=1")
+      .then(({ caja }) => {
+        if (!caja || !Number.isFinite(caja.ingresos) || !Number.isSafeInteger(caja.cantidad) || !Array.isArray(caja.movimientos)) {
+          throw new Error("No se pudo consultar la caja de Bodega iPhone.");
+        }
+        if (!controller.signal.aborted) setCashResult({ data: caja });
+      })
+      .catch((error: Error) => {
+        if (!controller.signal.aborted) setCashResult({ error: error.message });
+      });
+    return () => controller.abort();
+  }, [cashReload]);
+
+  function refreshCash() {
+    setCashResult(null);
+    setCashReload((current) => current + 1);
+  }
+
   function refresh() {
     setResult(null);
     setSelection(new Set());
     setReload((current) => current + 1);
+    refreshCash();
   }
 
   function changeFilters(next: Filters) {
@@ -287,8 +346,9 @@ export default function IphoneWarehouse() {
         <p className={styles.error} role="alert">{result.error}</p>
         <button type="button" className={styles.button} onClick={refresh}><DashboardIcon name="refresh" /> Reintentar</button>
       </div>}
+      {data && <WarehouseSummary items={data.items.filter((item) => !item.archivado || item.enviado || item.deuda > 0)} today={data.hoy} />}
+      <WarehouseCash result={cashResult} onRefresh={refreshCash} />
       {data && <>
-        <WarehouseSummary items={data.items.filter((item) => !item.archivado || item.enviado || item.deuda > 0)} today={data.hoy} />
         <section className={styles.inventory} aria-labelledby="iphone-inventory-title">
           <div className={styles.listHeader}>
             <SectionHeading id="iphone-inventory-title" icon="catalog" title={showArchived ? "Equipos eliminados" : "Inventario"}

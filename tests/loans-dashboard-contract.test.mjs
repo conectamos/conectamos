@@ -310,6 +310,7 @@ test("iPhone Angie aparece en lotes propios de proveedor y de Bodega iPhone, sep
   assert.deepEqual(probe.state.confirmacionPago.ids, [250, 251]);
   const confirmation = control(probe.render().tree, (node) => node.props?.title === "Confirmar aprobación de pago");
   assert.ok(textOf(confirmation).includes("iPhone Angie · Bodega iPhone"));
+  assert.ok(textOf(confirmation).includes("ingresará a la caja de Bodega iPhone"));
   assert.equal(probe.view.totalConfirmacion, 1100000);
   assert.equal(probe.view.confirmacionValida, true);
   assert.equal(probe.calls.length, 0);
@@ -324,6 +325,7 @@ test("iPhone Angie aparece en lotes propios de proveedor y de Bodega iPhone, sep
   assert.equal(legacy.calls.length, 0);
   const legacyDialog = control(legacy.render().tree, (node) => node.props?.title === "Confirmar pago a proveedor");
   assert.ok(textOf(legacyDialog).includes("Proveedor IPHONE ANGIE"));
+  assert.ok(textOf(legacyDialog).includes("ingresará a la caja de Bodega iPhone"));
   await legacy.view.confirmarPagoProveedor();
   assert.deepEqual(JSON.parse(legacy.calls[0].options.body), { ids: [200, 201], accion: "APROBAR" });
 
@@ -734,6 +736,7 @@ function route(path, user, prisma) {
   return load(path, {
     "next/server": responseMock, "@/lib/prisma": { __esModule: true, default: prisma },
     "@/lib/auth": { getSessionUser: async () => user }, "@/lib/access-control": access,
+    "@/lib/cash-sede-policy": load("lib/cash-sede-policy.ts"),
     "@/lib/prestamos": loanHelpers, "@/lib/sedes": sedeHelpers,
     "@/lib/bodega-iphone-logistica": { procesarPrestamoIphone: async () => null, NOMBRE_BODEGA_IPHONE: "BODEGA IPHONE" },
     "@/lib/bodega-iphone-data": { obtenerTrasladosIphone: async () => [], obtenerTrasladoIphonePorInventario: async () => null },

@@ -107,6 +107,7 @@ function serverProbe({ sessionUser = admin, database = databaseProbe() } = {}) {
       "@/lib/abonos-financieros": load("lib/abonos-financieros.ts"),
     }),
     "@/lib/cash-sede-policy": load("lib/cash-sede-policy.ts"),
+    "@/lib/bodega-iphone-access": load("lib/bodega-iphone-access.ts", { "@/lib/access-control": access, "@/lib/bodega-iphone-domain": {} }),
     "@/lib/bodega-iphone-balance": { obtenerCobroIphoneParaBalance: async () => ({ inventariosInternos: new Set(), prestamosInternos: new Set(), porCobrar: 0, porPagar: 0 }) },
     ...dependencies, "next/server": { NextResponse }, "@/lib/financial-access": financialAccess,
     "@/lib/prestamos": loans, "@/lib/ventas-financieras": financialDetails,

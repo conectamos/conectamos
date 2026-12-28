@@ -2,10 +2,13 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_components/dashboard-icon";
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import { useLiveRefresh } from "@/lib/use-live-refresh";
+import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
+import { CUENTA_BODEGA_IPHONE, NOMBRE_CAJA_IPHONE } from "@/lib/cash-sede-policy";
 import styles from "./cash.module.css";
 
 type CajaMovimiento = {
@@ -18,6 +21,7 @@ type CajaMovimiento = {
   createdAt: string;
   editable: boolean;
   sede?: { nombre: string };
+  cuentaCajaNombre?: string;
 };
 type CajaResponse = {
   movimientos: CajaMovimiento[];
@@ -28,7 +32,7 @@ type CajaResponse = {
   pageSize: number;
   totalPages: number;
 };
-type SessionUser = { id: number; nombre: string; usuario: string; sedeId: number; sedeNombre: string; rolNombre: string };
+type SessionUser = { id: number; nombre: string; usuario: string; sedeId: number; sedeNombre: string; rolNombre: string; perfilId?: number | null; perfilTipo?: string | null };
 type Sede = { id: number; nombre: string };
 
 function formatoPesos(value: number | string) {
@@ -61,9 +65,10 @@ function CashAmount({ value, ready, negative = false }: { value: number; ready: 
 }
 
 export default function CajaPage() {
+  const searchParams = useSearchParams();
   const [user, setUser] = useState<SessionUser | null>(null);
   const [sedes, setSedes] = useState<Sede[]>([]);
-  const [sedeFiltroId, setSedeFiltroId] = useState("TODAS");
+  const [sedeFiltroId, setSedeFiltroId] = useState(searchParams?.get("cuenta") === CUENTA_BODEGA_IPHONE ? CUENTA_BODEGA_IPHONE : "TODAS");
   const [fechaDesde, setFechaDesde] = useState("");
   const [fechaHasta, setFechaHasta] = useState("");
   const [busqueda, setBusqueda] = useState("");
@@ -84,6 +89,8 @@ export default function CajaPage() {
   const [guardandoEdicion, setGuardandoEdicion] = useState(false);
   const requestController = useRef<AbortController | null>(null);
   const esAdmin = ["ADMIN", "AUDITOR"].includes(user?.rolNombre?.toUpperCase() || "");
+  const puedeVerCajaIphone = puedeGestionarBodegaIphone(user);
+  const cuentaIphoneSeleccionada = puedeVerCajaIphone && sedeFiltroId === CUENTA_BODEGA_IPHONE;
   const periodoInvalido = Boolean(fechaDesde && fechaHasta && fechaDesde > fechaHasta);
 
   useEffect(() => {
@@ -94,6 +101,9 @@ export default function CajaPage() {
         const session = await res.json();
         if (controller.signal.aborted) return;
         if (!res.ok) { setErrorCaja(session.error || "No se pudo cargar la sesión"); setCargandoCaja(false); return; }
+        if (!puedeGestionarBodegaIphone(session)) {
+          setSedeFiltroId((actual) => actual === CUENTA_BODEGA_IPHONE ? "TODAS" : actual);
+        }
         setUser(session);
         const sedesRes = await fetch("/api/sedes", { cache: "no-store", signal: controller.signal });
         const lista = await sedesRes.json();
@@ -118,12 +128,13 @@ export default function CajaPage() {
 
   const construirParametrosCaja = useCallback(() => {
     const params = new URLSearchParams();
-    if (esAdmin && sedeFiltroId !== "TODAS") params.set("sedeId", sedeFiltroId);
+    if (cuentaIphoneSeleccionada) params.set("cuenta", CUENTA_BODEGA_IPHONE);
+    else if (esAdmin && sedeFiltroId !== "TODAS" && sedeFiltroId !== CUENTA_BODEGA_IPHONE) params.set("sedeId", sedeFiltroId);
     if (fechaDesde) params.set("fechaDesde", fechaDesde);
     if (fechaHasta) params.set("fechaHasta", fechaHasta);
     if (busquedaAplicada) params.set("q", busquedaAplicada);
     return params;
-  }, [esAdmin, sedeFiltroId, fechaDesde, fechaHasta, busquedaAplicada]);
+  }, [esAdmin, cuentaIphoneSeleccionada, sedeFiltroId, fechaDesde, fechaHasta, busquedaAplicada]);
 
   const cargarCaja = useCallback(async () => {
     if (!user) return;
@@ -207,7 +218,7 @@ export default function CajaPage() {
     finally { setExportandoExcel(false); }
   };
 
-  const cobertura = !esAdmin ? user?.sedeNombre || "Sede actual" : sedeFiltroId === "TODAS" ? "Todas las sedes" : sedes.find((sede) => String(sede.id) === sedeFiltroId)?.nombre || "Sede seleccionada";
+  const cobertura = cuentaIphoneSeleccionada ? NOMBRE_CAJA_IPHONE : !esAdmin ? user?.sedeNombre || "Sede actual" : sedeFiltroId === "TODAS" ? "Todas las sedes" : sedes.find((sede) => String(sede.id) === sedeFiltroId)?.nombre || "Sede seleccionada";
   const listo = !cargandoCaja && !errorCaja && data;
   const total = data?.total ?? 0;
   const totalPages = data?.totalPages ?? 1;
@@ -229,8 +240,8 @@ export default function CajaPage() {
     </header>
     <main className={styles.main}>
       <header className={styles.heading}>
-        <div><h1>{esAdmin ? "Caja consolidada" : "Caja de la sede"}</h1><p>Control de ingresos, egresos y saldo operativo</p></div>
-        <div className={styles.headingActions}><Link href="/caja/gestion" className={`${styles.button} ${styles.primary}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg>Registrar movimiento</Link><Link href="/caja/arqueo" className={styles.button}><DashboardIcon name="cash" />Arqueo</Link></div>
+        <div><h1>{cuentaIphoneSeleccionada ? `Caja de ${NOMBRE_CAJA_IPHONE}` : esAdmin ? "Caja consolidada" : "Caja de la sede"}</h1><p>{cuentaIphoneSeleccionada ? "Ingresos registrados por pagos de iPhone Angie aprobados" : "Control de ingresos, egresos y saldo operativo"}</p></div>
+        <div className={styles.headingActions}>{cuentaIphoneSeleccionada ? <Link href="/dashboard/bodega-iphone#caja-iphone" className={styles.button}><DashboardIcon name="inventory" />Ver Bodega iPhone</Link> : <><Link href="/caja/gestion" className={`${styles.button} ${styles.primary}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg>Registrar movimiento</Link><Link href="/caja/arqueo" className={styles.button}><DashboardIcon name="cash" />Arqueo</Link></>}</div>
       </header>
 
       <section className={styles.summary} aria-label={`Resumen de caja de ${cobertura}`} aria-busy={cargandoCaja}>
@@ -242,7 +253,7 @@ export default function CajaPage() {
 
       <section className={styles.filtersPanel} aria-label="Filtros de caja">
         <div className={styles.filters}>
-          <label>Cobertura{esAdmin ? <select value={sedeFiltroId} onChange={(event) => { resetPage(); setSedeFiltroId(event.target.value); }}><option value="TODAS">Todas las sedes</option>{sedes.map((sede) => <option key={sede.id} value={String(sede.id)}>{sede.nombre}</option>)}</select> : <span className={styles.fixedCoverage}>{cobertura}</span>}</label>
+          <label>Cobertura{esAdmin ? <select value={sedeFiltroId} onChange={(event) => { resetPage(); setSedeFiltroId(event.target.value); }}><option value="TODAS">Todas las sedes</option>{puedeVerCajaIphone && <option value={CUENTA_BODEGA_IPHONE}>{NOMBRE_CAJA_IPHONE}</option>}{sedes.map((sede) => <option key={sede.id} value={String(sede.id)}>{sede.nombre}</option>)}</select> : <span className={styles.fixedCoverage}>{cobertura}</span>}</label>
           <label>Desde<input type="date" value={fechaDesde} onInput={(event) => { if (event.currentTarget.value !== fechaDesde) { resetPage(); setFechaDesde(event.currentTarget.value); } }} onChange={(event) => { if (event.target.value !== fechaDesde) { resetPage(); setFechaDesde(event.target.value); } }} /></label>
           <label>Hasta<input type="date" value={fechaHasta} onInput={(event) => { if (event.currentTarget.value !== fechaHasta) { resetPage(); setFechaHasta(event.currentTarget.value); } }} onChange={(event) => { if (event.target.value !== fechaHasta) { resetPage(); setFechaHasta(event.target.value); } }} /></label>
           <button type="button" className={styles.button} onClick={() => { if (!fechaDesde && !fechaHasta) return; resetPage(); setFechaDesde(""); setFechaHasta(""); }}>Limpiar periodo</button>
@@ -272,7 +283,7 @@ export default function CajaPage() {
             <thead><tr>{["ID", "Tipo", "Concepto", "Valor", "Descripción", "Sede", "Fecha", "Acciones"].map((label) => <th key={label} scope="col" className={label === "Valor" ? styles.moneyCell : undefined}>{label}</th>)}</tr></thead>
             <tbody>{cargandoCaja ? <tr><td colSpan={8} className={styles.state}><span className={styles.spinner} />Cargando movimientos de caja...</td></tr> : errorCaja ? <tr><td colSpan={8} className={styles.state}><div role="alert"><strong>{errorCaja}</strong><button type="button" className={styles.button} onClick={() => void cargarCaja()}>Reintentar</button></div></td></tr> : !data?.movimientos.length ? <tr><td colSpan={8} className={styles.state}><strong>No hay movimientos para esta consulta</strong><p>Revisa la cobertura, el periodo o la búsqueda.</p></td></tr> : data.movimientos.map((item) => {
               const ingreso = item.tipo.toUpperCase() === "INGRESO";
-              return <tr key={item.id}><td className={styles.identifier}>#{item.id}</td><td><span className={`${styles.typeBadge} ${ingreso ? styles.incomeBadge : styles.expenseBadge}`}>{item.tipo}</span></td><td className={styles.concept}>{item.concepto}</td><td className={`${styles.moneyCell} ${ingreso ? styles.income : styles.expense}`}>{formatoPesos(item.valor)}</td><td className={styles.description}>{item.descripcion || "—"}</td><td><span className={styles.siteBadge}>{item.sede?.nombre || "Sede sin configurar"}</span></td><td className={styles.date}><time dateTime={item.createdAt}>{formatoFecha(item.createdAt)}</time></td><td>{esAdmin ? item.editable ? <button type="button" className={styles.editButton} onClick={() => iniciarEdicion(item)}><EditIcon />Editar</button> : <span className={styles.protected}>Protegido</span> : <span className={styles.protected}>—</span>}</td></tr>;
+              return <tr key={item.id}><td className={styles.identifier}>#{item.id}</td><td><span className={`${styles.typeBadge} ${ingreso ? styles.incomeBadge : styles.expenseBadge}`}>{item.tipo}</span></td><td className={styles.concept}>{item.concepto}</td><td className={`${styles.moneyCell} ${ingreso ? styles.income : styles.expense}`}>{formatoPesos(item.valor)}</td><td className={styles.description}>{item.descripcion || "—"}</td><td><span className={styles.siteBadge}>{item.cuentaCajaNombre || item.sede?.nombre || "Sede sin configurar"}</span></td><td className={styles.date}><time dateTime={item.createdAt}>{formatoFecha(item.createdAt)}</time></td><td>{esAdmin ? item.editable ? <button type="button" className={styles.editButton} onClick={() => iniciarEdicion(item)}><EditIcon />Editar</button> : <span className={styles.protected}>Protegido</span> : <span className={styles.protected}>—</span>}</td></tr>;
             })}</tbody>
           </table>
         </div>

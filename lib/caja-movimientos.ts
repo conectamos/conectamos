@@ -1,6 +1,6 @@
 import { Prisma } from "@/app/generated/prisma/client";
 import { getBogotaDayRangeFromInput } from "@/lib/ventas-utils";
-import { whereCajaOperativa } from "@/lib/cash-sede-policy";
+import { CONCEPTO_CAJA_IPHONE_ANGIE, CUENTA_BODEGA_IPHONE, NOMBRE_CAJA_IPHONE, esIngresoCajaBodegaIphone, whereCajaMovimientoOperativa, whereIngresoCajaBodegaIphone } from "@/lib/cash-sede-policy";
 
 export const CONCEPTOS_PROTEGIDOS = new Set([
   "GASTO CARTERA",
@@ -8,6 +8,7 @@ export const CONCEPTOS_PROTEGIDOS = new Set([
   "PAGO PRESTAMO ENTRE SEDES",
   "ABONO TRANSFERENCIA",
   "ABONO FINANCIERA",
+  CONCEPTO_CAJA_IPHONE_ANGIE,
 ]);
 export const CONCEPTO_GASTO_CARTERA = "GASTO CARTERA";
 export const CAJA_MOVIMIENTOS_LIMIT_DEFAULT = 300;
@@ -46,6 +47,8 @@ type BuildCajaWhereOptions = {
   fechaDesde?: string | null;
   fechaHasta?: string | null;
   busqueda?: string | null;
+  cuenta?: string | null;
+  incluirCajaIphone?: boolean;
 };
 
 type BuildCajaWhereResult =
@@ -112,9 +115,21 @@ export function esMovimientoEditable(concepto: string | null | undefined) {
   return !CONCEPTOS_PROTEGIDOS.has(String(concepto || "").trim().toUpperCase());
 }
 
+export function datosCuentaCajaMovimiento(movimiento: { tipo: string; concepto: string }) {
+  return esIngresoCajaBodegaIphone(movimiento)
+    ? { cuentaCaja: CUENTA_BODEGA_IPHONE, cuentaCajaNombre: NOMBRE_CAJA_IPHONE }
+    : {};
+}
+
 export function buildCajaWhere(
   options: BuildCajaWhereOptions
 ): BuildCajaWhereResult {
+  if (options.cuenta && options.cuenta !== CUENTA_BODEGA_IPHONE) {
+    return { error: "Cuenta de caja inválida." };
+  }
+  if (options.cuenta && options.sedeIdFiltro) {
+    return { error: "Selecciona una cuenta de caja o una sede." };
+  }
   const fechaDesde = normalizarFecha(options.fechaDesde);
   const fechaHasta = normalizarFecha(options.fechaHasta);
   const rangoDesde = fechaDesde ? getBogotaDayRangeFromInput(fechaDesde) : null;
@@ -153,13 +168,18 @@ export function buildCajaWhere(
         { concepto: { contains: busqueda, mode: "insensitive" } },
         { descripcion: { contains: busqueda, mode: "insensitive" } },
         { sede: { nombre: { contains: busqueda, mode: "insensitive" } } },
+        ...(NOMBRE_CAJA_IPHONE.toLowerCase().includes(busqueda.toLowerCase())
+          ? [whereIngresoCajaBodegaIphone()]
+          : []),
         ...(idBuscado && Number.isSafeInteger(idBuscado) && idBuscado <= 2147483647
           ? [{ id: idBuscado }]
           : []),
       ]
     : [];
   const where: Prisma.CajaMovimientoWhereInput = {
-    ...whereCajaOperativa(sedeId),
+    ...(options.cuenta === CUENTA_BODEGA_IPHONE
+      ? whereIngresoCajaBodegaIphone()
+      : whereCajaMovimientoOperativa(sedeId, options.incluirCajaIphone)),
     ...(createdAt ? { createdAt } : {}),
     ...(busquedaWhere.length ? { OR: busquedaWhere } : {}),
     NOT: {

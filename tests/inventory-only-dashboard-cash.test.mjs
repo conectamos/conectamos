@@ -25,12 +25,16 @@ function fixture({ snapshot = null, snapshotExists = Boolean(snapshot) } = {}) {
   ];
   const calls = [], writes = [];
   const matches = (row, where = {}) => {
+    if (where.AND && !where.AND.every(part => matches(row, part))) return false;
+    if (where.OR && !where.OR.some(part => matches(row, part))) return false;
+    if (where.concepto && row.concepto !== where.concepto) return false;
+    if (typeof where.tipo === "string" && row.tipo !== where.tipo) return false;
     if (where.sedeId && (typeof where.sedeId === "number" ? row.sedeId !== where.sedeId : !where.sedeId.in.includes(row.sedeId))) return false;
     if (where.sede && sedes.find(s => s.id === row.sedeId)?.soloInventarioPorCobrar !== where.sede.soloInventarioPorCobrar) return false;
     if (where.createdAt?.lt && row.createdAt >= where.createdAt.lt) return false;
     if (where.fecha?.lt && row.fecha >= where.fecha.lt) return false;
     if (where.tipo?.in && !where.tipo.in.includes(row.tipo)) return false;
-    return !(where.NOT?.concepto && row.concepto === where.NOT.concepto);
+    return !(where.NOT && matches(row, where.NOT));
   };
   const snapshotRow = (summary, sedeId) => ({ periodKey: "2026-10", sedeId, fechaCorte: cutoff, capturedAt: cutoff, summary });
   const prisma = {

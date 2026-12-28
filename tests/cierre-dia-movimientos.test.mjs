@@ -168,8 +168,29 @@ test('PDF de tabla y resumen calculan caja operativa con la misma política y co
       assert.match(rendered, /VENTA-QA-301/);
       const cashQueries = fixture.calls.filter(call => call.table === 'cajaMovimiento' || call.table === 'gastoCartera' || (call.table === 'venta' && call.method === 'aggregate' && call._sum?.cajaOficina));
       assert.ok(cashQueries.length >= 5);
-      assert.ok(cashQueries.every(call => call.where.sede.soloInventarioPorCobrar === false));
+      assert.ok(cashQueries.every(call => sedeId || call.table !== 'cajaMovimiento'
+        ? call.where.sede.soloInventarioPorCobrar === false
+        : call.where.AND.some(part => part.OR.some(other => other.sede?.soloInventarioPorCobrar === false))));
       if (sedeId) assert.ok(cashQueries.every(call => call.where.sedeId === 6));
     }
   }
+});
+
+test('Cierre diario exporta la cuenta iPhone sólo en global y conserva el egreso manual anterior', async () => {
+  const marca = createFixture().cashPolicy.CONCEPTO_CAJA_IPHONE_ANGIE;
+  const row = { ...syntheticRecords.movimientos[1], sedeId: 6, sede: { nombre: 'BODEGA PRINCIPAL' } };
+  const records = {
+    ...syntheticRecords,
+    movimientos: [
+      ...syntheticRecords.movimientos,
+      { ...row, id: 901, tipo: "INGRESO", concepto: marca, valor: 400, descripcion: "Ingreso de Bodega iPhone QA" },
+      { ...row, id: 902, tipo: "EGRESO", concepto: "PAGO IPHONE ANGIE", valor: 50, descripcion: "Movimiento histórico QA" },
+    ],
+  };
+  const global = await workbook(createFixture({ records }), { sedeId: '' });
+  assert.equal(byId(global.rows, 901).getCell(5).value, "Bodega iPhone");
+  assert.equal(byId(global.rows, 902).getCell(5).value, "BODEGA PRINCIPAL");
+  const principal = await workbook(createFixture({ records }), { sedeId: '6' });
+  assert.equal(byId(principal.rows, 901), undefined);
+  assert.equal(byId(principal.rows, 902).getCell(5).value, "BODEGA PRINCIPAL");
 });

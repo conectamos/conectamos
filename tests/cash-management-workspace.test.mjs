@@ -21,6 +21,8 @@ function load(path, imports = {}, injected = {}, transform = text => text) {
   return loadedModule.exports;
 }
 const access = load('lib/access-control.ts');
+const cashPolicy = load('lib/cash-sede-policy.ts');
+const iphoneAccess = load('lib/bodega-iphone-access.ts', { '@/lib/access-control': access, '@/lib/bodega-iphone-domain': {} });
 const salesFinance = load('lib/ventas-financieras.ts');
 const dates = load('lib/ventas-utils.ts', { '@/lib/ventas-financieras': salesFinance });
 const caja = load('lib/caja-movimientos.ts', { '@/lib/ventas-utils': dates, '@/lib/cash-sede-policy': load('lib/cash-sede-policy.ts') });
@@ -45,6 +47,7 @@ function apiProbe(user = administrator, { fail = false, existing = manualMovemen
     'next/server': { NextResponse: { json: (body, options = {}) => Response.json(body, options) } },
     '@/lib/prisma': { __esModule: true, default: database }, '@/lib/auth': { getSessionUser: async () => user },
     '@/lib/access-control': access, '@/lib/caja-movimientos': caja,
+    '@/lib/cash-sede-policy': cashPolicy, '@/lib/bodega-iphone-access': iphoneAccess,
   };
   return { POST: load('app/api/caja/registrar/route.ts', imports).POST, ...load('app/api/caja/route.ts', imports), calls };
 }
@@ -131,6 +134,7 @@ function historyProbe(user = administrator, { rows = historyRows, fail = false }
     'next/server': { NextResponse: { json: (body, options = {}) => Response.json(body, options) } },
     '@/lib/prisma': { __esModule: true, default: { cajaMovimiento: model } },
     '@/lib/auth': { getSessionUser: async () => user }, '@/lib/access-control': access, '@/lib/caja-movimientos': caja,
+    '@/lib/cash-sede-policy': cashPolicy, '@/lib/bodega-iphone-access': iphoneAccess,
   });
   return { calls, async get(params = '') { const response = await handler.GET(new Request(`http://qa.local/api/caja?${params}`)); return { response, body: await response.json() }; } };
 }

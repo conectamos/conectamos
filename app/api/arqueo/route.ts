@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeAccederModulosOperativos } from "@/lib/access-control";
-import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
+import { valorCajaOperativa, whereCajaOperativa, whereCajaMovimientoOperativa } from "@/lib/cash-sede-policy";
 import {
   ARQUEO_DENOMINACIONES,
   calcularTotalArqueo,
@@ -32,7 +32,7 @@ async function calcularCajaSistemaAcumulada(sedeId: number) {
     }),
     prisma.cajaMovimiento.aggregate({
       where: {
-        ...whereCajaOperativa(sedeId),
+        ...whereCajaMovimientoOperativa(sedeId),
         tipo: "INGRESO",
       },
       _sum: {
@@ -41,7 +41,7 @@ async function calcularCajaSistemaAcumulada(sedeId: number) {
     }),
     prisma.cajaMovimiento.aggregate({
       where: {
-        ...whereCajaOperativa(sedeId),
+        ...whereCajaMovimientoOperativa(sedeId),
         tipo: "EGRESO",
       },
       _sum: {

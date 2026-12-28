@@ -336,6 +336,7 @@ function apiProbe(user, row = { ...sales[3], sedeId: 2, inventarioSede: { id: 12
     "next/server": next, "@/lib/prisma": { __esModule: true, default: prisma },
     "@/lib/auth": { getSessionUser: async () => user }, "@/lib/access-control": access,
     "@/lib/cash-sede-policy": loadTypeScript("lib/cash-sede-policy.ts"),
+    "@/lib/bodega-iphone-access": loadTypeScript("lib/bodega-iphone-access.ts", { "@/lib/access-control": access, "@/lib/bodega-iphone-domain": {} }),
     "@/app/generated/prisma/client": { Prisma: { JsonNull: null } },
     "@/lib/ventas-financieras": financieras, "@/lib/ventas-personal": {},
     "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: record("ensure-schema", undefined) },
@@ -455,7 +456,11 @@ test("API ADMIN/AUDITOR mantienen filtros reales de sede y contrato completo; su
     assert.equal((await response.json())[3].serial, "001234567890123");
     const cash = await probe.cajaApi.GET(new Request("http://qa.test/api/caja?sedeId=3&resumen=1&limit=0"));
     assert.equal(cash.status, 200);
-    assert.deepEqual(probe.calls.find((call) => call.name === "cash-group").args.where, { sedeId: rolNombre === "SUPERVISOR" ? 2 : 3, sede: { soloInventarioPorCobrar: false }, NOT: { concepto: "GASTO CARTERA" } });
+    assert.deepEqual(probe.calls.find((call) => call.name === "cash-group").args.where, {
+      sedeId: rolNombre === "SUPERVISOR" ? 2 : 3, sede: { soloInventarioPorCobrar: false },
+      AND: [{ NOT: { tipo: "INGRESO", concepto: loadTypeScript("lib/cash-sede-policy.ts").CONCEPTO_CAJA_IPHONE_ANGIE } }],
+      NOT: { concepto: "GASTO CARTERA" },
+    });
     assert.equal((await cash.json()).resumen.saldo, -75.25);
   }
 });

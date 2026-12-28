@@ -11,6 +11,7 @@ import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { etiquetaEstadoInventario } from "@/lib/prestamos";
 import { puedeAccederCierre, esRolBodega } from "@/lib/access-control";
+import { nombreCuentaCajaMovimiento } from "@/lib/cash-sede-policy";
 import BodegaHistory from "./bodega-history";
 
 type SearchParams = Promise<{ imei?: string }>;
@@ -581,10 +582,10 @@ export default async function HistorialInventarioPage(props: {
       meta: [
         { label: "Movimiento", value: item.tipo },
         { label: "Concepto", value: item.concepto },
-        { label: "Sede", value: item.sede?.nombre || sedeNombre(item.sedeId) },
+        { label: "Sede", value: nombreCuentaCajaMovimiento(item) || sedeNombre(item.sedeId) },
         { label: "Valor", value: formatoPesos(item.valor) },
       ],
-      subtitulo: item.sede?.nombre || sedeNombre(item.sedeId),
+      subtitulo: nombreCuentaCajaMovimiento(item) || sedeNombre(item.sedeId),
       tipo: `CAJA_${tipo}`,
       titulo: `${tipo === "INGRESO" ? "Ingreso" : "Egreso"} de caja`,
       tone: tipo === "INGRESO" ? "emerald" : "rose",

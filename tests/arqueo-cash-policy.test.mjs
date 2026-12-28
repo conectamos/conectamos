@@ -24,7 +24,11 @@ function fixture({ session = user, inventoryOnly = true } = {}) {
   const records = [record];
   const cash = [{ sedeId: 1, tipo: 'INGRESO', valor: 100000 }, { sedeId: 1, tipo: 'EGRESO', valor: 25000 }, { sedeId: 2, tipo: 'INGRESO', valor: 15000 }, { sedeId: 2, tipo: 'EGRESO', valor: 193499000 }];
   const sales = [{ sedeId: 1, cajaOficina: 5000 }, { sedeId: 2, cajaOficina: 150000 }];
-  const matches = (row, where) => row.sedeId === where.sedeId && (!where.tipo || row.tipo === where.tipo) && (!where.sede || sedes.find(sede => sede.id === row.sedeId)?.soloInventarioPorCobrar === where.sede.soloInventarioPorCobrar);
+  const matches = (row, where) =>
+    (!where.sedeId || row.sedeId === where.sedeId) && (!where.tipo || row.tipo === where.tipo) &&
+    (!where.concepto || row.concepto === where.concepto) &&
+    (!where.sede || sedes.find(sede => sede.id === row.sedeId)?.soloInventarioPorCobrar === where.sede.soloInventarioPorCobrar) &&
+    (!where.AND || where.AND.every(part => matches(row, part))) && (!where.NOT || !matches(row, where.NOT));
   const aggregate = (name, data) => async args => { calls.push({ name, ...args }); return { _sum: Object.fromEntries(Object.keys(args._sum).map(key => [key, data.filter(row => matches(row, args.where)).reduce((sum, row) => sum + row[key], 0)])) }; };
   const prisma = {
     venta: { aggregate: aggregate('venta', sales) }, cajaMovimiento: { aggregate: aggregate('caja', cash) },
@@ -59,6 +63,16 @@ test('la sede operativa conserva saldo, arqueos capturados y fórmulas anteriore
   const { body } = await get(p); assert.equal(body.cajaSistema, 150000 + 15000 - 193499000);
   assert.equal(body.registro.cajaSistema, -193484000); assert.equal(body.registro.diferencia, 193534000);
   const operational = await get(p, 'sedeId=1&fecha=2026-10-09'); assert.equal(operational.body.cajaSistema, 80000);
+});
+
+test('arqueo de caja física excluye ingresos de la cuenta iPhone y conserva movimientos históricos', async () => {
+  const p = fixture({ inventoryOnly: false });
+  p.cash.push(
+    { sedeId: 1, tipo: 'INGRESO', concepto: policy.CONCEPTO_CAJA_IPHONE_ANGIE, valor: 400 },
+    { sedeId: 1, tipo: 'EGRESO', concepto: 'PAGO IPHONE ANGIE', valor: 50 },
+  );
+  const { body } = await get(p, 'sedeId=1&fecha=2026-10-09');
+  assert.equal(body.cajaSistema, 80000 - 50);
 });
 
 test('cambiar la configuración real excluye el saldo histórico inmediatamente sin borrar movimientos', async () => {

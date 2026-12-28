@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeAccederModulosOperativos } from "@/lib/access-control";
+import { esConceptoCajaIphoneReservado } from "@/lib/cash-sede-policy";
 
 export async function POST(req: Request) {
   try {
@@ -45,6 +46,9 @@ export async function POST(req: Request) {
         { error: "El concepto es obligatorio" },
         { status: 400 }
       );
+    }
+    if (esConceptoCajaIphoneReservado(concepto)) {
+      return NextResponse.json({ error: "Este concepto se registra al aprobar pagos de iPhone Angie" }, { status: 400 });
     }
 
     if (!valor || valor <= 0) {

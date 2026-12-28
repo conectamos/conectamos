@@ -222,7 +222,9 @@ for (const batch of [false, true]) {
     assert.ok(x.state.inventarioSede.every((row) => row.estadoActual === "VENDIDO" && row.estadoFinanciero === "PAGO"));
     assert.equal(x.state.inventarioSede.length, x.loanRows.length, "El inventario de iPhone se conserva aun con destino solo inventario");
     assert.deepEqual(x.state.inventarioPrincipal, principal, "El cobro iPhone no cambia la bodega principal");
-    assert.deepEqual(x.state.cajaMovimiento.slice(1).map((row) => [row.tipo, row.sedeId]), [["INGRESO", 99]]);
+    assert.deepEqual(x.state.cajaMovimiento.slice(1).map((row) => [row.tipo, row.sedeId, row.concepto]), [["INGRESO", 99, "INGRESO BODEGA IPHONE"]]);
+    assert.match(x.state.cajaMovimiento[1].descripcion, /Bodega iPhone/);
+    for (const loan of x.loanRows) assert.ok(x.state.cajaMovimiento[1].descripcion.includes("#" + loan.id));
     assert.deepEqual(x.state.eventosIphone.map(({ tipo, actor }) => [tipo, actor]), [
       ...x.loanRows.map(() => ["SOLICITUD_PAGO_SEDE", "Administrador QA"]),
       ...x.loanRows.map(() => ["PAGO_SEDE", "Administrador QA"]),
@@ -328,10 +330,21 @@ test("lote de cobros reales iPhone reconoce Proveedor IPHONE ANGIE y genera un �
   const principal = copy(x.state.inventarioPrincipal);
   const total = x.loanRows.reduce((sum, row) => sum + row.costo, 0);
   assert.equal((await x.approve(true)).status, 200);
-  assert.deepEqual(x.state.cajaMovimiento.slice(1).map((row) => [row.tipo, row.sedeId, row.valor]), [
-    ["INGRESO", 99, total], ["EGRESO", 2, total],
+  assert.deepEqual(x.state.cajaMovimiento.slice(1).map((row) => [row.tipo, row.sedeId, row.valor, row.concepto]), [
+    ["INGRESO", 99, total, "INGRESO BODEGA IPHONE"], ["EGRESO", 2, total, "PAGO PRESTAMO ENTRE SEDES"],
   ]);
   assert.equal(x.state.eventosIphone.length, 3);
+  assert.equal((await x.approve(true)).status, 400);
+  assert.equal(x.state.cajaMovimiento.length, 3);
   assert.deepEqual(x.state.inventarioPrincipal, principal);
   assert.ok(x.state.inventarioSede.every((row) => row.estadoFinanciero === "PAGO"));
+});
+
+test("fallo en auditoría vinculada iPhone revierte también el crédito de caja iPhone", async () => {
+  for (const batch of [false, true]) {
+    const x = setup({ iphone: true, count: batch ? 2 : 1, failAudit: true });
+    const antes = copy(x.state);
+    assert.equal((await x.approve(batch)).status, 500);
+    assert.deepEqual(x.state, antes);
+  }
 });

@@ -6,7 +6,8 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeAccederModulosOperativos } from "@/lib/access-control";
-import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
+import { valorCajaOperativa, whereCajaOperativa, whereCajaMovimientoOperativa, nombreCuentaCajaMovimiento } from "@/lib/cash-sede-policy";
+import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
 import {
   extraerFinancierasDetalle,
   type CatalogoFinanciera,
@@ -1863,6 +1864,7 @@ export async function GET(req: Request) {
         : {}
       : { sedeId: user.sedeId };
     const cashScope = whereCajaOperativa(esAdmin ? sedeIdFiltro : user.sedeId);
+    const cashMovementScope = whereCajaMovimientoOperativa(esAdmin ? sedeIdFiltro : user.sedeId, puedeGestionarBodegaIphone(user));
     const cobertura = esAdmin
       ? sedeSeleccionada?.nombre || "Todas las sedes"
       : user.sedeNombre;
@@ -1909,7 +1911,7 @@ export async function GET(req: Request) {
             gte: periodo.start,
             lt: periodo.end,
           },
-          ...cashScope,
+          ...cashMovementScope,
         },
         select: {
           id: true,
@@ -2013,7 +2015,7 @@ export async function GET(req: Request) {
           NOT: {
             concepto: CONCEPTO_GASTO_CARTERA,
           },
-          ...cashScope,
+          ...cashMovementScope,
         },
         _sum: {
           valor: true,
@@ -2025,7 +2027,7 @@ export async function GET(req: Request) {
           NOT: {
             concepto: CONCEPTO_GASTO_CARTERA,
           },
-          ...cashScope,
+          ...cashMovementScope,
         },
         _sum: {
           valor: true,
@@ -2124,7 +2126,7 @@ export async function GET(req: Request) {
         tipo: String(movimiento.tipo || "-"),
         concepto: String(movimiento.concepto || "-"),
         descripcion: movimiento.descripcion || "",
-        sedeNombre: movimiento.sede?.nombre || "-",
+        sedeNombre: nombreCuentaCajaMovimiento(movimiento) || "-",
         valor: Number(movimiento.valor || 0),
       })),
       ...gastosCarteraDia.map((gasto) => ({

@@ -5,7 +5,7 @@ import {
   getCurrentBogotaMonthRange,
 } from "@/lib/ventas-utils";
 import { extraerFinancierasDetalle } from "@/lib/ventas-financieras";
-import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
+import { valorCajaOperativa, whereCajaMovimientoOperativa } from "@/lib/cash-sede-policy";
 import { MARCAS_VENDIDAS, OTRAS_MARCAS, resolveCommercialProductBrand as resolveBrand } from "@/lib/commercial-product-brand";
 
 const CONCEPTO_GASTO_CARTERA = "GASTO CARTERA";
@@ -269,7 +269,7 @@ export async function getMonthlyCommercialSummary(options?: {
         NOT: {
           concepto: CONCEPTO_GASTO_CARTERA,
         },
-        ...whereCajaOperativa(options?.sedeId),
+        ...whereCajaMovimientoOperativa(options?.sedeId),
       },
       _sum: {
         valor: true,

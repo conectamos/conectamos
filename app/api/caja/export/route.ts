@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeAccederModulosOperativos } from "@/lib/access-control";
+import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
+import { CUENTA_BODEGA_IPHONE, NOMBRE_CAJA_IPHONE, nombreCuentaCajaMovimiento } from "@/lib/cash-sede-policy";
 import {
   buildCajaWhere,
   CAJA_MOVIMIENTO_SELECT,
@@ -86,12 +88,22 @@ export async function GET(req: Request) {
 
     const esAdmin = ["ADMIN", "AUDITOR"].includes(String(user.rolNombre || "").toUpperCase());
     const requestUrl = new URL(req.url);
+    const cuenta = requestUrl.searchParams.get("cuenta");
+    const puedeConsultarCajaIphone = puedeGestionarBodegaIphone(user);
+    if (cuenta === CUENTA_BODEGA_IPHONE && !puedeConsultarCajaIphone) {
+      return NextResponse.json({ error: "No tienes acceso a la caja de Bodega iPhone" }, { status: 403 });
+    }
+    if (cuenta && requestUrl.searchParams.has("sedeId")) {
+      return NextResponse.json({ error: "Selecciona una cuenta de caja o una sede" }, { status: 400 });
+    }
     const busqueda = String(requestUrl.searchParams.get("q") || "").trim();
     const sedeIdFiltro = parseSedeId(requestUrl.searchParams.get("sedeId"));
     const filtros = buildCajaWhere({
       esAdmin,
       sedeIdUsuario: user.sedeId,
       sedeIdFiltro,
+      cuenta,
+      incluirCajaIphone: puedeConsultarCajaIphone,
       fechaDesde: requestUrl.searchParams.get("fechaDesde"),
       fechaHasta: requestUrl.searchParams.get("fechaHasta"),
       busqueda,
@@ -109,7 +121,7 @@ export async function GET(req: Request) {
           })
         : null;
 
-    const cobertura = resolveCoverageLabel({
+    const cobertura = cuenta === CUENTA_BODEGA_IPHONE ? NOMBRE_CAJA_IPHONE : resolveCoverageLabel({
       esAdmin,
       sedeIdFiltro,
       sedeSeleccionadaNombre: sedeSeleccionada?.nombre ?? null,
@@ -210,7 +222,7 @@ export async function GET(req: Request) {
       worksheet.addRow({
         id: movimiento.id,
         fecha: fechaExcelBogota(movimiento.createdAt),
-        sede: movimiento.sede?.nombre ?? "Sede sin configurar",
+        sede: nombreCuentaCajaMovimiento(movimiento) ?? "Sede sin configurar",
         tipo: movimiento.tipo,
         concepto: movimiento.concepto,
         valor: Number(movimiento.valor || 0),

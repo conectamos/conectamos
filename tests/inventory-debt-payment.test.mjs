@@ -239,6 +239,7 @@ function paymentProbe(options = {}, user = admin) {
     "@/lib/inventario-pago-directo-proveedor": directo,
     "@/lib/inventario-pagos-proveedor": solicitudes,
     "@/lib/inventory-creditors": identity.helpers,
+    "@/lib/cash-sede-policy": load("lib/cash-sede-policy.ts"),
   };
   const { POST } = load(paymentSource, imports);
   const patch = (actor, id, accion) => {
@@ -603,9 +604,12 @@ test("Angie y Finser históricos solicitan aprobación en todos los estados admi
       assert.equal(probe.state.solicitudes[0].estado, "APROBADA");
       assert.equal(probe.state.solicitudes[0].resueltoPorId, admin.id);
       const ingresoFinser = prestamos.esAcreedorPagoFinser(deboA);
-      assert.equal(probe.state.cash.length, ingresoFinser ? 2 : 1);
+      assert.equal(probe.state.cash.length, 2);
       assert.equal(probe.state.cash.find((row) => row.tipo === "EGRESO").valor, equipo.costo);
-      if (ingresoFinser) assert.equal(probe.state.cash.find((row) => row.tipo === "INGRESO").valor, equipo.costo);
+      const ingreso = probe.state.cash.find((row) => row.tipo === "INGRESO");
+      assert.equal(ingreso.valor, equipo.costo);
+      assert.equal(ingreso.concepto, ingresoFinser ? "PAGO PRESTAMO ENTRE SEDES" : "INGRESO BODEGA IPHONE");
+      assert.equal(ingreso.sedeId, 99);
       assert.equal(probe.state.siteCash.length, 0);
       assert.equal(probe.state.loans.length, 0);
       if (estadoActual === "PRESTAMO") assert.equal(probe.state.items.length, 0);
@@ -751,6 +755,7 @@ test("GET conserva identidad de acreedores, cobertura participante y facultad ce
   assert.equal(data[2].sedeNombre, "SEDE 2");
   assert.equal(data[0].destinoPagoId, 99);
   assert.equal(data[2].destinoPagoId, null);
+  assert.equal(data[2].destinoPago, "Bodega iPhone");
   assert.equal((await (await probe.get(admin, "?sedeId=2")).json()).length, 1);
   assert.equal((await (await probe.get(admin, "?sedeId=99")).json()).length, 2);
   const auditor = { ...admin, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" };
@@ -797,18 +802,28 @@ test("lote de 7 Finser por $19.684.000 genera un ingreso y un egreso, con audito
   }
 });
 
-test("Finser solo inventario conserva contrapartida y local Bodega liquida sin ingreso propio; Angie mantiene egreso", async () => {
+test("Finser conserva reglas de caja; Angie abona Bodega iPhone incluso desde Bodega principal y sedes solo inventario", async () => {
   for (const [deboA, sedeId, soloInventario, tipos] of [
     ["Proveedor FINSER", 8, true, ["INGRESO"]], ["Proveedor FINSER", 99, false, ["EGRESO"]],
-    ["iPhone Angie", 8, false, ["EGRESO"]], ["Proveedor IPHONE ANGIE", 8, false, ["EGRESO"]],
+    ["iPhone Angie", 8, false, ["INGRESO", "EGRESO"]], ["Proveedor IPHONE ANGIE", 8, false, ["INGRESO", "EGRESO"]],
+    ["Proveedor IPHONE ANGIE", 8, true, ["INGRESO"]], ["Proveedor IPHONE ANGIE", 99, false, ["INGRESO", "EGRESO"]],
   ]) {
     const items = finserLote(deboA, sedeId, soloInventario);
     const probe = paymentProbe({ items });
     const ids = await solicitarLote(probe, items);
     assert.equal((await probe.patch(admin, ids, "APROBAR")).status, 200);
     assert.deepEqual(probe.state.cash.map((row) => row.tipo), tipos);
-    assert.equal(probe.state.cash[0].sedeId, prestamos.esAcreedorPagoIphoneAngie(deboA) ? 8 : 99);
+    assert.equal(probe.state.cash[0].sedeId, 99);
     assert.equal(probe.state.cash[0].valor, 19_684_000);
+    if (prestamos.esAcreedorPagoIphoneAngie(deboA)) {
+      const [ingreso, egreso] = probe.state.cash;
+      assert.equal(ingreso.concepto, "INGRESO BODEGA IPHONE");
+      assert.match(ingreso.descripcion, /Bodega iPhone/);
+      for (const id of ids) assert.ok(ingreso.descripcion.includes("#" + id));
+      if (egreso) assert.equal(egreso.concepto, "PAGO DEUDA INVENTARIO");
+      assert.equal((await probe.patch(admin, ids, "APROBAR")).status, 409);
+      assert.deepEqual(probe.state.cash.map((row) => row.tipo), tipos);
+    }
   }
 });
 
@@ -927,4 +942,86 @@ test("SQL real: solicitudes existentes de Finser se agrupan y liquidan atómicam
   assert.equal((await db.pg.query('SELECT * FROM "PrestamoSede"')).rows.length, 0);
   assert.equal((await send(PATCH, "PATCH", { ids, accion: "APROBAR" })).status, 409);
   assert.equal((await db.pg.query('SELECT * FROM "CajaMovimiento"')).rows.length, 2);
+});
+
+test("SQL real: caja lógica iPhone recibe aprobaciones Angie en lote, rollback y consulta sin proveedor de compra", async (t) => {
+  const db = await crearBaseIphone(t, { aplicarMigracion: false });
+  await db.pg.exec(`ALTER TABLE "CajaMovimiento" ADD COLUMN "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+  await db.pg.query('INSERT INTO "Sede" VALUES ($1, $2, true, false)', [8, "SEDE 8"]);
+  const items = finserLote("Proveedor IPHONE ANGIE");
+  for (const item of items) {
+    await db.pg.query(`
+      INSERT INTO "InventarioSede" (id, imei, referencia, color, costo, "sedeId", "estadoActual", "estadoFinanciero", "deboA", origen)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, 'DEUDA', $8, 'MANUAL')
+    `, [item.id, item.imei, item.referencia, item.color, item.costo, item.sedeId, item.estadoActual, item.deboA]);
+  }
+  const { POST } = db.load("app/api/inventario/pagar-deuda/route.ts");
+  const send = (route, method, body) => route(new Request("https://qa.test/api/inventario/pagos-proveedor", {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }));
+  const ids = [];
+  for (const item of items) {
+    const response = await send(POST, "POST", { id: item.id });
+    assert.equal(response.status, 200);
+    ids.push((await response.json()).solicitudId);
+  }
+  const { PATCH } = db.load("app/api/inventario/pagos-proveedor/route.ts", iphoneAdmin);
+  const cajaRoute = db.load("app/api/bodega-iphone/route.ts", iphoneAdmin);
+  const cajaGet = () => cajaRoute.GET(new Request("https://qa.test/api/bodega-iphone?caja=1"));
+  assert.deepEqual(await (await cajaGet()).json(), { caja: { ingresos: 0, cantidad: 0, movimientos: [] } });
+  await db.pg.exec(`ALTER TABLE "CajaMovimiento" ADD CONSTRAINT "test_error" CHECK (tipo <> 'INGRESO')`);
+  assert.equal((await send(PATCH, "PATCH", { ids, accion: "APROBAR" })).status, 500);
+  assert.equal((await db.pg.query('SELECT * FROM "InventarioSede" WHERE "estadoFinanciero" = $1', ["DEUDA"])).rows.length, 7);
+  assert.equal((await db.pg.query('SELECT * FROM "InventarioSolicitudPagoProveedor" WHERE estado = $1', ["PENDIENTE"])).rows.length, 7);
+  assert.equal((await db.pg.query('SELECT * FROM "CajaMovimiento"')).rows.length, 0);
+  await db.pg.exec(`ALTER TABLE "CajaMovimiento" DROP CONSTRAINT "test_error"`);
+  const approved = await send(PATCH, "PATCH", { ids, accion: "APROBAR" });
+  assert.equal(approved.status, 200);
+  assert.match((await approved.json()).mensaje, /Bodega iPhone/);
+  const rows = (await db.pg.query('SELECT tipo, concepto, valor, "sedeId" FROM "CajaMovimiento" ORDER BY id')).rows;
+  assert.deepEqual(rows, [
+    { tipo: "INGRESO", concepto: "INGRESO BODEGA IPHONE", valor: 19_684_000, sedeId: 1 },
+    { tipo: "EGRESO", concepto: "PAGO DEUDA INVENTARIO", valor: 19_684_000, sedeId: 8 },
+  ]);
+  assert.equal((await send(PATCH, "PATCH", { ids, accion: "APROBAR" })).status, 409);
+  const caja = (await (await cajaGet()).json()).caja;
+  assert.equal(caja.ingresos, 19_684_000);
+  assert.equal(caja.cantidad, 1);
+  assert.match(caja.movimientos[0].descripcion, /Bodega iPhone/);
+  assert.ok(caja.movimientos[0].fecha.endsWith("Z"));
+  assert.equal((await db.pg.query('SELECT * FROM "PrestamoSede"')).rows.length, 0);
+  assert.equal((await db.pg.query('SELECT * FROM "CajaMovimiento"')).rows.length, 2);
+});
+
+test("caja iPhone calcula todos los ingresos exactos, devuelve los últimos 30 y respeta permisos", async (t) => {
+  const db = await crearBaseIphone(t, { aplicarMigracion: false });
+  await db.pg.exec(`ALTER TABLE "CajaMovimiento" ADD COLUMN "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+  await db.pg.exec(`
+    INSERT INTO "CajaMovimiento" (tipo, concepto, valor, descripcion, "sedeId", "createdAt")
+    SELECT 'INGRESO', 'INGRESO BODEGA IPHONE', 1000, 'Ingreso ' || n, 1, '2026-12-28T10:00:00Z'
+    FROM generate_series(1, 35) AS n;
+    INSERT INTO "CajaMovimiento" (tipo, concepto, valor, descripcion, "sedeId")
+    VALUES ('INGRESO', 'PAGO PRESTAMO ENTRE SEDES', 999999, 'Histórico', 1),
+           ('INGRESO', 'ingreso bodega iphone', 888888, 'Otro', 1),
+           ('EGRESO', 'PAGO IPHONE ANGIE', 777777, 'Salida histórica', 1),
+           ('EGRESO', 'INGRESO BODEGA IPHONE', 666666, 'Salida prueba', 1);
+  `);
+  const request = () => new Request("https://qa.test/api/bodega-iphone?caja=1");
+  for (const session of [iphoneAdmin, { ...iphoneAdmin, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" }]) {
+    const { GET } = db.load("app/api/bodega-iphone/route.ts", session);
+    const response = await GET(request());
+    assert.equal(response.status, 200);
+    const { caja } = await response.json();
+    assert.equal(caja.ingresos, 35_000);
+    assert.equal(caja.cantidad, 35);
+    assert.equal(caja.movimientos.length, 30);
+    assert.equal(caja.movimientos[0].descripcion, "Ingreso 35");
+    assert.equal(caja.movimientos.at(-1).descripcion, "Ingreso 6");
+  }
+  for (const session of [null, { ...iphoneAdmin, perfilTipo: "VENDEDOR" }, { ...iphoneAdmin, rolNombre: "BODEGA", perfilTipo: "BODEGA" }]) {
+    const { GET } = db.load("app/api/bodega-iphone/route.ts", session);
+    assert.equal((await GET(request())).status, session ? 403 : 401);
+  }
+  const { GET } = db.load("app/api/bodega-iphone/route.ts", iphoneAdmin);
+  assert.equal((await GET(new Request("https://qa.test/api/bodega-iphone"))).status, 503);
 });

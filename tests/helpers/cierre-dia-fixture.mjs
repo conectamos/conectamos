@@ -9,7 +9,7 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(import.meta.url);
 const ExcelJS = require("exceljs");
 const PDFDocument = require("pdfkit");
-export const administrator = { id: 10, nombre: "Administrador QA", sedeId: 6, sedeNombre: "SEDE 6 QA", rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR" };
+export const administrator = { id: 10, nombre: "Administrador QA", sedeId: 6, sedeNombre: "SEDE 6 QA", rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", perfilId: 10 };
 export const supervisor = { ...administrator, nombre: "Supervisor QA", rolNombre: "SUPERVISOR", perfilTipo: "SUPERVISOR_TIENDA" };
 export const historicalDescription = "Pago de deuda del equipo IMEI 350000000000101 a Proveedor Histórico QA";
 export const longDescription = `Pago aprobado hacia Bodega QA. Detalle de equipos: ${Array.from({ length: 28 }, (_, index) => `IMEI 35000000000${String(index).padStart(4, "0")} referencia Modelo QA ${index + 1}`).join("; ")}. FIN DEL DETALLE QA`;
@@ -123,7 +123,7 @@ export function createFixture(options = {}) {
     exceljs: { default: ExcelJS, __esModule: true },
     pdfkit: { default: ObservedPDF, __esModule: true },
   };
-  const localModules = new Set(["lib/access-control.ts", "lib/ventas-utils.ts", "lib/ventas-financieras.ts", "lib/cierre-caja-movimientos.ts", "lib/cash-sede-policy.ts"]);
+  const localModules = new Set(["lib/access-control.ts", "lib/ventas-utils.ts", "lib/ventas-financieras.ts", "lib/cierre-caja-movimientos.ts", "lib/cash-sede-policy.ts", "lib/bodega-iphone-access.ts"]);
   const cache = new Map();
   function load(relative) {
     if (cache.has(relative)) return cache.get(relative);
@@ -132,6 +132,7 @@ export function createFixture(options = {}) {
     const loadedModule = { exports: {} };
     cache.set(relative, loadedModule.exports);
     const resolveImport = (name) => {
+      if (name === "@/lib/bodega-iphone-domain") return { BODEGA_IPHONE_PATH: "/dashboard/bodega-iphone" };
       if (name in imports) return imports[name];
       if (name.startsWith("node:")) return require(name);
       const local = name.startsWith("@/") ? `${name.slice(2)}.ts` : name.startsWith(".") ? path.posix.join(path.posix.dirname(relative), `${name}.ts`) : null;
@@ -143,7 +144,7 @@ export function createFixture(options = {}) {
     return loadedModule.exports;
   }
   const route = load("app/api/caja/cierre-dia/route.ts");
-  return { GET: route.GET, calls, records, pdfText, errors };
+  return { GET: route.GET, calls, records, pdfText, errors, cashPolicy: load("lib/cash-sede-policy.ts") };
 }
 
 export async function GET(request, options) { return createFixture(options).GET(request); }

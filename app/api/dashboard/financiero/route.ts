@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { requireFinancialAccess } from "@/lib/financial-access";
 import { obtenerCobroIphoneParaBalance } from "@/lib/bodega-iphone-balance";
 import prisma from "@/lib/prisma";
-import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
+import { valorCajaOperativa, whereCajaMovimientoOperativa } from "@/lib/cash-sede-policy";
+import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
 
 const CONCEPTO_GASTO_CARTERA = "GASTO CARTERA";
 
@@ -21,7 +22,7 @@ export async function GET() {
     // =========================
     const movimientosCaja = await prisma.cajaMovimiento.findMany({
       where: {
-        ...whereCajaOperativa(esAdmin ? null : user.sedeId),
+        ...whereCajaMovimientoOperativa(esAdmin ? null : user.sedeId, puedeGestionarBodegaIphone(user)),
         NOT: { concepto: CONCEPTO_GASTO_CARTERA },
       },
       select: {

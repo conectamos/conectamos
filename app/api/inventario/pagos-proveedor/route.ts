@@ -5,8 +5,9 @@ import {
   esAdministradorCentral, esPerfilAuditor, esRolAdministrativo,
   normalizarPerfilTipo, puedeAccederModulosOperativos,
 } from "@/lib/access-control";
-import { esAcreedorPagoFinser, esEstadoDeuda, esProveedorPagoRequiereAprobacion, etiquetaSedeAcreedora, NOMBRE_SEDE_BODEGA } from "@/lib/prestamos";
+import { esAcreedorPagoFinser, esAcreedorPagoIphoneAngie, esEstadoDeuda, esProveedorPagoRequiereAprobacion, etiquetaSedeAcreedora, NOMBRE_SEDE_BODEGA } from "@/lib/prestamos";
 import { resolverIdentidadesAcreedores } from "@/lib/inventory-creditors";
+import { CONCEPTO_CAJA_IPHONE_ANGIE, NOMBRE_CAJA_IPHONE } from "@/lib/cash-sede-policy";
 import {
   bloquearSolicitudPagoProveedor, coincideSolicitudPagoProveedor,
   ensureSolicitudesPagoProveedorSchema, listarSolicitudesPagoProveedorPendientes,
@@ -65,7 +66,9 @@ export async function GET(req: Request) {
       ...solicitud,
       acreedorId: acreedores.get(solicitud.acreedor)?.id ?? null,
       sedeNombre: etiquetaSedeAcreedora(solicitud.sedeId, nombresSede.get(solicitud.sedeId)),
-      destinoPago: esAcreedorPagoFinser(solicitud.acreedor) ? bodegaPrincipal?.nombre ?? null : null,
+      destinoPago: esAcreedorPagoIphoneAngie(solicitud.acreedor)
+        ? NOMBRE_CAJA_IPHONE
+        : esAcreedorPagoFinser(solicitud.acreedor) ? bodegaPrincipal?.nombre ?? null : null,
       destinoPagoId: esAcreedorPagoFinser(solicitud.acreedor) ? bodegaPrincipal?.id ?? null : null,
       puedeAprobar,
     })));
@@ -172,8 +175,9 @@ export async function PATCH(req: Request) {
 
       const items = contextos.map(({ item }) => item);
       const esFinser = esAcreedorPagoFinser(primera.acreedor);
+      const ingresoBodegaIphone = esAcreedorPagoIphoneAngie(primera.acreedor);
       const sedeBodegaId = contextos[0].contexto.sedeBodegaId;
-      if (esFinser && sedeBodegaId <= 0) {
+      if ((esFinser || ingresoBodegaIphone) && sedeBodegaId <= 0) {
         return NextResponse.json({ error: "Bodega principal no está configurada" }, { status: 409 });
       }
       const ingresoBodegaPrincipal = esFinser && primera.sedeId !== sedeBodegaId;
@@ -188,10 +192,13 @@ export async function PATCH(req: Request) {
       for (const { item, contexto } of contextos) {
         await liquidarPagoDirectoProveedor(tx, item, contexto.prestamosActivos, { registrarEgreso: false, cerrarPrestamosActivos: false });
       }
-      if (ingresoBodegaPrincipal) await tx.cajaMovimiento.create({
+      if (ingresoBodegaPrincipal || ingresoBodegaIphone) await tx.cajaMovimiento.create({
         data: {
-          tipo: "INGRESO", concepto, valor: total, sedeId: sedeBodegaId,
-          descripcion: `Ingreso por pago ${primera.acreedor} aprobado desde ${sedeNombre}. ${detalle}`,
+          tipo: "INGRESO", concepto: ingresoBodegaIphone ? CONCEPTO_CAJA_IPHONE_ANGIE : concepto,
+          valor: total, sedeId: sedeBodegaId,
+          descripcion: ingresoBodegaIphone
+            ? `Ingreso por pago ${primera.acreedor} aprobado desde ${sedeNombre} a ${NOMBRE_CAJA_IPHONE}. ${detalle}`
+            : `Ingreso por pago ${primera.acreedor} aprobado desde ${sedeNombre}. ${detalle}`,
         },
       });
       if (items[0].sede?.soloInventarioPorCobrar !== true) await tx.cajaMovimiento.create({
@@ -203,8 +210,10 @@ export async function PATCH(req: Request) {
       for (const id of ids) await resolverSolicitudPagoProveedor(tx, id, "APROBADA", actor);
       return NextResponse.json({
         ok: true,
-        mensaje: ingresoBodegaPrincipal
-          ? `Pago aprobado de ${items.length} equipo(s). El ingreso quedó registrado en caja de Bodega principal.`
+        mensaje: ingresoBodegaIphone
+          ? `Pago aprobado de ${items.length} equipo(s). El ingreso quedó registrado en caja de ${NOMBRE_CAJA_IPHONE}.`
+          : ingresoBodegaPrincipal
+            ? `Pago aprobado de ${items.length} equipo(s). El ingreso quedó registrado en caja de Bodega principal.`
           : ids.length === 1 ? "Solicitud aprobada. Deuda pagada correctamente." :
             `${ids.length} solicitudes aprobadas. Deudas pagadas correctamente.`,
         total,

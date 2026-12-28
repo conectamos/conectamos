@@ -10,7 +10,8 @@ import {
   etiquetaSedeAcreedora,
 } from "@/lib/prestamos";
 import { extraerFinancierasDetalle } from "@/lib/ventas-financieras";
-import { valorCajaOperativa, whereCajaOperativa } from "@/lib/cash-sede-policy";
+import { valorCajaOperativa, whereCajaMovimientoOperativa } from "@/lib/cash-sede-policy";
+import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
 import { aplicarAbonosFinancieros } from "@/lib/abonos-financieros-saldos";
 
 const CONCEPTO_GASTO_CARTERA = "GASTO CARTERA";
@@ -132,7 +133,7 @@ export async function GET(req: Request) {
         }),
         prisma.cajaMovimiento.findMany({
           where: {
-            ...whereCajaOperativa(sedeCoberturaId),
+            ...whereCajaMovimientoOperativa(sedeCoberturaId, puedeGestionarBodegaIphone(user)),
             NOT: {
               concepto: CONCEPTO_GASTO_CARTERA,
             },

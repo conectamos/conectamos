@@ -574,5 +574,9 @@ test("caja acumulada real suma caja de ventas e ingresos menos egresos, excluye 
   const result = await helper.getDashboardCashSummary({ sedeId: 2, fechaCorte });
   assert.deepEqual(result, { cajaGeneralVentas: 500.25, saldoCaja: -680.25, cajaDisponible: -180 });
   assert.deepEqual(calls[0].args.where, { sedeId: 2, sede: { soloInventarioPorCobrar: false }, fecha: { lt: fechaCorte }, createdAt: { lt: fechaCorte } });
-  assert.deepEqual(calls[1].args.where, { sedeId: 2, sede: { soloInventarioPorCobrar: false }, createdAt: { lt: fechaCorte }, tipo: { in: ["INGRESO", "EGRESO"] }, NOT: { concepto: "GASTO CARTERA" } });
+  assert.deepEqual(calls[1].args.where, {
+    sedeId: 2, sede: { soloInventarioPorCobrar: false },
+    AND: [{ NOT: { tipo: "INGRESO", concepto: loadTypeScript("lib/cash-sede-policy.ts").CONCEPTO_CAJA_IPHONE_ANGIE } }],
+    createdAt: { lt: fechaCorte }, tipo: { in: ["INGRESO", "EGRESO"] }, NOT: { concepto: "GASTO CARTERA" },
+  });
 });

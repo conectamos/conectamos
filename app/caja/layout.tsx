@@ -1,4 +1,5 @@
 import { requireNonVendorPage } from "@/lib/page-access";
+import { Suspense } from "react";
 
 export default async function CajaLayout({
   children,
@@ -7,5 +8,5 @@ export default async function CajaLayout({
 }) {
   await requireNonVendorPage();
 
-  return children;
+  return <Suspense fallback={<p role="status">Cargando caja…</p>}>{children}</Suspense>;
 }

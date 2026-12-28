@@ -1,6 +1,7 @@
 import { EntidadOperativaInactivaError } from "@/lib/active-operational-entities";
 import { getSessionUser } from "@/lib/auth";
 import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
+import { obtenerCajaIphone } from "@/lib/bodega-iphone-caja";
 import { archivarIphone, archivarIphones, restaurarIphone } from "@/lib/bodega-iphone-archivo";
 import {
   editarIphone, editarIphones, esquemaCompraIphoneDisponible, esquemaIphoneDisponible, historialIphone, imeisExistentesIphone,
@@ -40,20 +41,26 @@ function errorIphone(error: unknown) {
   return json({ error: "No se pudo completar la operación. Conserva los datos y vuelve a intentar." }, 500);
 }
 
-async function accesoIphone() {
+async function accesoIphone({ requiereInventario = true } = {}) {
   const user = await getSessionUser();
   if (!user) throw new IphoneError("No autenticado.", 401);
   if (!puedeGestionarBodegaIphone(user)) throw new IphoneError("No tienes acceso a Bodega iPhone.", 403);
-  if (!(await esquemaIphoneDisponible(prisma))) throw new IphoneError("El módulo aún no está habilitado.", 503);
-  if (!(await esquemaProveedoresIphoneDisponible())) throw new IphoneError("El catálogo de proveedores de Bodega iPhone aún no está habilitado.", 503);
-  if (!(await esquemaCompraIphoneDisponible(prisma))) throw new IphoneError("La actualización de Bodega iPhone aún no está habilitada.", 503);
+  if (requiereInventario) {
+    if (!(await esquemaIphoneDisponible(prisma))) throw new IphoneError("El módulo aún no está habilitado.", 503);
+    if (!(await esquemaProveedoresIphoneDisponible())) throw new IphoneError("El catálogo de proveedores de Bodega iPhone aún no está habilitado.", 503);
+    if (!(await esquemaCompraIphoneDisponible(prisma))) throw new IphoneError("La actualización de Bodega iPhone aún no está habilitada.", 503);
+  }
   return { user, actor: { id: user.id, nombre: user.perfilNombre || user.nombre || user.usuario } };
 }
 
 export async function GET(request: Request) {
   try {
-    await accesoIphone();
     const params = new URL(request.url).searchParams;
+    if (params.get("caja") === "1") {
+      await accesoIphone({ requiereInventario: false });
+      return json({ caja: await obtenerCajaIphone() });
+    }
+    await accesoIphone();
     const historial = params.get("historial");
     if (historial !== null) {
       return json({ eventos: await historialIphone(leerIdIphone(Number(historial))) });

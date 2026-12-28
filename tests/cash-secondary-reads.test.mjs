@@ -53,6 +53,8 @@ const movements = [
 // relation filter or the selected branch flag changes the observable totals.
 function matches(row, where = {}) {
   return Object.entries(where).every(([key, value]) => {
+    if (key === "AND") return (Array.isArray(value) ? value : [value]).every(part => matches(row, part));
+    if (key === "OR") return value.some(part => matches(row, part));
     if (key === "NOT") return !matches(row, value);
     if (value && typeof value === "object") {
       if ("in" in value) return value.in.includes(row[key]);
@@ -68,10 +70,10 @@ function project(row, select) {
   return Object.fromEntries(Object.entries(select).filter(([, value]) => value).map(([key, value]) =>
     [key, value === true || row[key] == null ? row[key] : project(row[key], value.select)]));
 }
-function harness({ esAdmin = true, sedeId = 1, authorized = true, saleRows = sales } = {}) {
+function harness({ esAdmin = true, sedeId = 1, authorized = true, saleRows = sales, movementRows = movements } = {}) {
   const calls = [];
   const tables = {
-    sede: locations, venta: saleRows, cajaMovimiento: movements,
+    sede: locations, venta: saleRows, cajaMovimiento: movementRows,
     inventarioSede: [
       { id: 1, sedeId: 2, costo: 490, estadoActual: "BODEGA", estadoFinanciero: "DEUDA" },
       { id: 2, sedeId: 1, costo: 700, estadoActual: "BODEGA", estadoFinanciero: "DEUDA" },
@@ -103,11 +105,11 @@ function harness({ esAdmin = true, sedeId = 1, authorized = true, saleRows = sal
     "@/lib/prisma": { __esModule: true, default: prisma },
     "next/server": { NextResponse: { json: (body, init) => Response.json(body, init) } },
     "@/app/generated/prisma/client": { Prisma: { JsonNull: null } },
-    "@/lib/auth": { getSessionUser: async () => authorized ? { id: 1, sedeId, rolNombre: esAdmin ? "ADMIN" : "SUPERVISOR", perfilTipo: esAdmin ? "ADMINISTRADOR" : "SUPERVISOR_TIENDA" } : null },
+    "@/lib/auth": { getSessionUser: async () => authorized ? { id: 1, sedeId, rolNombre: esAdmin ? "ADMIN" : "SUPERVISOR", perfilTipo: esAdmin ? "ADMINISTRADOR" : "SUPERVISOR_TIENDA", perfilId: 1 } : null },
     "@/lib/ventas-personal": {}, "@/lib/vendor-profile-schema": {},
     "@/lib/siigo": {}, "@/lib/siigo-attempt": {}, "@/lib/siigo-sales-billing": {},
     "@/lib/financial-access": { requireFinancialAccess: async () => authorized
-      ? { ok: true, esAdmin, user: { id: 1, sedeId } }
+      ? { ok: true, esAdmin, user: { id: 1, sedeId, rolNombre: esAdmin ? "ADMIN" : "SUPERVISOR", perfilTipo: esAdmin ? "ADMINISTRADOR" : "SUPERVISOR_TIENDA", perfilId: 1 } }
       : { ok: false, response: Response.json({ error: "No autorizado" }, { status: 403 }) } },
   };
   return {
@@ -154,6 +156,31 @@ test("dashboard global conserva ingresos y egresos comerciales de todas las sede
   assert.equal(result.detalle.ingresosCaja, 75); assert.equal(result.detalle.egresosCaja, 20);
   assert.equal(result.detalle.ingresosVentas, 4400); assert.equal(result.detalle.egresosVentas, 155);
   assert.equal(result.ingresos, 4475); assert.equal(result.egresos, 175); assert.equal(result.deuda, 1190);
+});
+
+test("los resúmenes comerciales y financieros incluyen Bodega iPhone en global y la excluyen de Bodega principal", async () => {
+  const concepto = load("lib/cash-sede-policy.ts").CONCEPTO_CAJA_IPHONE_ANGIE;
+  const movementRows = [
+    ...movements,
+    movement(100, 9, "INGRESO", 400, undefined, concepto),
+    movement(101, 9, "INGRESO", 200, undefined, "PAGO PRESTAMO ENTRE SEDES"),
+    movement(102, 9, "EGRESO", 50, undefined, "PAGO IPHONE ANGIE"),
+    movement(103, 1, "EGRESO", 400, undefined, "PAGO PRESTAMO ENTRE SEDES"),
+  ];
+  const h = harness({ movementRows });
+  assert.equal((await financial(h)).cajaDisponible, 625);
+  assert.equal((await financial(h, 9)).cajaDisponible, 150);
+  const dashboard = await (await h.dashboard()).json();
+  assert.equal(dashboard.saldo, 625);
+  assert.equal(dashboard.detalle.ingresosCaja, 675);
+  assert.equal(dashboard.detalle.egresosCaja, 470);
+  const scoped = harness({ esAdmin: false, sedeId: 9, movementRows });
+  assert.equal((await (await scoped.dashboard()).json()).saldo, 150);
+  const globalCommercial = await h.commercial({ period: "2026-11" });
+  const principalCommercial = await h.commercial({ period: "2026-11", sedeId: 9 });
+  assert.equal(globalCommercial.caja, 480);
+  assert.equal(principalCommercial.caja, 150);
+  assert.deepEqual(h.tables, h.initial);
 });
 
 test("resumen mensual preserva ventas, utilidad, rankings y financieras mientras pone caja marcada en cero", async () => {

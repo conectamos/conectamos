@@ -38,6 +38,8 @@ function cashForAbono(item) {
 
 function matches(row, where = {}) {
   return Object.entries(where).every(([key, value]) => {
+    if (key === "AND") return (Array.isArray(value) ? value : [value]).every(part => matches(row, part));
+    if (key === "OR") return value.some(part => matches(row, part));
     if (key === "NOT") return !matches(row, value);
     if (value && typeof value === "object") {
       if ("in" in value) return value.in.includes(row[key]);

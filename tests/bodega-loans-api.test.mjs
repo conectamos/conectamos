@@ -86,6 +86,7 @@ function probe(path, options = {}) {
     "@/lib/prisma": { __esModule: true, default: db },
     "@/lib/auth": { getSessionUser: async () => user },
     "@/lib/access-control": access,
+    "@/lib/cash-sede-policy": load("lib/cash-sede-policy.ts"),
     "@/lib/prestamos": helpers,
     "@/lib/bodega-iphone-logistica": { procesarPrestamoIphone: async () => null, NOMBRE_BODEGA_IPHONE: "BODEGA IPHONE" },
     "@/lib/bodega-iphone-data": { obtenerTrasladosIphone: async () => [], obtenerTrasladoIphonePorInventario: async () => null },

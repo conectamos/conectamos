@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
+import { CUENTA_BODEGA_IPHONE, esConceptoCajaIphoneReservado } from "@/lib/cash-sede-policy";
 import {
   puedeAccederModulosOperativos,
   puedeEliminarRegistros,
@@ -8,6 +10,7 @@ import {
 import {
   buildCajaWhere,
   CAJA_MOVIMIENTO_SELECT,
+  datosCuentaCajaMovimiento,
   esMovimientoEditable,
   normalizarConcepto,
   parseCajaPagination,
@@ -33,6 +36,14 @@ export async function GET(req: Request) {
 
     const esAdmin = ["ADMIN", "AUDITOR"].includes(user.rolNombre.toUpperCase());
     const requestUrl = new URL(req.url);
+    const cuenta = requestUrl.searchParams.get("cuenta");
+    const puedeConsultarCajaIphone = puedeGestionarBodegaIphone(user);
+    if (cuenta === CUENTA_BODEGA_IPHONE && !puedeConsultarCajaIphone) {
+      return NextResponse.json({ error: "No tienes acceso a la caja de Bodega iPhone" }, { status: 403 });
+    }
+    if (cuenta && requestUrl.searchParams.has("sedeId")) {
+      return NextResponse.json({ error: "Selecciona una cuenta de caja o una sede" }, { status: 400 });
+    }
     const sedeIdFiltro = parseSedeId(requestUrl.searchParams.get("sedeId"));
     const limit = parseLimit(requestUrl.searchParams.get("limit"));
     const paginado = requestUrl.searchParams.get("paginated") === "1";
@@ -44,6 +55,8 @@ export async function GET(req: Request) {
       esAdmin,
       sedeIdUsuario: user.sedeId,
       sedeIdFiltro,
+      cuenta,
+      incluirCajaIphone: puedeConsultarCajaIphone,
       fechaDesde: requestUrl.searchParams.get("fechaDesde"),
       fechaHasta: requestUrl.searchParams.get("fechaHasta"),
       ...(paginado ? { busqueda: requestUrl.searchParams.get("q") } : {}),
@@ -110,6 +123,7 @@ export async function GET(req: Request) {
       return NextResponse.json({
         movimientos: movimientos.map((movimiento) => ({
           ...movimiento,
+          ...datosCuentaCajaMovimiento(movimiento),
           editable: esMovimientoEditable(movimiento.concepto),
         })),
         resumen: {
@@ -121,6 +135,7 @@ export async function GET(req: Request) {
         ultimoMovimiento: ultimoMovimiento
           ? {
               ...ultimoMovimiento,
+              ...datosCuentaCajaMovimiento(ultimoMovimiento),
               editable: esMovimientoEditable(ultimoMovimiento.concepto),
             }
           : null,
@@ -165,6 +180,7 @@ export async function GET(req: Request) {
       return NextResponse.json({
         movimientos: movimientos.map((movimiento) => ({
           ...movimiento,
+          ...datosCuentaCajaMovimiento(movimiento),
           editable: esMovimientoEditable(movimiento.concepto),
         })),
         resumen: {
@@ -181,6 +197,7 @@ export async function GET(req: Request) {
     return NextResponse.json(
       movimientos.map((movimiento) => ({
         ...movimiento,
+        ...datosCuentaCajaMovimiento(movimiento),
         editable: esMovimientoEditable(movimiento.concepto),
       }))
     );
@@ -241,6 +258,9 @@ export async function PUT(req: Request) {
         { error: "El concepto es obligatorio" },
         { status: 400 }
       );
+    }
+    if (esConceptoCajaIphoneReservado(concepto)) {
+      return NextResponse.json({ error: "Este concepto se registra al aprobar pagos de iPhone Angie" }, { status: 400 });
     }
 
     if (!valor || valor <= 0) {

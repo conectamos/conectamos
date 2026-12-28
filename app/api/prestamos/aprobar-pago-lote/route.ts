@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { CONCEPTO_CAJA_IPHONE_ANGIE } from "@/lib/cash-sede-policy";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { esRolBodega, puedeAccederModulosOperativos } from "@/lib/access-control";
@@ -403,9 +404,11 @@ export async function POST(req: Request) {
       await tx.cajaMovimiento.create({
         data: {
           tipo: "INGRESO",
-          concepto: "PAGO PRESTAMO ENTRE SEDES",
+          concepto: esCobroIphone ? CONCEPTO_CAJA_IPHONE_ANGIE : "PAGO PRESTAMO ENTRE SEDES",
           valor: total,
-          descripcion: `Ingreso por aprobacion de pago en lote desde ${sedeDestinoNombre}. ${contextos.length} equipo(s): ${detalleImeis}`,
+          descripcion: esCobroIphone
+            ? `Ingreso por aprobación de pago a Bodega iPhone desde ${sedeDestinoNombre}. Préstamos #${prestamoIds.join(", #")}. ${contextos.length} equipo(s): ${detalleImeis}`
+            : `Ingreso por aprobacion de pago en lote desde ${sedeDestinoNombre}. ${contextos.length} equipo(s): ${detalleImeis}`,
           sedeId: primerContexto.sedeAcreedoraId,
         },
       });

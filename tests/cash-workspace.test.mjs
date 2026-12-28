@@ -13,8 +13,8 @@ const source = path => readFileSync(join(ROOT, path), 'utf8');
 const apiPath = 'app/api/caja/route.ts';
 const exportPath = 'app/api/caja/export/route.ts';
 const supervisor = { id: 10, nombre: 'Usuario QA', sedeId: 1, sedeNombre: 'SEDE 1', rolNombre: 'SUPERVISOR', perfilTipo: 'SUPERVISOR_TIENDA' };
-const administrator = { ...supervisor, rolNombre: 'ADMIN', perfilTipo: 'ADMINISTRADOR' };
-const auditor = { ...supervisor, rolNombre: 'AUDITOR', perfilTipo: 'AUDITOR' };
+const administrator = { ...supervisor, rolNombre: 'ADMIN', perfilTipo: 'ADMINISTRADOR', perfilId: 10 };
+const auditor = { ...supervisor, rolNombre: 'AUDITOR', perfilTipo: 'AUDITOR', perfilId: 20 };
 
 function load(path, imports = {}, injected = {}, transform = value => value) {
   const output = ts.transpileModule(transform(source(path)), {
@@ -28,6 +28,8 @@ function load(path, imports = {}, injected = {}, transform = value => value) {
   return loadedModule.exports;
 }
 const access = load('lib/access-control.ts');
+const cashPolicy = load('lib/cash-sede-policy.ts');
+const iphoneAccess = load('lib/bodega-iphone-access.ts', { '@/lib/access-control': access, '@/lib/bodega-iphone-domain': {} });
 const salesFinance = load('lib/ventas-financieras.ts');
 const dates = load('lib/ventas-utils.ts', { '@/lib/ventas-financieras': salesFinance });
 const caja = load('lib/caja-movimientos.ts', { '@/lib/ventas-utils': dates, '@/lib/cash-sede-policy': load('lib/cash-sede-policy.ts') });
@@ -136,6 +138,7 @@ function probe(user = supervisor, { data = rows, fail = false } = {}) {
     'next/server': { NextResponse: MockNextResponse },
     '@/lib/prisma': { __esModule: true, default: database },
     '@/lib/auth': { getSessionUser: async () => user }, '@/lib/access-control': access, '@/lib/caja-movimientos': caja,
+    '@/lib/cash-sede-policy': cashPolicy, '@/lib/bodega-iphone-access': iphoneAccess,
     exceljs: { __esModule: true, default: ExcelJS },
   };
   return { ...load(apiPath, imports), exportGET: load(exportPath, imports).GET, registerPOST: load('app/api/caja/registrar/route.ts', imports).POST, calls, mutations };
@@ -425,6 +428,57 @@ test('registro de movimiento conserva sede forzada para supervisor y precisión 
   }
 });
 
+test('Caja iPhone conserva una cuenta lógica, Excel, movimientos históricos y permisos', async () => {
+  const { CONCEPTO_CAJA_IPHONE_ANGIE: marca, CUENTA_BODEGA_IPHONE: cuenta } = cashPolicy;
+  const bodega = { nombre: 'BODEGA PRINCIPAL', soloInventarioPorCobrar: false };
+  const ingresoIphone = { ...movement, id: 91, sedeId: 9, sede: bodega, concepto: marca, valor: '400' };
+  const ingresoPrincipal = { ...ingresoIphone, id: 92, concepto: 'PAGO PRESTAMO ENTRE SEDES', valor: '200' };
+  const historico = { ...ingresoIphone, id: 93, tipo: 'EGRESO', concepto: 'PAGO IPHONE ANGIE', valor: '50' };
+  const egresoSede = { ...movement, id: 94, tipo: 'EGRESO', concepto: 'PAGO PRESTAMO ENTRE SEDES', valor: '400' };
+  const fixture = [ingresoIphone, ingresoPrincipal, historico, egresoSede];
+  const instance = probe(administrator, { data: fixture });
+  const global = (await get(instance, 'paginated=1')).body;
+  assert.equal(global.total, 4);
+  assert.equal(global.resumen.totalIngresos, 600);
+  assert.equal(global.resumen.totalEgresos, 450);
+  const tag = global.movimientos.find(row => row.id === 91);
+  assert.equal(tag.sedeId, 9);
+  assert.equal(tag.sede.nombre, 'BODEGA PRINCIPAL');
+  assert.equal(tag.cuentaCajaNombre, 'Bodega iPhone');
+  assert.equal(tag.cuentaCaja, cuenta);
+  assert.equal(tag.editable, false);
+  const old = global.movimientos.find(row => row.id === 93);
+  assert.equal(old.cuentaCajaNombre, undefined);
+  assert.equal(old.editable, true);
+  const principal = (await get(instance, 'paginated=1&sedeId=9')).body;
+  assert.deepEqual(principal.movimientos.map(row => row.id), [93, 92]);
+  assert.equal(principal.resumen.saldo, 150);
+  const logical = (await get(instance, `paginated=1&cuenta=${cuenta}`)).body;
+  assert.deepEqual(logical.movimientos.map(row => row.id), [91]);
+  assert.equal(logical.resumen.saldo, 400);
+  const { sheet, summary } = await workbook(instance, `cuenta=${cuenta}`);
+  assert.equal(summary.getCell('B4').value, 'Bodega iPhone');
+  assert.equal(summary.getCell('B7').value, 400);
+  assert.equal(sheet.getCell('C2').value, 'Bodega iPhone');
+  assert.equal(sheet.getCell('E2').value, marca);
+  const found = (await get(instance, 'paginated=1&q=Bodega%20iPhone')).body;
+  assert.deepEqual(found.movimientos.map(row => row.id), [91]);
+  for (const user of [supervisor, { ...administrator, perfilTipo: 'SUPERVISOR_TIENDA' }]) {
+    const scoped = probe(user, { data: fixture });
+    assert.equal((await get(scoped, `cuenta=${cuenta}`)).response.status, 403);
+    assert.equal((await scoped.exportGET(new Request(`http://qa.local/api/caja/export?cuenta=${cuenta}`))).status, 403);
+    assert.ok(!((await get(scoped, 'paginated=1')).body.movimientos.some(row => row.id === 91)));
+  }
+  assert.equal((await get(instance, `cuenta=${cuenta}&sedeId=9`)).response.status, 400);
+  assert.equal((await instance.exportGET(new Request(`http://qa.local/api/caja/export?cuenta=${cuenta}&sedeId=9`))).status, 400);
+  assert.equal((await get(instance, 'cuenta=desconocida')).response.status, 400);
+  assert.equal((await get(probe(auditor, { data: fixture }), `paginated=1&cuenta=${cuenta}`)).body.total, 1);
+  const registrar = new Request('http://qa.local/api/caja/registrar', { method: 'POST', body: JSON.stringify({ ...editBody, concepto: ` ${marca.toLowerCase()} ` }) });
+  assert.equal((await instance.registerPOST(registrar)).status, 400);
+  assert.equal((await instance.PUT(editRequest({ ...editBody, concepto: marca }, '93'))).status, 400);
+  assert.deepEqual(instance.mutations, []);
+});
+
 const jsx = require('react/jsx-runtime');
 const css = { __esModule: true, default: new Proxy({}, { get: (_target, name) => String(name) }) };
 const nullComponent = { __esModule: true, default: () => null };
@@ -434,7 +488,7 @@ const uiData = {
   resumen: { totalIngresos: 4819431650.87, totalEgresos: 5783649374.75, saldo: -964217723.88, totalMovimientos: 36 },
   ultimoMovimiento: { ...uiRow, id: 1000, concepto: 'Último real fuera de página QA' }, total: 36, page: 1, pageSize: 10, totalPages: 4,
 };
-function workspaceProbe({ initial = {}, fetchImpl } = {}) {
+function workspaceProbe({ initial = {}, fetchImpl, search = '' } = {}) {
   const path = 'app/caja/page.tsx';
   const text = source(path); const ast = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const component = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.modifiers?.some(entry => entry.kind === ts.SyntaxKind.DefaultKeyword));
@@ -459,6 +513,8 @@ function workspaceProbe({ initial = {}, fetchImpl } = {}) {
     './cash.module.css': css,
     'next/link': { __esModule: true, default: props => jsx.jsx('a', { href: props.href, className: props.className, 'aria-current': props['aria-current'], 'aria-label': props['aria-label'], children: props.children }) },
     'next/image': { __esModule: true, default: props => jsx.jsx('img', props) },
+    'next/navigation': { useSearchParams: () => new URLSearchParams(search) },
+    '@/lib/cash-sede-policy': cashPolicy, '@/lib/bodega-iphone-access': iphoneAccess,
     '@/app/dashboard/_components/dashboard-icon': nullComponent,
     '@/app/ventas/_components/sales-dashboard-parts': { SalesProfile: props => jsx.jsx('div', { 'data-profile': true, children: `${props.name} ${props.role}` }) },
     '@/lib/use-live-refresh': { useLiveRefresh() {} },
@@ -495,6 +551,30 @@ function textOf(node) {
   return textOf(node.props?.children);
 }
 function control(tree, predicate) { const found = elements(tree).find(predicate); assert.ok(found, 'Control esperado no encontrado'); return found; }
+
+test('Caja iPhone abre con enlace directo, aplica cuenta virtual a consulta y Excel, y no permite registro manual', async () => {
+  const cuenta = cashPolicy.CUENTA_BODEGA_IPHONE;
+  const row = { ...uiRow, editable: false, concepto: cashPolicy.CONCEPTO_CAJA_IPHONE_ANGIE, cuentaCaja: cuenta, cuentaCajaNombre: 'Bodega iPhone', sedeId: 9, sede: { nombre: 'BODEGA PRINCIPAL' } };
+  const response = { ...uiData, movimientos: [row], ultimoMovimiento: row, total: 1 };
+  const instance = workspaceProbe({ search: `cuenta=${cuenta}`, initial: { data: response }, fetchImpl: async () => ({ ok: true, data: response }) });
+  assert.equal(instance.state.sedeFiltroId, cuenta);
+  const tree = instance.render().tree;
+  assert.ok(textOf(tree).includes('Caja de Bodega iPhone'));
+  assert.ok(elements(tree).some(node => node.type === 'option' && node.props.value === cuenta && textOf(node) === 'Bodega iPhone'));
+  assert.ok(elements(tree).some(node => node.type === 'td' && textOf(node) === 'Bodega iPhone'));
+  assert.ok(!elements(tree).some(node => node.type === 'a' && ['/caja/gestion', '/caja/arqueo'].includes(node.props.href)));
+  await instance.view.cargarCaja();
+  instance.render();
+  await instance.view.exportarExcel();
+  for (const request of instance.calls.filter(call => call.url.startsWith('/api/caja'))) {
+    const params = new URL(request.url, 'http://qa.local').searchParams;
+    assert.equal(params.get('cuenta'), cuenta);
+    assert.equal(params.has('sedeId'), false);
+  }
+  const restricted = workspaceProbe({ search: `cuenta=${cuenta}`, initial: { user: supervisor } });
+  assert.ok(!elements(restricted.render().tree).some(node => node.type === 'option' && node.props.value === cuenta));
+  assert.equal(restricted.view.construirParametrosCaja().has('cuenta'), false);
+});
 
 test('interfaz conserva las ocho columnas, rutas, perfil real y edición según rol', () => {
   for (const user of [administrator, auditor, supervisor]) {

@@ -159,10 +159,10 @@ function apiScopeProbe(user) {
   };
   const dates = loadPure("lib/ventas-utils.ts");
   const access = loadPure("lib/access-control.ts");
-  new Function("module", "exports", "getSessionUser", "puedeAccederModulosOperativos", "prisma", "NextResponse", "whereCajaOperativa", ...Object.keys(dates), compile(executable))(
+  new Function("module", "exports", "getSessionUser", "puedeAccederModulosOperativos", "prisma", "NextResponse", "whereCajaOperativa", "whereCajaMovimientoOperativa", "puedeGestionarBodegaIphone", ...Object.keys(dates), compile(executable))(
     loaded, loaded.exports, async () => user, access.puedeAccederModulosOperativos,
     { sede: { findUnique: async args => { reads.push(args); return sedes.find(sede => sede.id === args.where.id) || null; } } },
-    { json: (body, options) => Response.json(body, options) }, loadPure("lib/cash-sede-policy.ts").whereCajaOperativa, ...Object.values(dates),
+    { json: (body, options) => Response.json(body, options) }, loadPure("lib/cash-sede-policy.ts").whereCajaOperativa, loadPure("lib/cash-sede-policy.ts").whereCajaMovimientoOperativa, () => false, ...Object.values(dates),
   );
   return { reads, get: async params => loaded.exports.GET(new Request(`http://qa.local/api/caja/cierre-dia?${params}`)) };
 }

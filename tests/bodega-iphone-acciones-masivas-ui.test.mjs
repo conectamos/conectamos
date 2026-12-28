@@ -16,12 +16,12 @@ function load(file, imports = {}, globals = {}) {
   const output = ts.transpileModule(readFileSync(join(root, file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText;
-  const module = { exports: {} };
+  const testModule = { exports: {} };
   new Function('require', 'module', 'exports', ...Object.keys(globals), output)(name => {
     assert.ok(name in imports, 'Dependencia inesperada: ' + name);
     return imports[name];
-  }, module, module.exports, ...Object.values(globals));
-  return module.exports;
+  }, testModule, testModule.exports, ...Object.values(globals));
+  return testModule.exports;
 }
 
 const dates = { shiftDateKey: date => date, normalizeDateKey: date => date };
@@ -96,11 +96,11 @@ function enterMoney(field, value, inputType = 'insertFromPaste') {
   return validity.at(-1);
 }
 
-function probe(type, action, items = fixtures, historyEvents = null) {
-  const calls = [], closed = [], success = [], states = [], refs = [], exports = [];
+function probe(type, action, items = fixtures, historyEvents = null, cashResponses = null) {
+  const calls = [], cashCalls = [], closed = [], success = [], states = [], refs = [], exports = [], effects = [];
   const data = { items, hoy: '2026-12-26', sedes: [{ id: 2, nombre: 'SEDE 1' }, { id: 3, nombre: 'SEDE 2' }], proveedores: [{ id: 5, nombre: 'Proveedor QA' }] };
   if (type === 'workspace') states[0] = { data };
-  let cursor = 0, refCursor = 0, idCursor = 0;
+  let cursor = 0, refCursor = 0, idCursor = 0, effectCursor = 0;
   let historyLoaded = false;
   const react = {
     useState(initial) {
@@ -110,6 +110,15 @@ function probe(type, action, items = fixtures, historyEvents = null) {
     },
     useRef(value) { return refs[refCursor++] ??= { current: value }; },
     useEffect(effect, dependencies) {
+      if (type === 'workspace' && cashResponses) {
+        const index = effectCursor++;
+        const previous = effects[index];
+        if (!previous || !dependencies.every((value, i) => Object.is(value, previous.dependencies[i]))) {
+          previous?.cleanup?.();
+          effects[index] = { dependencies, cleanup: effect() };
+        }
+        return;
+      }
       if (historyEvents && dependencies?.length && !historyLoaded) {
         historyLoaded = true;
         effect();
@@ -120,6 +129,11 @@ function probe(type, action, items = fixtures, historyEvents = null) {
   const view = load(folder + 'warehouse-view.ts', { '@/lib/bodega-iphone-domain': domain, '@/lib/credit-date-utils': dates }, {
     fetch: async (url, options) => {
       if (historyEvents && url.includes('?historial=')) return Response.json({ eventos: historyEvents });
+      if (cashResponses && url.endsWith('?caja=1')) {
+        const response = cashResponses[cashCalls.length];
+        cashCalls.push({ url, options });
+        return Response.json(response.body, { status: response.status ?? 200 });
+      }
       if (options?.method !== 'POST') return Response.json(data);
       const body = JSON.parse(options.body);
       calls.push({ url, body });
@@ -129,6 +143,7 @@ function probe(type, action, items = fixtures, historyEvents = null) {
   view.exportInventory = async records => { exports.push(records.map(record => record.imei)); };
   const imports = {
     react, 'react/jsx-runtime': jsx, '@/lib/bodega-iphone-domain': domain,
+    'next/link': { __esModule: true, default: props => jsx.jsx('a', props) },
     '@/lib/monthly-reports-view': formatting,
     '@/app/dashboard/_components/dashboard-icon': { __esModule: true, default: () => null },
     './warehouse.module.css': css, './warehouse-view': view,
@@ -145,9 +160,9 @@ function probe(type, action, items = fixtures, historyEvents = null) {
     FormData: class { constructor(form) { this.values = form.values; } get(name) { return this.values[name] ?? null; } },
   }).default;
   return {
-    calls, closed, success, exports,
+    calls, cashCalls, closed, success, exports,
     render() {
-      cursor = refCursor = idCursor = 0;
+      cursor = refCursor = idCursor = effectCursor = 0;
       return resolve(component({ action, ...data, today: data.hoy, onProveedoresChange() {}, onClose: () => closed.push(true), onSuccess: value => success.push(value) }));
     },
     select(items) {
@@ -168,6 +183,57 @@ function probe(type, action, items = fixtures, historyEvents = null) {
     },
   };
 }
+
+test('la caja de Bodega iPhone consulta los ingresos reales y permite actualizarlos sin afectar el inventario', async () => {
+  const cash = {
+    ingresos: 7850000.5, cantidad: 42,
+    movimientos: [
+      { id: 91, fecha: '2027-01-03T15:30:00.000Z', valor: 1700000, descripcion: 'SEDE 2 · 2 equipos · Solicitudes 101, 102' },
+      { id: 90, fecha: '2027-01-02T23:12:00.000Z', valor: 950000.5, descripcion: 'SEDE 3 · 1 equipo · Préstamo 99' },
+    ],
+  };
+  const warehouse = probe('workspace', undefined, fixtures, null, [
+    { body: { caja: cash } },
+    { status: 503, body: { error: 'No se pudo consultar la caja.' } },
+    { body: { caja: { ingresos: 0, cantidad: 0, movimientos: [] } } },
+  ]);
+  const cashPanel = tree => control(tree, node => node.type === 'section' && node.props['aria-labelledby'] === 'iphone-cash-title');
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  assert.match(normalizedText(cashPanel(warehouse.render())), /Consultando ingresos de Bodega iPhone/);
+  await settle();
+  let tree = warehouse.render();
+  let panel = cashPanel(tree);
+  assert.match(normalizedText(panel), /Ingresos acumulados \$ 7\.850\.000,50/);
+  assert.match(normalizedText(panel), /Movimientos de ingreso 42/);
+  assert.match(normalizedText(panel), /Últimos movimientos 2 de 42/);
+  assert.match(normalizedText(panel), /SEDE 2 · 2 equipos · Solicitudes 101, 102/);
+  assert.match(normalizedText(panel), /\$ 950\.000,50/);
+  const times = elements(panel).filter(node => node.type === 'time');
+  assert.equal(times[0].props.dateTime, cash.movimientos[0].fecha);
+  assert.ok(normalizedText(times[0]).includes(formatting.formatoFechaHora(cash.movimientos[0].fecha)));
+  assert.equal(control(panel, node => node.type === 'a' && normalizedText(node) === 'Ver movimientos').props.href, '/caja?cuenta=BODEGA_IPHONE');
+  assert.equal(warehouse.cashCalls[0].url, '/api/bodega-iphone?caja=1');
+  assert.equal(warehouse.cashCalls[0].options.cache, 'no-store');
+  assert.equal(button(tree, 'Ingresar equipos').props.disabled, false);
+
+  button(panel, 'Actualizar caja').props.onClick();
+  assert.match(normalizedText(cashPanel(warehouse.render())), /Consultando ingresos/);
+  await settle();
+  tree = warehouse.render();
+  panel = cashPanel(tree);
+  assert.match(normalizedText(panel), /No se pudo consultar la caja\./);
+  assert.doesNotMatch(normalizedText(panel), /Ingresos acumulados/);
+  assert.equal(button(tree, 'Ingresar equipos').props.disabled, false);
+
+  button(panel, 'Actualizar caja').props.onClick();
+  warehouse.render();
+  await settle();
+  panel = cashPanel(warehouse.render());
+  assert.match(normalizedText(panel), /Ingresos acumulados \$ 0/);
+  assert.match(normalizedText(panel), /Todavía no hay ingresos registrados/);
+  assert.equal(warehouse.cashCalls.length, 3);
+  assert.deepEqual(warehouse.calls, []);
+});
 
 test('la selección muestra las tres acciones masivas y comprueba todos los equipos', () => {
   const warehouse = probe('workspace');

@@ -110,6 +110,24 @@
   box-shadow: 0 8px 24px #0f172a08;
 }
 
+.cashSection { display: grid; gap: 16px; padding: 18px; scroll-margin-top: 24px; }
+.cashHeader { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.cashHeader .headerActions { flex-shrink: 0; }
+.cashMetrics { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); margin: 0; padding: 12px 0; border-radius: 10px; background: #f4f6f8; }
+.cashMetrics > div { min-width: 0; padding: 0 16px; }
+.cashMetrics > div + div { border-left: 1px solid #dbe2ea; }
+.cashMetrics dt { color: var(--muted); font-size: 13px; }
+.cashMetrics dd { margin: 4px 0 0; font-size: clamp(20px, 2.2vw, 30px); font-weight: 800; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cashMetrics .cashTotal { color: #065f46; }
+.cashEmpty { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.cashLedger { min-width: 0; }
+.cashLedger summary { min-height: 44px; padding: 10px 0; font-size: 14px; font-weight: 750; cursor: pointer; }
+.cashLedger summary span { margin-left: 8px; color: var(--muted); font-weight: 500; }
+.cashLedger ul { display: grid; list-style: none; margin: 0; padding: 0; }
+.cashLedger li { display: grid; grid-template-columns: minmax(120px, .85fr) minmax(0, 2fr) minmax(110px, auto); gap: 8px 16px; align-items: start; padding: 12px 0; border-top: 1px solid var(--line); line-height: 1.45; font-size: 13px; overflow-wrap: anywhere; }
+.cashLedger time { color: var(--muted); }
+.cashLedger strong { text-align: right; font-variant-numeric: tabular-nums; color: #065f46; }
+
 .listHeader, .state { padding: 18px; }
 .state { display: grid; gap: 12px; justify-items: start; }
 .notice:empty { display: none; }
@@ -325,6 +343,13 @@
   .listHeader, .filterPanel, .selection { padding-inline: 12px; }
   .form, .dialogHeader { padding-inline: 12px; }
   .pagination { flex-wrap: wrap; padding-inline: 12px; }
+  .cashSection { padding: 14px 12px; }
+  .cashHeader .headerActions { flex-shrink: 1; }
+  .cashMetrics { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .cashMetrics > div + div { border-left: 0; border-top: 1px solid #dbe2ea; padding-top: 12px; }
+  .cashLedger li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .cashLedger li > span { grid-column: 1 / -1; grid-row: 2; }
+  .cashLedger li > strong { grid-column: 2; grid-row: 1; }
 }
 
 @media (max-width: 345px) {
