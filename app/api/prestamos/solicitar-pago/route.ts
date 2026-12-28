@@ -12,6 +12,7 @@ import {
   etiquetaSedeAcreedora,
   esDeudaEntreSedes,
   esEstadoDeuda,
+  SolicitudPagoPrestamoModificadoError,
 } from "@/lib/prestamos";
 
 export async function POST(req: Request) {
@@ -150,13 +151,20 @@ export async function POST(req: Request) {
       };
       if (trasladoIphone) {
         await bloquearInventariosParaCobroIphone(tx, [equipoDestino.id]);
-        const cambio = await tx.prestamoSede.updateMany({
-          where: { id: prestamo.id, estado: "APROBADO" },
-          data,
-        });
-        if (cambio.count !== 1) throw new CobroSedeIphoneModificadoError();
-      } else {
-        await tx.prestamoSede.update({ where: { id: prestamo.id }, data });
+      }
+      const cambio = await tx.prestamoSede.updateMany({
+        where: {
+          id: prestamo.id,
+          estado: "APROBADO",
+          sedeOrigenId: prestamo.sedeOrigenId,
+          sedeDestinoId: prestamo.sedeDestinoId,
+          costo: prestamo.costo,
+        },
+        data,
+      });
+      if (cambio.count !== 1) {
+        if (trasladoIphone) throw new CobroSedeIphoneModificadoError();
+        throw new SolicitudPagoPrestamoModificadoError();
       }
 
       const movimientoPendiente = await tx.movimientoCajaSede.findFirst({
@@ -218,7 +226,7 @@ export async function POST(req: Request) {
       valorSolicitado: prestamo.costo,
     });
   } catch (error) {
-    if (error instanceof CobroSedeIphoneModificadoError) {
+    if (error instanceof CobroSedeIphoneModificadoError || error instanceof SolicitudPagoPrestamoModificadoError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
     console.error("ERROR SOLICITAR PAGO PRESTAMO:", error);

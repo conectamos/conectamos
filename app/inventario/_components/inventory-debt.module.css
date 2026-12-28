@@ -357,6 +357,16 @@
   color: #fff;
 }
 
+.interSitePayButton:not(:disabled) {
+  border-color: #e30613;
+  background: #e30613;
+}
+
+.interSitePayButton:hover:not(:disabled) {
+  border-color: #b90510;
+  background: #b90510;
+}
+
 .payButton:hover:not(:disabled) {
   border-color: #e30613;
   background: #e30613;

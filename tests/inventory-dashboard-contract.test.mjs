@@ -112,6 +112,8 @@ function pageProbe(initialState = {}, responses = {}, exportOptions = {}) {
     "itemsDeudaBase", "itemsDeudaFiltrados", "itemsVista", "totalSeleccionDeuda", "acreedoresPago", "paginaSeleccionada",
     "alternarSeleccionPagina", "cambiarPagina", "cambiarFilasPorPagina", "limpiarFiltros", "limpiarGrupo",
     "exportarSeleccionExcel", "exportacionDeshabilitada", "seleccionExportable",
+    "puedeSolicitarPagoEntreSedes", "itemsSeleccionadosPagoEntreSedes", "totalSeleccionPagoEntreSedes",
+    "solicitudesPendientesEntreSedes", "abrirPagoEntreSedes", "ejecutarPagoEntreSedes", "confirmacionPagoEntreSedesValida",
   ].filter((name) => declaredNames.includes(name));
   const returnStatement = page.body.statements.find((node) => ts.isReturnStatement(node));
   assert.ok(returnStatement);
@@ -525,6 +527,143 @@ test("operaciones conservan resultado y bloqueos parciales tras recargar inventa
   const changed = pageProbe();
   await changed.view.cambiarEstado(items[0], "PENDIENTE");
   assert.match(changed.state.mensaje, /Estado actualizado a PENDIENTE/);
+});
+
+const deudaEntreSedesFixture = (id, cost, prestamoEstado = "APROBADO") => ({
+  ...items[0], id, imei: String(100_000 + id).padStart(15, "0"), referencia: `Equipo vendido ${id}`,
+  estadoActual: "VENDIDO", estadoFinanciero: "DEUDA", origen: "PRESTAMO", deboA: "SEDE 2",
+  acreedorId: 102, acreedorNombre: "SEDE 2", costo: cost + 100, deudaPendiente: cost + 100,
+  prestamoEntrantePago: { id: 10_000 + id, estado: prestamoEstado, costo: cost, sedeOrigenId: 2, sedeDestinoId: 1 },
+});
+
+test("deudas por acreedor permiten solicitar un lote de equipos vendidos y preservan el pago a proveedores", { skip: baselineMode }, async () => {
+  const primera = deudaEntreSedesFixture(101, 800_000);
+  const segunda = deudaEntreSedesFixture(102, 1_130_000);
+  const pendiente = deudaEntreSedesFixture(103, 500_000, "PAGO_PENDIENTE_APROBACION");
+  const sinPrestamo = { ...deudaEntreSedesFixture(104, 620_000), prestamoEntrantePago: null };
+  const proveedor = { ...items[0], id: 105 };
+  const stock = [primera, segunda, pendiente, sinPrestamo, proveedor];
+  const enviados = [];
+  const contextos = [];
+  const probe = pageProbe({
+    pestana: "deudas", items: stock, idsSeleccionados: stock.map(item => item.id),
+  }, {
+    "/api/prestamos/solicitar-pago-lote": (_url, options) => {
+      const body = JSON.parse(options.body);
+      enviados.push(...body.prestamoIds);
+      contextos.push(...body.contextosInventario);
+      return { ok: true, data: { ok: true } };
+    },
+    "/api/inventario": () => ({
+      ok: true, data: stock.map(item => enviados.includes(item.prestamoEntrantePago?.id)
+        ? { ...item, prestamoEntrantePago: { ...item.prestamoEntrantePago, estado: "PAGO_PENDIENTE_APROBACION" } }
+        : item),
+    }),
+  });
+  let { tree, view } = probe.render();
+  assert.deepEqual(view.itemsSeleccionadosPagoEntreSedes.map(item => item.id), [101, 102]);
+  assert.equal(view.totalSeleccionPagoEntreSedes, 1_930_000);
+  assert.equal(view.solicitudesPendientesEntreSedes, 1);
+  const bar = componentProps(tree, inventoryDebtParts.DebtSelectionBar);
+  assert.equal(bar.interSitePayDisabled, false);
+  assert.equal(bar.payDisabled, false);
+  assert.equal(bar.hideProviderPayment, false);
+  assert.match(textOf(tree), /2 equipos aptos para solicitar pago entre sedes/);
+  assert.match(textOf(tree), /1 con pago pendiente de aprobación/);
+  assert.match(textOf(tree), /1 sin préstamo o permiso de pago disponible/);
+  bar.onRequestInterSitePayment();
+  assert.deepEqual(enviados, []);
+  const dialog = elements(probe.render().tree).find(node => node?.props?.["aria-labelledby"] === "inter-site-payment-title");
+  assert.ok(dialog);
+  const confirmationText = textOf(dialog);
+  assert.match(confirmationText, /2 equipos por un total de.*1\.930\.000/);
+  assert.match(confirmationText, /pendiente de aprobación por la sede acreedora/);
+  assert.ok(confirmationText.includes(primera.referencia) && confirmationText.includes(segunda.imei));
+  assert.ok(confirmationText.includes("Acreedor: SEDE 2"));
+  assert.ok(!confirmationText.includes(pendiente.referencia));
+  await elements(dialog).find(node => node?.type === "button" && textOf(node) === "Confirmar solicitud").props.onClick();
+  assert.deepEqual(enviados, [primera.prestamoEntrantePago.id, segunda.prestamoEntrantePago.id]);
+  assert.deepEqual(contextos, [primera, segunda].map(item => ({
+    prestamoId: item.prestamoEntrantePago.id, inventarioId: item.id,
+    sedeOrigenId: 2, sedeDestinoId: 1, costo: item.prestamoEntrantePago.costo,
+  })));
+  assert.deepEqual(probe.state.idsSeleccionados, [103, 104, 105]);
+  assert.equal(probe.state.confirmacionPagoEntreSedes, null);
+  assert.match(probe.state.mensaje, /Pendiente de aprobación en Préstamos/);
+  assert.ok(probe.state.items.every(item => item.estadoFinanciero === "DEUDA"));
+  assert.equal(probe.state.items[0].prestamoEntrantePago.estado, "PAGO_PENDIENTE_APROBACION");
+  assert.equal(probe.calls.filter(call => call.name === "fetch" && call.url === "/api/inventario/pagar-deuda").length, 0);
+  ({ view } = probe.render());
+  assert.equal(view.itemsSeleccionadosPagoEntreSedes.length, 0);
+});
+
+test("solicitud individual y masiva entre sedes respeta ámbito, cambios del préstamo y permisos", { skip: baselineMode }, async () => {
+  const first = deudaEntreSedesFixture(101, 800_000);
+  const hidden = { ...deudaEntreSedesFixture(102, 1_200_000), referencia: "Otro equipo" };
+  const pending = deudaEntreSedesFixture(103, 500_000, "PAGO_PENDIENTE_APROBACION");
+  const fixture = { pestana: "deudas", items: [first, hidden, pending], idsSeleccionados: [101, 102], busquedaDeudas: first.referencia };
+  const probe = pageProbe(fixture);
+  assert.deepEqual(probe.view.itemsSeleccionadosPagoEntreSedes.map(item => item.id), [first.id]);
+  const bar = componentProps(probe.render().tree, inventoryDebtParts.DebtSelectionBar);
+  assert.equal(bar.hideProviderPayment, true);
+  const rowAction = probe.view.accionesEquipo(first).find(action => action.key === "pago-sede");
+  assert.equal(rowAction.label, "Solicitar pago entre sedes");
+  assert.equal(rowAction.disabled, false);
+  rowAction.onClick();
+  assert.equal(probe.state.confirmacionPagoEntreSedes.equipos.length, 1);
+  assert.equal(probe.calls.filter(call => call.name === "fetch").length, 0);
+  // A live refresh changes the cost while the user reads the confirmation.
+  probe.state.items = [{ ...first, prestamoEntrantePago: { ...first.prestamoEntrantePago, costo: 900_000 } }, hidden, pending];
+  const dialog = elements(probe.render().tree).find(node => node?.props?.["aria-labelledby"] === "inter-site-payment-title");
+  assert.equal(probe.view.confirmacionPagoEntreSedesValida, false);
+  const confirm = elements(dialog).find(node => node?.type === "button" && textOf(node) === "Confirmar solicitud");
+  assert.equal(confirm.props.disabled, true);
+  await confirm.props.onClick();
+  assert.equal(probe.calls.filter(call => call.name === "fetch").length, 0);
+  const pendingAction = probe.view.accionesEquipo(pending).find(action => action.key === "pago-sede");
+  assert.equal(pendingAction.label, "Pago pendiente de aprobación");
+  assert.equal(pendingAction.disabled, true);
+
+  for (const user of [
+    { ...session, rolNombre: "BODEGA" },
+    { ...session, perfilTipo: "VENDEDOR" },
+    { ...session, rolNombre: "SUPERVISOR", perfilTipo: "SUPERVISOR_TIENDA", sedeId: 2 },
+  ]) {
+    const blocked = pageProbe({ ...fixture, user });
+    assert.equal(blocked.view.puedeSolicitarPagoEntreSedes(first), false);
+    assert.equal(blocked.view.itemsSeleccionadosPagoEntreSedes.length, 0);
+    assert.ok(!blocked.view.accionesEquipo(first).some(action => action.key === "pago-sede"));
+  }
+  const own = pageProbe({ ...fixture, user: { ...session, rolNombre: "SUPERVISOR", perfilTipo: "SUPERVISOR_TIENDA" } });
+  assert.equal(own.view.puedeSolicitarPagoEntreSedes(first), true);
+});
+
+test("un conflicto de solicitud entre sedes conserva la selección y bloquea el reenvío", { skip: baselineMode }, async () => {
+  const first = deudaEntreSedesFixture(101, 800_000);
+  const request = deferred();
+  const probe = pageProbe({ pestana: "deudas", items: [first], idsSeleccionados: [first.id] }, {
+    "/api/prestamos/solicitar-pago-lote": () => request.promise,
+    "/api/inventario": { ok: true, data: [{ ...first, prestamoEntrantePago: { ...first.prestamoEntrantePago, estado: "PAGO_PENDIENTE_APROBACION" } }] },
+  });
+  componentProps(probe.render().tree, inventoryDebtParts.DebtSelectionBar).onRequestInterSitePayment();
+  let dialog = elements(probe.render().tree).find(node => node?.props?.["aria-labelledby"] === "inter-site-payment-title");
+  const confirm = elements(dialog).find(node => node?.type === "button" && textOf(node) === "Confirmar solicitud");
+  const firstClick = confirm.props.onClick();
+  await confirm.props.onClick();
+  assert.equal(probe.calls.filter(call => call.name === "fetch" && call.url === "/api/prestamos/solicitar-pago-lote").length, 1);
+  assert.deepEqual(JSON.parse(probe.calls.find(call => call.name === "fetch" && call.url === "/api/prestamos/solicitar-pago-lote").options.body), {
+    prestamoIds: [first.prestamoEntrantePago.id],
+    contextosInventario: [{ prestamoId: first.prestamoEntrantePago.id, inventarioId: first.id, sedeOrigenId: 2, sedeDestinoId: 1, costo: 800_000 }],
+  });
+  request.resolve({ ok: false, data: { error: "El préstamo cambió de estado." } });
+  await firstClick;
+  dialog = elements(probe.render().tree).find(node => node?.props?.["aria-labelledby"] === "inter-site-payment-title");
+  assert.ok(dialog);
+  assert.match(textOf(dialog), /El préstamo cambió de estado/);
+  assert.deepEqual(probe.state.idsSeleccionados, [first.id]);
+  assert.equal(probe.view.confirmacionPagoEntreSedesValida, false);
+  assert.equal(elements(dialog).find(node => node?.type === "button" && textOf(node) === "Confirmar solicitud").props.disabled, true);
+  assert.equal(probe.state.items[0].estadoFinanciero, "DEUDA");
 });
 
 test("fila real conserva IMEI textual, datos adicionales, factura, destino y callbacks de operación", { skip: baselineMode }, () => {

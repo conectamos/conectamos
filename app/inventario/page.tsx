@@ -1,6 +1,6 @@
 "use client";
 
-import { puedeAccederCierre } from "@/lib/access-control";
+import { esRolBodega, puedeAccederCierre, puedeAccederModulosOperativos } from "@/lib/access-control";
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -55,6 +55,29 @@ type InventarioItem = {
     prestamoId: number;
     estado: string;
   } | null;
+  prestamoEntrantePago?: {
+    id: number;
+    estado: string;
+    costo: number;
+    sedeOrigenId: number;
+    sedeDestinoId: number;
+  } | null;
+};
+
+type ConfirmacionPagoEntreSedes = {
+  usuarioId: number;
+  consultaScope: string;
+  equipos: Array<{
+    inventarioId: number;
+    prestamoId: number;
+    sedeOrigenId: number;
+    sedeDestinoId: number;
+    referencia: string;
+    imei: string;
+    acreedor: string;
+    sede: string;
+    costo: number;
+  }>;
 };
 
 type SessionUser = {
@@ -241,15 +264,18 @@ export default function InventarioPage() {
 
   const [mostrarModalPago, setMostrarModalPago] = useState(false);
   const [mostrarModalPagoMasivo, setMostrarModalPagoMasivo] = useState(false);
+  const [confirmacionPagoEntreSedes, setConfirmacionPagoEntreSedes] = useState<ConfirmacionPagoEntreSedes | null>(null);
+  const [errorPagoEntreSedes, setErrorPagoEntreSedes] = useState("");
+  const solicitudPagoEntreSedesEnCurso = useRef(false);
   const pagoMasivoDialog = useRef<HTMLDivElement>(null);
   const [itemPago, setItemPago] = useState<InventarioItem | null>(null);
   const [idsSeleccionados, setIdsSeleccionados] = useState<number[]>([]);
   useEffect(() => {
-    if (!mostrarModalPagoMasivo || !pagoMasivoDialog.current) return;
+    if ((!mostrarModalPagoMasivo && !confirmacionPagoEntreSedes) || !pagoMasivoDialog.current) return;
     const previousFocus = document.activeElement;
     pagoMasivoDialog.current.querySelector<HTMLButtonElement>("button[data-cancel-payment]")?.focus();
     return () => { if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus(); };
-  }, [mostrarModalPagoMasivo]);
+  }, [mostrarModalPagoMasivo, confirmacionPagoEntreSedes]);
   const [mostrarModalFacturaStand, setMostrarModalFacturaStand] = useState(false);
   const [facturaStandResultado, setFacturaStandResultado] =
     useState<FacturaStandResultado | null>(null);
@@ -275,8 +301,10 @@ export default function InventarioPage() {
 
   const rolActual = String(user?.rolNombre || "").toUpperCase();
   const esAdmin = ["ADMIN", "AUDITOR"].includes(rolActual);
+  const puedeGestionarPagoEntreSedes = Boolean(user && !esRolBodega(user.rolNombre) && puedeAccederModulosOperativos(user.perfilTipo));
   const puedeEliminar = rolActual === "ADMIN";
   const consultaScope = esAdmin ? `admin:${sedeFiltroId}` : `sede:${user?.sedeId ?? ""}`;
+  const vistaDisponible = inventarioCargado && consultaCargada === consultaScope;
 
   const cargarUsuario = useCallback(async () => {
     try {
@@ -951,6 +979,20 @@ export default function InventarioPage() {
     return deudaProveedor && estadoPermitePagoProveedor;
   };
 
+  const tieneDeudaEntreSedes = (item: InventarioItem) =>
+    String(item.estadoFinanciero || "").trim().toUpperCase() === "DEUDA" && esDeudaEntreSedes(item.deboA);
+
+  const puedeSolicitarPagoEntreSedes = (item: InventarioItem) => {
+    const prestamo = item.prestamoEntrantePago;
+    return Boolean(
+      user && puedeGestionarPagoEntreSedes && tieneDeudaEntreSedes(item) &&
+      prestamo && prestamo.estado === "APROBADO" &&
+      prestamo.sedeDestinoId === item.sedeId &&
+      Number.isFinite(prestamo.costo) && prestamo.costo > 0 &&
+      (esAdmin || user.sedeId === item.sedeId)
+    );
+  };
+
   const puedeRegistrarCambioEquipo = (item: InventarioItem) => {
     if (!esAdmin) return false;
 
@@ -984,6 +1026,30 @@ export default function InventarioPage() {
   const itemsSeleccionadosParaPago = useMemo(
     () => itemsSeleccionados.filter((item) => puedePagarDeuda(item)),
     [itemsSeleccionados]
+  );
+
+  const seleccionDeudasEntreSedes = itemsVista.filter(
+    (item) => idsSeleccionados.includes(item.id) && tieneDeudaEntreSedes(item)
+  );
+  const itemsSeleccionadosPagoEntreSedes = seleccionDeudasEntreSedes.filter(puedeSolicitarPagoEntreSedes);
+  const solicitudesPendientesEntreSedes = seleccionDeudasEntreSedes.filter(
+    (item) => item.prestamoEntrantePago?.estado === "PAGO_PENDIENTE_APROBACION"
+  ).length;
+  const totalSeleccionPagoEntreSedes = itemsSeleccionadosPagoEntreSedes.reduce(
+    (total, item) => total + Number(item.prestamoEntrantePago?.costo || 0), 0
+  );
+  const confirmacionPagoEntreSedesValida = Boolean(
+    confirmacionPagoEntreSedes && user && vistaDisponible && !cargandoInventario &&
+    pestana === "deudas" && confirmacionPagoEntreSedes.usuarioId === user.id &&
+    confirmacionPagoEntreSedes.consultaScope === consultaScope &&
+    confirmacionPagoEntreSedes.equipos.every((equipo) =>
+      itemsVista.some((item) => item.id === equipo.inventarioId &&
+        puedeSolicitarPagoEntreSedes(item) && item.prestamoEntrantePago?.id === equipo.prestamoId &&
+        item.prestamoEntrantePago.sedeOrigenId === equipo.sedeOrigenId &&
+        item.prestamoEntrantePago.sedeDestinoId === equipo.sedeDestinoId &&
+        identidadAcreedor(item).name === equipo.acreedor &&
+        Number(item.prestamoEntrantePago.costo) === equipo.costo)
+    )
   );
 
   const itemsSeleccionadosParaPendiente = useMemo(
@@ -1099,7 +1165,74 @@ export default function InventarioPage() {
     setSedeDestinoId("");
     setMostrarModalPrestamoMasivo(false);
     setMostrarModalPagoMasivo(false);
+    setConfirmacionPagoEntreSedes(null);
     setMostrarModalFacturaStand(false);
+  };
+
+  const abrirPagoEntreSedes = (seleccion: InventarioItem[]) => {
+    if (!user || cargando || cargandoInventario || !vistaDisponible || pestana !== "deudas") return;
+    const ids = new Set(seleccion.map((item) => item.id));
+    const equipos = itemsVista.filter((item) => ids.has(item.id) && puedeSolicitarPagoEntreSedes(item))
+      .map((item) => ({
+        inventarioId: item.id,
+        prestamoId: item.prestamoEntrantePago!.id,
+        sedeOrigenId: item.prestamoEntrantePago!.sedeOrigenId,
+        sedeDestinoId: item.prestamoEntrantePago!.sedeDestinoId,
+        referencia: item.referencia,
+        imei: item.imei,
+        acreedor: identidadAcreedor(item).name,
+        sede: item.sede?.nombre || "Sede sin configurar",
+        costo: Number(item.prestamoEntrantePago!.costo),
+      }));
+    if (!equipos.length) {
+      setMensaje("No hay préstamos disponibles para solicitar el pago entre sedes en esta selección.");
+      return;
+    }
+    setErrorPagoEntreSedes("");
+    setConfirmacionPagoEntreSedes({ usuarioId: user.id, consultaScope, equipos });
+  };
+
+  const ejecutarPagoEntreSedes = async () => {
+    if (solicitudPagoEntreSedesEnCurso.current || cargando || !confirmacionPagoEntreSedes || !confirmacionPagoEntreSedesValida) return;
+    solicitudPagoEntreSedesEnCurso.current = true;
+    setCargando(true);
+    setErrorPagoEntreSedes("");
+    setMensaje("");
+    const idsPrestamo = new Set(confirmacionPagoEntreSedes.equipos.map((equipo) => equipo.prestamoId));
+    const idsInventario = new Set(confirmacionPagoEntreSedes.equipos.map((equipo) => equipo.inventarioId));
+    try {
+      const res = await fetch("/api/prestamos/solicitar-pago-lote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prestamoIds: [...idsPrestamo],
+          contextosInventario: confirmacionPagoEntreSedes.equipos.map(({ prestamoId, inventarioId, sedeOrigenId, sedeDestinoId, costo }) => ({
+            prestamoId, inventarioId, sedeOrigenId, sedeDestinoId, costo,
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorPagoEntreSedes(data.error || "No se pudo solicitar el pago entre sedes.");
+        await cargarInventario(true);
+        return;
+      }
+      setItems((actuales) => actuales.map((item) =>
+        item.prestamoEntrantePago && idsPrestamo.has(item.prestamoEntrantePago.id)
+          ? { ...item, prestamoEntrantePago: { ...item.prestamoEntrantePago, estado: "PAGO_PENDIENTE_APROBACION" } }
+          : item
+      ));
+      setIdsSeleccionados((actuales) => actuales.filter((id) => !idsInventario.has(id)));
+      setConfirmacionPagoEntreSedes(null);
+      setMensaje(`Solicitud de pago entre sedes enviada para ${idsPrestamo.size} equipo${idsPrestamo.size === 1 ? "" : "s"}. Pendiente de aprobación en Préstamos.`);
+      await cargarInventario(true);
+    } catch {
+      setErrorPagoEntreSedes("No se pudo confirmar la solicitud. Consulta el estado actualizado antes de reintentar.");
+      await cargarInventario(true);
+    } finally {
+      solicitudPagoEntreSedesEnCurso.current = false;
+      setCargando(false);
+    }
   };
 
   const abrirEliminacion = (ids: number[]) => {
@@ -1386,7 +1519,6 @@ export default function InventarioPage() {
   const coberturaActual = esAdmin
     ? sedeFiltroId === "TODAS" ? "Todas las sedes" : sedeFiltroNombre
     : user?.sedeNombre || "Tu sede";
-  const vistaDisponible = inventarioCargado && consultaCargada === consultaScope;
   // Invalida una descarga en preparación si cambian la cobertura, los filtros o la selección.
   const contextoExportacion = JSON.stringify([user?.id, consultaScope, consultaCargada, cargandoInventario, cargando, pestana, busqueda, filtrosEstado, busquedaDeudas, filtrosEstadoDeudas, acreedorDeudaClave, busquedaAcreedores, idsSeleccionados, itemsVista.map(item => item.id)]);
   exportacionContexto.current = contextoExportacion;
@@ -1455,6 +1587,8 @@ export default function InventarioPage() {
     if (puedePasarAPendiente(item)) acciones.push({ key: "pendiente", label: "Marcar pendiente", icon: "clock", onClick: () => void cambiarEstado(item, "PENDIENTE"), disabled: cargando });
     if (puedePasarAGarantia(item)) acciones.push({ key: "garantia", label: "Marcar garantía", icon: "shield", onClick: () => void cambiarEstado(item, "GARANTIA"), disabled: cargando });
     if (puedePagarDeuda(item)) acciones.push({ key: "pago", label: "Pagar deuda", icon: "coins", onClick: () => abrirPagoDeuda(item), disabled: cargando });
+    if (pestana === "deudas" && puedeSolicitarPagoEntreSedes(item)) acciones.push({ key: "pago-sede", label: "Solicitar pago entre sedes", icon: "coins", onClick: () => abrirPagoEntreSedes([item]), disabled: cargando || cargandoInventario });
+    else if (pestana === "deudas" && tieneDeudaEntreSedes(item) && item.prestamoEntrantePago?.estado === "PAGO_PENDIENTE_APROBACION") acciones.push({ key: "pago-sede", label: "Pago pendiente de aprobación", icon: "clock", disabled: true });
     if (puedeRegistrarCambioEquipo(item)) acciones.push({ key: "cambio", label: String(item.estadoActual || "").toUpperCase() === "VENDIDO" ? "Reemplazar equipo vendido" : "Registrar cambio de equipo", icon: "transfer", onClick: () => abrirCambioEquipo(item), disabled: cargando });
     if (esAdmin) acciones.push({ key: "editar", label: "Editar", icon: "settings", onClick: () => abrirEdicion(item), disabled: cargando });
     if (puedeEliminar) acciones.push({ key: "eliminar", label: "Eliminar", icon: "close", onClick: () => abrirEliminacion([item.id]), disabled: cargando, danger: true });
@@ -1723,8 +1857,21 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
               <CreditorsPanel creditors={vistaDisponible ? resumenDeudaPorAcreedor : []} selectedKey={acreedorDeudaClave} onSelect={(key) => { setAcreedorDeudaClave(key); setIdsSeleccionados([]); setPaginaDeudas(1); }} search={busquedaAcreedores} onSearch={(value) => { setBusquedaAcreedores(value); setIdsSeleccionados([]); }} loading={!vistaDisponible} error={!vistaDisponible && !cargandoInventario && Boolean(mensaje)} />
               <section className={`${styles.list} ${styles.debtEquipment}`} aria-label="Equipos con deuda">
                 <DebtEquipmentFilters search={busquedaDeudas} onSearch={(value) => { setBusquedaDeudas(value); setIdsSeleccionados([]); setPaginaDeudas(1); }} states={filtrosEstadoDeudas} onToggleState={(estado) => { setFiltrosEstadoDeudas((actuales) => actuales.includes(estado) ? actuales.filter((item) => item !== estado) : [...actuales, estado]); setIdsSeleccionados([]); setPaginaDeudas(1); }} onClear={limpiarFiltros} resultsCount={resultados} creditorLabel={acreedorDeudaClave === "TODOS" ? "Todos los acreedores" : resumenDeudaPorAcreedor.find((creditor) => creditor.key === acreedorDeudaClave)?.name || "Sin acreedor"} />
-                <DebtSelectionBar selectedCount={idsSeleccionados.length} total={totalSeleccionDeuda} resultsCount={resultados} pageCount={itemsPagina.length} allSelected={todosVisiblesSeleccionados} pageSelected={paginaSeleccionada} onSelectAll={alternarSeleccionVisibles} onSelectPage={alternarSeleccionPagina} onClear={limpiarSeleccionMasiva} onPay={() => setMostrarModalPagoMasivo(true)} onExport={() => void exportarSeleccionExcel()} exporting={exportandoExcel} exportDisabled={exportacionDeshabilitada} payDisabled={!vistaDisponible || !itemsSeleccionadosParaPago.length} busy={cargando || !vistaDisponible} />
-                {idsSeleccionados.length > itemsSeleccionadosParaPago.length && <p className={styles.paymentEligibility}>{itemsSeleccionadosParaPago.length} equipos aptos para pago · {formatoPesos(totalPagoMasivo)}. Los demás no aplican por estado, tipo de deuda o reglas actuales.</p>}
+                <DebtSelectionBar selectedCount={idsSeleccionados.length} total={totalSeleccionDeuda} resultsCount={resultados} pageCount={itemsPagina.length} allSelected={todosVisiblesSeleccionados} pageSelected={paginaSeleccionada} onSelectAll={alternarSeleccionVisibles} onSelectPage={alternarSeleccionPagina} onClear={limpiarSeleccionMasiva} onPay={() => setMostrarModalPagoMasivo(true)} onExport={() => void exportarSeleccionExcel()} exporting={exportandoExcel} exportDisabled={exportacionDeshabilitada} payDisabled={!vistaDisponible || !itemsSeleccionadosParaPago.length} busy={cargando || !vistaDisponible}
+                  onRequestInterSitePayment={puedeGestionarPagoEntreSedes && itemsVista.some(tieneDeudaEntreSedes) ? () => abrirPagoEntreSedes(itemsSeleccionadosPagoEntreSedes) : undefined}
+                  interSitePayDisabled={!vistaDisponible || cargandoInventario || !itemsSeleccionadosPagoEntreSedes.length}
+                  hideProviderPayment={seleccionDeudasEntreSedes.length > 0 && !itemsSeleccionadosParaPago.length}
+                />
+                {seleccionDeudasEntreSedes.length > 0 ? (
+                  <p className={styles.paymentEligibility} aria-live="polite">
+                    {itemsSeleccionadosPagoEntreSedes.length} equipos aptos para solicitar pago entre sedes · {formatoPesos(totalSeleccionPagoEntreSedes)}.
+                    {solicitudesPendientesEntreSedes > 0 && ` ${solicitudesPendientesEntreSedes} con pago pendiente de aprobación.`}
+                    {seleccionDeudasEntreSedes.length > itemsSeleccionadosPagoEntreSedes.length + solicitudesPendientesEntreSedes &&
+                      ` ${seleccionDeudasEntreSedes.length - itemsSeleccionadosPagoEntreSedes.length - solicitudesPendientesEntreSedes} sin préstamo o permiso de pago disponible.`}
+                    {itemsSeleccionadosParaPago.length > 0 && ` ${itemsSeleccionadosParaPago.length} equipos aptos para pago a proveedores · ${formatoPesos(totalPagoMasivo)}.`}
+                    {idsSeleccionados.length > seleccionDeudasEntreSedes.length + itemsSeleccionadosParaPago.length && " Los demás no aplican por estado o reglas actuales."}
+                  </p>
+                ) : idsSeleccionados.length > itemsSeleccionadosParaPago.length && <p className={styles.paymentEligibility}>{itemsSeleccionadosParaPago.length} equipos aptos para pago · {formatoPesos(totalPagoMasivo)}. Los demás no aplican por estado, tipo de deuda o reglas actuales.</p>}
                 {idsSeleccionados.length > 0 && <details className={styles.moreBulkOperations}><summary>Más operaciones para la selección</summary>{operacionesMasivas}</details>}
                 {tablaEquipos}
               </section>
@@ -2029,6 +2176,54 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
               >
                 Cancelar
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmacionPagoEntreSedes && (
+        <div className={styles.modal}>
+          <div ref={pagoMasivoDialog} className={styles.paymentReview} role="dialog" aria-modal="true" aria-labelledby="inter-site-payment-title" onKeyDown={(event) => {
+            if (event.key === "Escape" && !cargando) { event.preventDefault(); setConfirmacionPagoEntreSedes(null); }
+            if (event.key === "Tab") {
+              const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+              const first = buttons[0]; const last = buttons.at(-1);
+              if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+              else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+            }
+          }}>
+            <h3 id="inter-site-payment-title" className="text-xl font-bold text-slate-900">Solicitar pago entre sedes</h3>
+            <p className="mt-2 text-sm leading-6 text-slate-600">
+              {confirmacionPagoEntreSedes.equipos.length} equipo{confirmacionPagoEntreSedes.equipos.length === 1 ? "" : "s"} por un total de{" "}
+              <strong className="text-slate-950">{formatoPesos(confirmacionPagoEntreSedes.equipos.reduce((total, equipo) => total + equipo.costo, 0))}</strong>.
+              El pago quedará pendiente de aprobación por la sede acreedora en Préstamos. Los equipos conservarán su deuda hasta aprobar el pago.
+            </p>
+            <div className={styles.paymentCreditors}>
+              <section>
+                <ul>
+                  {confirmacionPagoEntreSedes.equipos.map((equipo) => <li key={equipo.inventarioId}>
+                    <span><strong>{equipo.referencia}</strong><small>IMEI: {equipo.imei}</small><small>{equipo.sede} · Acreedor: {equipo.acreedor}</small></span>
+                    <b>{formatoPesos(equipo.costo)}</b>
+                  </li>)}
+                </ul>
+              </section>
+            </div>
+            {errorPagoEntreSedes && <p role="alert" className="mt-3 text-sm font-semibold text-red-700">{errorPagoEntreSedes}</p>}
+            {!confirmacionPagoEntreSedesValida && !cargando && <p role="status" className={styles.paymentEligibility}>La selección o el estado de los préstamos cambió. Cierra y vuelve a seleccionar los equipos disponibles.</p>}
+            <div className="mt-6 flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={ejecutarPagoEntreSedes}
+                disabled={cargando || !confirmacionPagoEntreSedesValida}
+                className="flex-1 rounded-2xl bg-[#e30613] px-5 py-3 text-sm font-semibold text-white transition hover:bg-red-700 disabled:opacity-50"
+              >{cargando ? "Procesando…" : "Confirmar solicitud"}</button>
+              <button
+                type="button"
+                onClick={() => setConfirmacionPagoEntreSedes(null)}
+                data-cancel-payment
+                disabled={cargando}
+                className="flex-1 rounded-2xl border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+              >Cancelar</button>
             </div>
           </div>
         </div>

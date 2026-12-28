@@ -27,6 +27,7 @@ export type InventoryItem = {
   sede?: { id: number; nombre: string; soloInventarioPorCobrar: boolean } | null;
   facturaStand?: { id: number; estado: string; nombre: string | null; url: string | null; error: string | null } | null;
   prestamoDestino?: { id: number; nombre: string; prestamoId: number; estado: string } | null;
+  prestamoEntrantePago?: { id: number; estado: string; costo: number; sedeOrigenId: number; sedeDestinoId: number } | null;
 };
 
 export type InventoryAction = {
@@ -96,7 +97,7 @@ export function InventoryRow({ item, selected, onSelect, expanded, onToggle, des
   const normalizedState = String(item.estadoActual || "").trim().toUpperCase();
   const normalizedFinancialState = String(item.estadoFinanciero || "").trim().toUpperCase();
   const stateAlert = ["PENDIENTE", "GARANTIA", "PRESTAMO_POR_ACEPTAR"].includes(normalizedState);
-  const operationalAction = ["prestamo", "pago", "bodega", "cambio"].map(key => actions.find(action => action.key === key)).find(Boolean);
+  const operationalAction = ["pago-sede", "prestamo", "pago", "bodega", "cambio"].map(key => actions.find(action => action.key === key)).find(Boolean);
   const primaryActions = [actions.find(action => action.key === "historial"), operationalAction, actions.find(action => action.key === "editar")].filter((action): action is InventoryAction => Boolean(action));
   const debt = variant === "debt";
   const creditorName = item.acreedorNombre ?? item.deboA;
@@ -181,6 +182,7 @@ export function InventoryRow({ item, selected, onSelect, expanded, onToggle, des
         <span className={styles.equipmentMeta}>{item.color ?? "-"} · ID {item.id}</span>
         <span className={styles.imei}>IMEI: {item.imei}</span>
         {debt && <span className={styles.equipmentCreditor}>Acreedor: {creditorLabel}</span>}
+        {debt && item.prestamoEntrantePago?.estado === "PAGO_PENDIENTE_APROBACION" && <span className={styles.equipmentCreditor}>Pago pendiente de aprobación</span>}
       </td>
       <td className={`${styles.costCell} ${item.costo < 0 ? styles.negative : ""}`} data-label="Costo">{formatoPesos(item.costo)}</td>
       <td className={styles.sedeCell} data-label="Sede">{item.sede?.nombre ?? "Sede sin configurar"}</td>

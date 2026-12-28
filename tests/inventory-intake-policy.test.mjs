@@ -85,6 +85,7 @@ function harness({ user, value, beforeRegister = () => {}, failSettingsRead = fa
   };
   const imports = {
     ...baseImports,
+    "@/lib/prestamos": load("lib/prestamos.ts"),
     "next/server": { NextResponse: Response },
     "@/lib/auth": { getSessionUser: async () => state.user },
     "@/lib/inventory-intake-policy": policy,

@@ -4,6 +4,13 @@ export const ESTADO_INVENTARIO_PRESTAMO = "PRESTAMO";
 export const ESTADO_INVENTARIO_PRESTAMO_PAGO = "PRESTAMO_PAGO";
 export const ESTADO_INVENTARIO_PRESTAMO_POR_ACEPTAR =
   "PRESTAMO_POR_ACEPTAR";
+
+export class SolicitudPagoPrestamoModificadoError extends Error {
+  constructor() {
+    super("El prestamo cambio de estado. Actualiza la pagina e intentalo de nuevo.");
+  }
+}
+
 const PROVEEDOR_KEYWORDS = [
   "PROVEEDOR",
   "FINSER",

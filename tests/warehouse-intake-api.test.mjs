@@ -133,6 +133,7 @@ function serverProbe({ user = ADMIN, database = databaseProbe(), activeReference
     "next/server": { NextResponse },
     "@/lib/auth": { getSessionUser: async () => user },
     "@/lib/access-control": access,
+    "@/lib/prestamos": load("lib/prestamos.ts"),
     "@/lib/inventory-intake-access": intakeAccess,
     "@/lib/inventory-intake-policy": {
       consultarPermisoIngresoSede: async (actor) => intakeAccess.puedeIngresarInventarioSede(actor, true),

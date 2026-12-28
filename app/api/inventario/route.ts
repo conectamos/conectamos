@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { puedeAccederModulosOperativos } from "@/lib/access-control";
+import { esRolBodega, puedeAccederModulosOperativos } from "@/lib/access-control";
+import { esDeudaEntreSedes, esEstadoDeuda } from "@/lib/prestamos";
 import { esSedeVentas } from "@/lib/sedes";
 import { normalizarTipoProducto } from "@/lib/product-types";
 import { ensureVendorProfilesSchema } from "@/lib/vendor-profile-schema";
@@ -90,6 +91,11 @@ export async function GET(req: Request) {
     const identidadesAcreedores = await resolverIdentidadesAcreedores(inventario);
     const imeis = [...new Set(inventario.map((item) => item.imei))];
     const sedesOrigenIds = [...new Set(inventario.map((item) => item.sedeId))];
+    const deudasEntreSedes = esRolBodega(user.rolNombre) ? [] : inventario.filter(
+      (item) => esEstadoDeuda(item.estadoFinanciero) && esDeudaEntreSedes(item.deboA)
+    );
+    const sedesDeudorasIds = [...new Set(deudasEntreSedes.map((item) => item.sedeId))];
+    const estadosPrestamoPagable = ["APROBADO", "PAGO_PENDIENTE_APROBACION"];
 
     const prestamosRelacionados =
       imeis.length > 0 && sedesOrigenIds.length > 0
@@ -98,9 +104,13 @@ export async function GET(req: Request) {
               imei: {
                 in: imeis,
               },
-              sedeOrigenId: {
-                in: sedesOrigenIds,
-              },
+              OR: [
+                { sedeOrigenId: { in: sedesOrigenIds } },
+                ...(sedesDeudorasIds.length ? [{
+                  sedeDestinoId: { in: sedesDeudorasIds },
+                  estado: { in: estadosPrestamoPagable },
+                }] : []),
+              ],
               estado: {
                 in: [
                   "PENDIENTE",
@@ -119,21 +129,24 @@ export async function GET(req: Request) {
               id: true,
               imei: true,
               estado: true,
+              costo: true,
               sedeOrigenId: true,
               sedeDestinoId: true,
             },
           })
         : [];
 
-    const sedesDestinoIds = [
-      ...new Set(prestamosRelacionados.map((prestamo) => prestamo.sedeDestinoId)),
+    const sedesRelacionadasIds = [
+      ...new Set(prestamosRelacionados.flatMap((prestamo) => [
+        prestamo.sedeOrigenId, prestamo.sedeDestinoId,
+      ])),
     ];
-    const sedesDestino =
-      sedesDestinoIds.length > 0
+    const sedesRelacionadas =
+      sedesRelacionadasIds.length > 0
         ? await prisma.sede.findMany({
             where: {
               id: {
-                in: sedesDestinoIds,
+                in: sedesRelacionadasIds,
               },
             },
             select: {
@@ -142,8 +155,8 @@ export async function GET(req: Request) {
             },
           })
         : [];
-    const sedesDestinoPorId = new Map(
-      sedesDestino.map((sede) => [sede.id, sede])
+    const sedesPorId = new Map(
+      sedesRelacionadas.map((sede) => [sede.id, sede])
     );
     const prestamosPorOrigen = new Map<
       string,
@@ -156,6 +169,58 @@ export async function GET(req: Request) {
       if (!prestamosPorOrigen.has(key)) {
         prestamosPorOrigen.set(key, prestamo);
       }
+    }
+
+    // The creditor identity in the inventory is a historical label, not a
+    // Sede.id. Find the original payable inbound loan for this equipment;
+    // forwarded loans retain their original creditor and update their destination.
+    const prestamosPorDestino = new Map<string, typeof prestamosRelacionados>();
+    for (const prestamo of prestamosRelacionados) {
+      if (!estadosPrestamoPagable.includes(prestamo.estado) || prestamo.sedeOrigenId === prestamo.sedeDestinoId) continue;
+      const key = `${prestamo.imei}|${prestamo.sedeDestinoId}`;
+      const existentes = prestamosPorDestino.get(key) ?? [];
+      existentes.push(prestamo);
+      prestamosPorDestino.set(key, existentes);
+    }
+
+    const cantidadInventarioPorSede = new Map<string, number>();
+    for (const item of inventario) {
+      const key = `${item.imei}|${item.sedeId}`;
+      cantidadInventarioPorSede.set(key, (cantidadInventarioPorSede.get(key) ?? 0) + 1);
+    }
+
+    const posiblesPagosPorInventario = new Map<number, (typeof prestamosRelacionados)[number]>();
+    for (const item of deudasEntreSedes) {
+      const key = `${item.imei}|${item.sedeId}`;
+      if (cantidadInventarioPorSede.get(key) !== 1) continue;
+      const candidatos = (prestamosPorDestino.get(key) ?? []).filter((prestamo) =>
+        sedesPorId.get(prestamo.sedeOrigenId)?.nombre?.trim() === item.deboA?.trim()
+      );
+      if (candidatos.length === 1) {
+        posiblesPagosPorInventario.set(item.id, candidatos[0]);
+      }
+    }
+
+    // Approval of a regular inter-site debt needs the original equipment
+    // record in PRESTAMO. Validate all candidates with one scoped lookup.
+    const posiblesPagos = [...posiblesPagosPorInventario.values()].filter(
+      (prestamo) => prestamo.estado === "APROBADO"
+    );
+    const inventarioOrigenPago = posiblesPagos.length
+      ? await prisma.inventarioSede.findMany({
+          where: {
+            imei: { in: [...new Set(posiblesPagos.map((prestamo) => prestamo.imei))] },
+            sedeId: { in: [...new Set(posiblesPagos.map((prestamo) => prestamo.sedeOrigenId))] },
+            estadoActual: "PRESTAMO",
+          },
+          select: { imei: true, sedeId: true, estadoActual: true },
+        })
+      : [];
+    const cantidadInventarioOrigen = new Map<string, number>();
+    for (const item of inventarioOrigenPago) {
+      if (item.estadoActual !== "PRESTAMO") continue;
+      const key = `${item.imei}|${item.sedeId}`;
+      cantidadInventarioOrigen.set(key, (cantidadInventarioOrigen.get(key) ?? 0) + 1);
     }
 
     const inventarioConPrestamo = inventario.map((item) => {
@@ -177,16 +242,30 @@ export async function GET(req: Request) {
         ? prestamosPorOrigen.get(`${item.imei}|${item.sedeId}`)
         : null;
       const sedeDestino = prestamo
-        ? sedesDestinoPorId.get(prestamo.sedeDestinoId)
+        ? sedesPorId.get(prestamo.sedeDestinoId)
         : null;
       const destinoEsLaMismaSede =
         prestamo && prestamo.sedeDestinoId === item.sedeId;
+      const prestamoEntrante = posiblesPagosPorInventario.get(item.id);
+      const prestamoEntrantePago = prestamoEntrante &&
+        (prestamoEntrante.estado === "PAGO_PENDIENTE_APROBACION" ||
+          (Number.isFinite(prestamoEntrante.costo) && prestamoEntrante.costo > 0 &&
+            cantidadInventarioOrigen.get(`${prestamoEntrante.imei}|${prestamoEntrante.sedeOrigenId}`) === 1))
+        ? {
+            id: prestamoEntrante.id,
+            estado: prestamoEntrante.estado,
+            costo: prestamoEntrante.costo,
+            sedeOrigenId: prestamoEntrante.sedeOrigenId,
+            sedeDestinoId: prestamoEntrante.sedeDestinoId,
+          }
+        : null;
 
       return {
         ...inventarioItem,
         acreedorId: acreedor?.id ?? null,
         acreedorNombre: acreedor?.nombre ?? null,
         deudaPendiente: obtenerSaldoPendienteInventario(item),
+        prestamoEntrantePago,
         facturaStand: facturaStandItem
           ? {
               id: facturaStandItem.factura.id,

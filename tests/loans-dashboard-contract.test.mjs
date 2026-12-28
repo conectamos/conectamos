@@ -629,7 +629,10 @@ function paymentDatabase(options = {}) {
     $transaction: async (fn) => {
       transactions++;
       const tx = {
-        prestamoSede: { update: async (args) => { writes.push({ name: "loan", args }); return {}; } },
+        prestamoSede: { updateMany: async (args) => {
+          writes.push({ name: "loan", args });
+          return { count: options.conflict ? 0 : 1 };
+        } },
         movimientoCajaSede: { findFirst: async () => null, update: async (args) => { writes.push({ name: "cashUpdate", args }); return {}; }, create: async (args) => { writes.push({ name: "cash", args }); return {}; } },
         movimientoInventario: { create: async (args) => { writes.push({ name: "history", args }); return {}; } },
       };
@@ -651,7 +654,15 @@ test("servidor: solicitud de lote deduplica IDs y calcula monto por costos reale
   assert.deepEqual(loanWrites.map((entry) => entry.args.where.id), [1, 13]);
   assert.deepEqual(loanWrites.map((entry) => entry.args.data.montoPago), [100.25, 1_306.5]);
   assert.ok(loanWrites.every((entry) => entry.args.data.estado === "PAGO_PENDIENTE_APROBACION"));
+  assert.ok(loanWrites.every((entry) => entry.args.where.estado === "APROBADO"));
   assert.equal(database.writes.filter((entry) => entry.name === "history").length, 2);
+});
+
+test("servidor: una solicitud por lote que pierde la actualización concurrente no registra movimientos", async () => {
+  const database = paymentDatabase({ conflict: true });
+  const response = await route("app/api/prestamos/solicitar-pago-lote/route.ts", session, database.prisma).POST(postRequest({ prestamoIds: [1] }));
+  assert.equal(response.status, 409);
+  assert.deepEqual(database.writes.map((entry) => entry.name), ["loan"]);
 });
 
 test("servidor: pago por lote vuelve a validar existencia, sede, estado, equipo y deuda antes de escribir", async () => {

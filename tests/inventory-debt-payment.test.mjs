@@ -34,6 +34,7 @@ const copy = (value) => structuredClone(value);
 
 function matches(record, where = {}) {
   return Object.entries(where).every(([key, value]) => {
+    if (key === "OR") return value.some((part) => matches(record, part));
     if (value && typeof value === "object") {
       if ("in" in value) return value.in.includes(record[key]);
       if ("equals" in value) return value.mode === "insensitive"
@@ -278,7 +279,7 @@ test("GET incorpora IDs reales y saldo sin cambiar cobertura, IMEI, origen, fact
     const route = load("app/api/inventario/route.ts", {
       "next/server": responseMock, "@/lib/prisma": { __esModule: true, default: db.prisma },
       "@/lib/auth": { getSessionUser: async () => ({ ...admin, rolNombre }) },
-      "@/lib/access-control": access, "@/lib/sedes": load("lib/sedes.ts"), "@/lib/product-types": load("lib/product-types.ts"),
+      "@/lib/access-control": access, "@/lib/prestamos": prestamos, "@/lib/sedes": load("lib/sedes.ts"), "@/lib/product-types": load("lib/product-types.ts"),
       "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: async () => {} }, "@/lib/inventory-creditors": identity.helpers,
       "@/lib/inventory-intake-registration": {},
       "@/lib/inventory-intake-access": {},
@@ -312,7 +313,7 @@ test("GET y pago rechazan sesión/perfiles antes de consultar o crear metadatos"
     let metadataCalls = 0;
     const route = load("app/api/inventario/route.ts", {
       "next/server": responseMock, "@/lib/prisma": { __esModule: true, default: probe.prisma },
-      "@/lib/auth": { getSessionUser: async () => user }, "@/lib/access-control": access,
+      "@/lib/auth": { getSessionUser: async () => user }, "@/lib/access-control": access, "@/lib/prestamos": prestamos,
       "@/lib/sedes": load("lib/sedes.ts"), "@/lib/product-types": load("lib/product-types.ts"),
       "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: async () => { metadataCalls++; } },
       "@/lib/inventory-creditors": { resolverIdentidadesAcreedores: async () => { metadataCalls++; } },

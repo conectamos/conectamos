@@ -12,6 +12,7 @@ import {
   etiquetaSedeAcreedora,
   esDeudaEntreSedes,
   esEstadoDeuda,
+  SolicitudPagoPrestamoModificadoError,
 } from "@/lib/prestamos";
 
 function parsePrestamoIds(value: unknown) {
@@ -26,6 +27,47 @@ function parsePrestamoIds(value: unknown) {
         .filter((item) => Number.isInteger(item) && item > 0)
     )
   );
+}
+
+type ContextoInventario = {
+  prestamoId: number;
+  inventarioId: number;
+  sedeOrigenId: number;
+  sedeDestinoId: number;
+  costo: number;
+};
+
+function esIdValido(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function parseContextosInventario(
+  value: unknown,
+  idsSolicitados: unknown,
+  prestamoIds: number[],
+) {
+  if (!Array.isArray(value) || value.length !== prestamoIds.length ||
+      !Array.isArray(idsSolicitados) || idsSolicitados.length !== prestamoIds.length ||
+      !idsSolicitados.every(esIdValido)) {
+    return null;
+  }
+
+  const ids = new Set(prestamoIds);
+  const inventarioIds = new Set<number>();
+  const contextos = new Map<number, ContextoInventario>();
+  for (const elemento of value) {
+    if (!elemento || typeof elemento !== "object" || Array.isArray(elemento)) return null;
+    const { prestamoId, inventarioId, sedeOrigenId, sedeDestinoId, costo } = elemento as Record<string, unknown>;
+    if (!esIdValido(prestamoId) || !esIdValido(inventarioId) ||
+        !esIdValido(sedeOrigenId) || !esIdValido(sedeDestinoId) || sedeOrigenId === sedeDestinoId ||
+        typeof costo !== "number" || !Number.isFinite(costo) || costo <= 0 ||
+        !ids.has(prestamoId) || contextos.has(prestamoId) || inventarioIds.has(inventarioId)) {
+      return null;
+    }
+    contextos.set(prestamoId, { prestamoId, inventarioId, sedeOrigenId, sedeDestinoId, costo });
+    inventarioIds.add(inventarioId);
+  }
+  return contextos;
 }
 
 function resumirImeis(imeis: string[]) {
@@ -56,11 +98,22 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json();
-    const prestamoIds = parsePrestamoIds(body.prestamoIds ?? body.ids);
+    const idsSolicitados = body.prestamoIds ?? body.ids;
+    const prestamoIds = parsePrestamoIds(idsSolicitados);
 
     if (prestamoIds.length === 0) {
       return NextResponse.json(
         { error: "Debes seleccionar al menos un prestamo para enviar a pagar" },
+        { status: 400 }
+      );
+    }
+
+    const contextosInventario = body.contextosInventario === undefined
+      ? null
+      : parseContextosInventario(body.contextosInventario, idsSolicitados, prestamoIds);
+    if (body.contextosInventario !== undefined && !contextosInventario) {
+      return NextResponse.json(
+        { error: "Los contextos de inventario deben corresponder a los prestamos seleccionados." },
         { status: 400 }
       );
     }
@@ -88,6 +141,7 @@ export async function POST(req: Request) {
     });
 
     if (prestamos.length !== prestamoIds.length) {
+      if (contextosInventario) throw new SolicitudPagoPrestamoModificadoError();
       return NextResponse.json(
         { error: "Uno o mas prestamos seleccionados no existen" },
         { status: 404 }
@@ -111,6 +165,19 @@ export async function POST(req: Request) {
         },
         { status: 403 }
       );
+    }
+
+    // Inventario confirms the original destination, creditor and amount.
+    // On a debt reassigned before this request, the loan ID alone is not
+    // enough to confirm the selection made by the operator.
+    if (contextosInventario && prestamosOrdenados.some((prestamo) => {
+      const contexto = contextosInventario.get(prestamo.id)!;
+      return prestamo.estado !== "APROBADO" ||
+        prestamo.sedeOrigenId !== contexto.sedeOrigenId ||
+        prestamo.sedeDestinoId !== contexto.sedeDestinoId ||
+        prestamo.costo !== contexto.costo;
+    })) {
+      throw new SolicitudPagoPrestamoModificadoError();
     }
 
     const noAprobado = prestamosOrdenados.find(
@@ -143,9 +210,21 @@ export async function POST(req: Request) {
         deboA: true,
       },
     });
-    const inventarioDestinoMap = new Map(
-      inventarioDestino.map((item) => [`${item.imei}:${item.sedeId}`, item])
-    );
+    const inventarioDestinoMap = new Map<string, (typeof inventarioDestino)[number]>();
+    const destinosDuplicados = new Set<string>();
+    for (const item of inventarioDestino) {
+      const key = `${item.imei}:${item.sedeId}`;
+      if (inventarioDestinoMap.has(key)) destinosDuplicados.add(key);
+      inventarioDestinoMap.set(key, item);
+    }
+
+    if (contextosInventario && prestamosOrdenados.some((prestamo) => {
+      const key = `${prestamo.imei}:${prestamo.sedeDestinoId}`;
+      return destinosDuplicados.has(key) ||
+        inventarioDestinoMap.get(key)?.id !== contextosInventario.get(prestamo.id)!.inventarioId;
+    })) {
+      throw new SolicitudPagoPrestamoModificadoError();
+    }
 
     const trasladosIphone = await obtenerTrasladosIphoneParaCobro(prisma, prestamosOrdenados.map((prestamo) => ({
       prestamoId: prestamo.id,
@@ -166,6 +245,7 @@ export async function POST(req: Request) {
       }
 
       if (!esEstadoDeuda(equipoDestino.estadoFinanciero)) {
+        if (contextosInventario) throw new SolicitudPagoPrestamoModificadoError();
         return NextResponse.json(
           {
             error: `El equipo del prestamo #${prestamo.id} no esta en DEUDA`,
@@ -175,6 +255,7 @@ export async function POST(req: Request) {
       }
 
       if (!trasladosIphone.has(prestamo.id) && !esDeudaEntreSedes(equipoDestino.deboA)) {
+        if (contextosInventario) throw new SolicitudPagoPrestamoModificadoError();
         return NextResponse.json(
           {
             error: `El prestamo #${prestamo.id} no debe pagarse entre sedes. El pago al proveedor se hace desde inventario.`,
@@ -204,6 +285,13 @@ export async function POST(req: Request) {
       },
     });
     const nombresSede = new Map(sedes.map((sede) => [sede.id, sede.nombre]));
+    if (contextosInventario && prestamosOrdenados.some((prestamo) =>
+      !trasladosIphone.has(prestamo.id) &&
+      nombresSede.get(prestamo.sedeOrigenId)?.trim() !==
+        inventarioDestinoMap.get(`${prestamo.imei}:${prestamo.sedeDestinoId}`)?.deboA?.trim()
+    )) {
+      throw new SolicitudPagoPrestamoModificadoError();
+    }
     const solicitudEn = new Date();
     const total = prestamosOrdenados.reduce(
       (acumulado, prestamo) => acumulado + Number(prestamo.costo || 0),
@@ -214,6 +302,29 @@ export async function POST(req: Request) {
     await prisma.$transaction(async (tx) => {
       const inventariosIphone = [...trasladosIphone.values()].map((traslado) => traslado.inventarioSedeId);
       await bloquearInventariosParaCobroIphone(tx, inventariosIphone);
+      // Claim every loan before emitting the movements. Ordered claims avoid
+      // opposite lock ordering when two selected batches overlap.
+      for (const prestamo of [...prestamosOrdenados].sort((a, b) => a.id - b.id)) {
+        const cambio = await tx.prestamoSede.updateMany({
+          where: {
+            id: prestamo.id,
+            estado: "APROBADO",
+            sedeOrigenId: prestamo.sedeOrigenId,
+            sedeDestinoId: prestamo.sedeDestinoId,
+            costo: prestamo.costo,
+          },
+          data: {
+            estado: "PAGO_PENDIENTE_APROBACION",
+            montoPago: prestamo.costo,
+            fechaSolicitudPago: solicitudEn,
+            fechaAprobacionPago: null,
+          },
+        });
+        if (cambio.count !== 1) {
+          if (trasladosIphone.has(prestamo.id)) throw new CobroSedeIphoneModificadoError();
+          throw new SolicitudPagoPrestamoModificadoError();
+        }
+      }
       for (const prestamo of prestamosOrdenados) {
         const trasladoIphone = trasladosIphone.get(prestamo.id);
         const sedeOrigenNombre = trasladoIphone ? "Bodega iPhone" : etiquetaSedeAcreedora(
@@ -227,22 +338,6 @@ export async function POST(req: Request) {
         const equipoDestino = inventarioDestinoMap.get(
           `${prestamo.imei}:${prestamo.sedeDestinoId}`
         )!;
-
-        const data = {
-          estado: "PAGO_PENDIENTE_APROBACION",
-          montoPago: prestamo.costo,
-          fechaSolicitudPago: solicitudEn,
-          fechaAprobacionPago: null,
-        };
-        if (trasladoIphone) {
-          const cambio = await tx.prestamoSede.updateMany({
-            where: { id: prestamo.id, estado: "APROBADO" },
-            data,
-          });
-          if (cambio.count !== 1) throw new CobroSedeIphoneModificadoError();
-        } else {
-          await tx.prestamoSede.update({ where: { id: prestamo.id }, data });
-        }
 
         const movimientoPendiente = await tx.movimientoCajaSede.findFirst({
           where: {
@@ -306,7 +401,7 @@ export async function POST(req: Request) {
       imeis: resumirImeis(imeis),
     });
   } catch (error) {
-    if (error instanceof CobroSedeIphoneModificadoError) {
+    if (error instanceof CobroSedeIphoneModificadoError || error instanceof SolicitudPagoPrestamoModificadoError) {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }
     console.error("ERROR SOLICITAR PAGO LOTE:", error);

@@ -84,9 +84,9 @@ function setup({ destinationOnly = false, originOnly = false, warehouse = true, 
     approve: (batch = false, extra = {}) => post(batch ? "prestamos/aprobar-pago-lote" : "prestamos/aprobar-pago", batch
       ? { prestamoIds: loanRows.map((row) => row.id), ...extra }
       : { prestamoId: loanRows[0].id, ...extra }),
-    request: (batch = false) => post(batch ? "prestamos/solicitar-pago-lote" : "prestamos/solicitar-pago", batch
-      ? { prestamoIds: loanRows.map((row) => row.id) }
-      : { id: loanRows[0].id }),
+    request: (batch = false, extra = {}) => post(batch ? "prestamos/solicitar-pago-lote" : "prestamos/solicitar-pago", batch
+      ? { prestamoIds: loanRows.map((row) => row.id), ...extra }
+      : { id: loanRows[0].id, ...extra }),
     requestFromInventory: () => post("inventario/pagar-deuda", { id: loanRows[0].id * 10 }),
   };
 }
@@ -131,6 +131,77 @@ for (const batch of [false, true]) {
     assert.deepEqual(x.state, before);
   });
 }
+
+function seleccionDesdeInventario() {
+  const x = setup({ warehouse: false, needsRequest: true, count: 2 });
+  x.state.sede.find((row) => row.id === 1).nombre = "SEDE 1";
+  const contextosInventario = x.loanRows.map((row) => ({
+    prestamoId: row.id,
+    inventarioId: row.id * 10,
+    sedeOrigenId: row.sedeOrigenId,
+    sedeDestinoId: row.sedeDestinoId,
+    costo: row.costo,
+  }));
+  return { x, contextosInventario };
+}
+
+test("solicitud desde Inventario conserva el contexto exacto confirmado y los importes del servidor", async () => {
+  const { x, contextosInventario } = seleccionDesdeInventario();
+  const response = await x.request(true, { contextosInventario });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.total, x.loanRows.reduce((sum, row) => sum + row.costo, 0));
+  assert.ok(x.state.prestamoSede.every((row) => row.estado === "PAGO_PENDIENTE_APROBACION"));
+});
+
+test("solicitud desde Inventario rechaza antes de escribir un préstamo reasignado, un importe o registro destino modificado", async () => {
+  const cambios = [
+    (state) => { state.prestamoSede[0].sedeDestinoId = 3; },
+    (state) => { state.prestamoSede[0].sedeOrigenId = 3; },
+    (state) => { state.prestamoSede[0].costo = 123; },
+    (state) => { state.prestamoSede[0].estado = "PAGO_PENDIENTE_APROBACION"; },
+    (state) => { state.prestamoSede.shift(); },
+    (state) => { state.inventarioSede.find((row) => row.id === 10).id = 99; },
+    (state) => { state.inventarioSede = state.inventarioSede.filter((row) => row.id !== 10); },
+    (state) => { state.inventarioSede.push({ ...state.inventarioSede[0], id: 99 }); },
+    (state) => { state.inventarioSede[0].deboA = "SEDE 3"; },
+    (state) => { state.inventarioSede[0].estadoFinanciero = "PAGO"; },
+  ];
+  for (const cambiar of cambios) {
+    const { x, contextosInventario } = seleccionDesdeInventario();
+    cambiar(x.state);
+    const antes = copy(x.state);
+    const response = await x.request(true, { contextosInventario });
+    assert.equal(response.status, 409);
+    assert.deepEqual(x.state, antes);
+    assert.ok(x.calls.every((call) => !call.transaction));
+  }
+});
+
+test("solicitud desde Inventario valida contextos completos, IDs únicos y correspondencia exacta del lote", async () => {
+  const configuraciones = [
+    () => ({ contextosInventario: null }),
+    () => ({ contextosInventario: {} }),
+    () => ({ contextosInventario: [] }),
+    (contextos) => ({ contextosInventario: [contextos[0]] }),
+    (contextos) => ({ contextosInventario: [contextos[0], contextos[0]] }),
+    (contextos) => ({ contextosInventario: [contextos[0], { ...contextos[1], inventarioId: contextos[0].inventarioId }] }),
+    (contextos) => ({ contextosInventario: [contextos[0], { ...contextos[1], prestamoId: 999 }] }),
+    (contextos) => ({ contextosInventario: [contextos[0], { ...contextos[1], sedeDestinoId: "2" }] }),
+    (contextos) => ({ contextosInventario: [contextos[0], { ...contextos[1], costo: "500" }] }),
+    (contextos) => ({ contextosInventario: [contextos[0], { ...contextos[1], costo: 0 }] }),
+    (contextos) => ({ contextosInventario: contextos, prestamoIds: [1, 1, 2] }),
+    (contextos) => ({ contextosInventario: contextos, prestamoIds: ["1", 2] }),
+  ];
+  for (const configuracion of configuraciones) {
+    const { x, contextosInventario } = seleccionDesdeInventario();
+    const antes = copy(x.state);
+    const response = await x.request(true, configuracion(contextosInventario));
+    assert.equal(response.status, 400);
+    assert.deepEqual(x.state, antes);
+    assert.equal(x.calls.length, 0);
+  }
+});
 
 for (const batch of [false, true]) {
   test(`cobro iPhone ${batch ? "en lote" : "individual"}: pagar tras la venta actualiza únicamente el préstamo de sede y su caja`, async () => {
@@ -186,3 +257,38 @@ test("el cobro iPhone cancela solicitudes y aprobaciones si otra operación camb
     }
   }
 });
+
+for (const batch of [false, true]) {
+  test(`solicitud intersede ${batch ? "por lote" : "individual"}: un equipo vendido conserva deuda hasta aprobación`, async () => {
+    const x = setup({ warehouse: false, needsRequest: true, count: batch ? 2 : 1 });
+    for (const row of x.state.inventarioSede.filter((item) => item.sedeId === 2)) row.estadoActual = "VENDIDO";
+    assert.equal((await x.request(batch)).status, 200);
+    assert.ok(x.state.prestamoSede.every((row) => row.estado === "PAGO_PENDIENTE_APROBACION"));
+    assert.ok(x.state.inventarioSede.filter((row) => row.sedeId === 2).every((row) => row.estadoFinanciero === "DEUDA"));
+    assert.equal(x.state.cajaMovimiento.length, 1);
+    assert.equal(x.state.movimientoInventario.length, x.loanRows.length);
+    const pending = copy(x.state);
+    assert.equal((await x.request(batch)).status, 400);
+    assert.deepEqual(x.state, pending);
+    assert.equal((await x.approve(batch)).status, 200);
+    assert.ok(x.state.inventarioSede.filter((row) => row.sedeId === 2).every(
+      (row) => row.estadoActual === "VENDIDO" && row.estadoFinanciero === "PAGO" && row.deboA === null
+    ));
+  });
+
+  test(`solicitud intersede ${batch ? "por lote" : "individual"}: rechaza una deuda que cambió antes de adquirir el turno de escritura`, async () => {
+    for (const changes of [{ estado: "PAGO_PENDIENTE_APROBACION" }, { sedeDestinoId: 3 }, { costo: 1 }]) {
+      const x = setup({
+        warehouse: false, needsRequest: true, count: batch ? 2 : 1,
+        beforeTransaction: (state) => { Object.assign(state.prestamoSede.at(-1), changes); },
+      });
+      const caja = copy(x.state.movimientoCajaSede);
+      const response = await x.request(batch);
+      assert.equal(response.status, 409);
+      assert.deepEqual(x.state.movimientoCajaSede, caja);
+      assert.equal(x.state.movimientoInventario.length, 0);
+      assert.equal(x.state.cajaMovimiento.length, 1);
+      if (batch) assert.equal(x.state.prestamoSede[0].estado, "APROBADO", "La otra solicitud del lote también se revierte");
+    }
+  });
+}

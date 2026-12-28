@@ -96,6 +96,9 @@ export type DebtSelectionBarProps = {
   onSelectPage: () => void;
   onClear: () => void;
   onPay: () => void;
+  onRequestInterSitePayment?: () => void;
+  interSitePayDisabled?: boolean;
+  hideProviderPayment?: boolean;
   onExport?: () => void;
   exporting?: boolean;
   exportDisabled?: boolean;
@@ -103,7 +106,7 @@ export type DebtSelectionBarProps = {
   busy: boolean;
 };
 
-export function DebtSelectionBar({ selectedCount, total, resultsCount, pageCount, allSelected, pageSelected, onSelectAll, onSelectPage, onClear, onPay, onExport, exporting = false, exportDisabled = false, payDisabled, busy }: DebtSelectionBarProps) {
+export function DebtSelectionBar({ selectedCount, total, resultsCount, pageCount, allSelected, pageSelected, onSelectAll, onSelectPage, onClear, onPay, onRequestInterSitePayment, interSitePayDisabled = false, hideProviderPayment = false, onExport, exporting = false, exportDisabled = false, payDisabled, busy }: DebtSelectionBarProps) {
   return <section className={styles.selectionBar} aria-label="Selección de equipos con deuda" aria-busy={busy}>
     <p className={styles.selectionSummary} aria-live="polite">{formatoNumero(selectedCount)} seleccionado{selectedCount === 1 ? "" : "s"}<span>·</span><strong className={total < 0 ? styles.negative : undefined}>{formatoPesos(total)}</strong></p>
     <div className={styles.selectionActions}>
@@ -111,7 +114,8 @@ export function DebtSelectionBar({ selectedCount, total, resultsCount, pageCount
       <button type="button" className={styles.secondaryButton} aria-label={`${allSelected ? "Quitar selección de" : "Seleccionar"} todos los resultados filtrados de todas las páginas (${formatoNumero(resultsCount)})`} aria-pressed={allSelected} disabled={busy || resultsCount === 0} onClick={onSelectAll}>{allSelected ? "Quitar selección de resultados" : "Seleccionar resultados"} ({formatoNumero(resultsCount)})</button>
       <button type="button" className={styles.secondaryButton} aria-pressed={pageSelected} disabled={busy || pageCount === 0} onClick={onSelectPage}>{pageSelected ? "Quitar selección de página actual" : "Seleccionar página actual"} ({formatoNumero(pageCount)})</button>
       {selectedCount > 0 && <button type="button" className={styles.clearSelection} disabled={busy} onClick={onClear}>Limpiar selección</button>}
-      <button type="button" className={styles.payButton} disabled={busy || payDisabled || selectedCount === 0} onClick={onPay}>Pagar seleccionados</button>
+      {!hideProviderPayment && <button type="button" className={styles.payButton} disabled={busy || payDisabled || selectedCount === 0} onClick={onPay}>Pagar seleccionados</button>}
+      {onRequestInterSitePayment && <button type="button" className={`${styles.payButton} ${styles.interSitePayButton}`} disabled={busy || interSitePayDisabled || selectedCount === 0} onClick={onRequestInterSitePayment}>Solicitar pago entre sedes</button>}
     </div>
   </section>;
 }
