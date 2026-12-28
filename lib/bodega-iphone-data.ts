@@ -6,6 +6,8 @@ import {
   type IphoneActor, type IphoneEvento, type IphoneFicha, type IphoneItem, type IphoneTraslado,
 } from "@/lib/bodega-iphone-domain";
 import { proveedorActivoIphone } from "@/lib/bodega-iphone-proveedores";
+import { CONCEPTO_EGRESO_CAJA_IPHONE } from "@/lib/cash-sede-policy";
+import { NOMBRE_SEDE_BODEGA } from "@/lib/prestamos";
 
 type QueryDb = Pick<Prisma.TransactionClient, "$queryRaw">;
 type WriteDb = Pick<Prisma.TransactionClient, "$executeRaw">;
@@ -98,6 +100,29 @@ async function registrarUnaVez<T extends object>(
   }, { maxWait: 15_000, timeout: 60_000 });
 }
 
+async function registrarEgresoCajaCompraIphone(
+  tx: Prisma.TransactionClient, centavos: number, descripcion: string,
+) {
+  if (centavos === 0) return null;
+  if (!Number.isSafeInteger(centavos) || centavos < 0) throw new IphoneError("El valor total del pago no es válido.");
+
+  // Bodega iPhone usa la misma sede logística de respaldo que sus cobros.
+  // El concepto reservado identifica su cuenta de caja lógica sin crear una sede.
+  const sede = await tx.sede.findFirst({
+    where: { nombre: { equals: NOMBRE_SEDE_BODEGA, mode: "insensitive" } },
+    select: { id: true },
+  });
+  if (!sede) throw new IphoneError("Bodega principal no está configurada para registrar el egreso de caja iPhone.", 409);
+  const movimiento = await tx.cajaMovimiento.create({
+    data: {
+      tipo: "EGRESO", concepto: CONCEPTO_EGRESO_CAJA_IPHONE,
+      valor: centavos / 100, descripcion, sedeId: sede.id,
+    },
+    select: { id: true },
+  });
+  return movimiento.id;
+}
+
 export function leerObligacionIphone(body: Record<string, unknown>): ObligacionIphone | null {
   if (body.estadoFinanciero === "CANCELADO") return null;
   if (body.estadoFinanciero !== "PENDIENTE") throw new IphoneError("Selecciona el estado financiero inicial.");
@@ -133,6 +158,7 @@ export async function ingresarIphones(
     if (existentes.length) throw new IphoneError(`Ya registrados en CONECTAMOS: ${existentes.join(", ")}.`, 409);
     const proveedor = await proveedorActivoIphone(tx, proveedorId);
 
+    const equiposIngresados: { id: number; imei: string }[] = [];
     for (const imei of imeis) {
       const [{ id }] = await tx.$queryRaw<{ id: number }[]>`
         INSERT INTO "BodegaIphoneEquipo" (
@@ -151,9 +177,20 @@ export async function ingresarIphones(
           VALUES (${id}, ${deuda.valor}::numeric, ${deuda.fecha}::date, ${deuda.vencimiento}::date, ${proveedor.id}, ${proveedor.nombre})
         `;
       }
+      equiposIngresados.push({ id, imei });
+    }
+
+    // Marcar una compra nueva como pagada declara su costo completo satisfecho.
+    // El ingreso a crédito solo registra la obligación; no presume un abono.
+    const movimientoCajaId = deuda ? null : await registrarEgresoCajaCompraIphone(
+      tx, leerCentavosIphone(ficha.costo, "costo", true) * equiposIngresados.length,
+      `Compra pagada al ingreso a ${proveedor.nombre} (proveedor #${proveedor.id}). Fecha de ingreso: ${ficha.fechaIngreso}. ${equiposIngresados.length} equipo(s) #${equiposIngresados.map(({ id }) => id).join(", #")}. Registrado por ${actor.nombre}.`,
+    );
+    for (const { id, imei } of equiposIngresados) {
       await agregarEventoIphone(tx, id, "INGRESO", actor, {
         imei, ...ficha, estadoFinanciero: deuda ? "PENDIENTE" : "CANCELADO",
         ...deuda, proveedorId: proveedor.id, proveedor: proveedor.nombre,
+        ...(movimientoCajaId === null ? {} : { movimientoCajaId, valorPagado: ficha.costo }),
       });
     }
     return { cantidad: imeis.length };
@@ -436,13 +473,27 @@ export async function pagarObligacionesIphone(datos: ReturnType<typeof leerPagos
     if (new Set(pagosValidados.map((pago) => pago.proveedorId)).size > 1) {
       throw new IphoneError("Selecciona equipos del mismo proveedor para registrar el pago.", 409);
     }
-    for (const { id, centavos, proveedor } of pagosValidados) {
+    const pagosRegistrados = [];
+    for (const { id, centavos, proveedor, proveedorId } of pagosValidados) {
       const valor = centavos / 100;
-      await tx.$executeRaw`
+      const [{ id: pagoProveedorId }] = await tx.$queryRaw<{ id: number }[]>`
         INSERT INTO "BodegaIphonePago" ("equipoId", "valor", "fecha", "referencia", "observaciones", "usuarioId", "usuario")
         VALUES (${id}, ${valor}::numeric, ${fecha}::date, ${referencia}, ${observaciones}, ${actor.id}, ${actor.nombre})
+        RETURNING "id"
       `;
-      await agregarEventoIphone(tx, id, "PAGO_PROVEEDOR", actor, { proveedor, valor, fecha, referencia, observaciones });
+      pagosRegistrados.push({ id, pagoProveedorId, proveedor, proveedorId, valor });
+    }
+
+    const centavosTotales = pagosValidados.reduce((total, pago) => total + pago.centavos, 0);
+    const proveedores = [...new Set(pagosRegistrados.map(({ proveedor }) => proveedor))].join(" / ");
+    const movimientoCajaId = await registrarEgresoCajaCompraIphone(
+      tx, centavosTotales,
+      `Pago a ${proveedores} (proveedor #${pagosRegistrados[0].proveedorId}). Fecha de pago: ${fecha}. Referencia: ${referencia}. ${pagosRegistrados.length} equipo(s): #${pagosRegistrados.map(({ id }) => id).join(", #")}. Pagos #${pagosRegistrados.map(({ pagoProveedorId }) => pagoProveedorId).join(", #")}. Registrado por ${actor.nombre}.`,
+    );
+    for (const { id, pagoProveedorId, proveedor, proveedorId, valor } of pagosRegistrados) {
+      await agregarEventoIphone(tx, id, "PAGO_PROVEEDOR", actor, {
+        proveedor, proveedorId, valor, fecha, referencia, observaciones, pagoProveedorId, movimientoCajaId,
+      });
     }
     return { cantidad: pagos.length };
   });

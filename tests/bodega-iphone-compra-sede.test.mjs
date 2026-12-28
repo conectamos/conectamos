@@ -123,7 +123,9 @@ test("el proveedor de compra permanece visible y los pagos a proveedor y entre s
   const [abonado] = await items(api);
   assert.equal(abonado.saldo, 650000);
   assert.equal(abonado.porRecuperar, 1200000);
-  assert.deepEqual((await db.pg.query('SELECT id FROM "CajaMovimiento"')).rows, []);
+  assert.deepEqual((await db.pg.query('SELECT tipo, concepto, valor, "sedeId" FROM "CajaMovimiento"')).rows, [
+    { tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 250000, sedeId: 1 },
+  ]);
 
   await db.pg.query('UPDATE "InventarioSede" SET "deboA" = $1 WHERE id = $2', ["Proveedor IPHONE ANGIE", filaSede.id]);
   const [alias] = await items(api);
@@ -143,8 +145,10 @@ test("el proveedor de compra permanece visible y los pagos a proveedor y entre s
   assert.equal(sedeAlDia.puedeRegresar, false);
   assert.equal(sedeAlDia.puedeEditar, true);
   assert.equal((await post(api, { accion: "regresar", id })).status, 409);
-  assert.deepEqual((await db.pg.query('SELECT tipo, valor, "sedeId" FROM "CajaMovimiento" ORDER BY id')).rows, [
-    { tipo: "INGRESO", valor: 1200000, sedeId: 1 }, { tipo: "EGRESO", valor: 1200000, sedeId: 2 },
+  assert.deepEqual((await db.pg.query('SELECT tipo, concepto, valor, "sedeId" FROM "CajaMovimiento" ORDER BY id')).rows, [
+    { tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 250000, sedeId: 1 },
+    { tipo: "INGRESO", concepto: "INGRESO BODEGA IPHONE", valor: 1200000, sedeId: 1 },
+    { tipo: "EGRESO", concepto: "PAGO PRESTAMO ENTRE SEDES", valor: 1200000, sedeId: 2 },
   ]);
 
   const prestamoPagadoAntes = (await db.pg.query('SELECT * FROM "PrestamoSede" WHERE id = $1', [prestamoId])).rows;
@@ -174,6 +178,11 @@ test("el proveedor de compra permanece visible y los pagos a proveedor y entre s
   assert.equal(historial[0].detalle.proveedor, proveedor.nombre);
   assert.equal(historial[1].detalle.prestamoId, prestamoId);
   assert.equal(historial[2].detalle.proveedor, proveedor.nombre);
+  const asientos = (await db.pg.query('SELECT id, tipo, concepto, valor, "sedeId" FROM "CajaMovimiento" ORDER BY id')).rows;
+  assert.equal(asientos.length, 4);
+  assert.deepEqual(asientos[3], { id: asientos[3].id, tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 650000, sedeId: 1 });
+  assert.equal(historial[0].detalle.movimientoCajaId, asientos[0].id);
+  assert.equal(historial[2].detalle.movimientoCajaId, asientos[3].id);
 });
 
 test("regresar, editar y eliminar respetan el estado físico, las obligaciones y el IMEI", async (t) => {
@@ -196,6 +205,10 @@ test("regresar, editar y eliminar respetan el estado físico, las obligaciones y
   assert.equal(pagadoEnCompra.puedeEliminar, true);
   assert.equal(pagadoEnCompra.puedeEditar, true);
   const { id } = pagadoEnCompra;
+  const cajaCompraPagada = (await db.pg.query('SELECT * FROM "CajaMovimiento" ORDER BY id')).rows;
+  assert.equal(cajaCompraPagada.length, 1);
+  assert.equal(cajaCompraPagada[0].concepto, "EGRESO BODEGA IPHONE");
+  assert.equal(cajaCompraPagada[0].valor, ficha.costo);
 
   assert.equal((await post(api, { accion: "eliminar", id })).status, 200);
   assert.deepEqual(await items(api), []);
@@ -210,6 +223,9 @@ test("regresar, editar y eliminar respetan el estado físico, las obligaciones y
   assert.equal((await items(api))[0].archivado, false);
   assert.equal((await post(api, { ...ficha, accion: "editar", id, color: "Blanco" })).status, 200);
   assert.equal((await items(api))[0].color, "Blanco");
+  assert.equal((await post(api, { ...ficha, accion: "editar", id, costo: 1300000 })).status, 200);
+  assert.equal((await items(api))[0].costo, 1300000);
+  assert.deepEqual((await db.pg.query('SELECT * FROM "CajaMovimiento" ORDER BY id')).rows, cajaCompraPagada);
 
   const imeiDevuelto = "001234567890143";
   assert.equal((await post(api, {
@@ -303,7 +319,7 @@ test("regresar, editar y eliminar respetan el estado físico, las obligaciones y
   assert.equal((await items(api))[0].color, "Blanco");
   assert.deepEqual((await db.pg.query('SELECT "estadoActual", "deboA" FROM "InventarioSede"')).rows,
     [{ estadoActual: "TRASLADO", deboA: null }]);
-  assert.deepEqual((await db.pg.query('SELECT id FROM "CajaMovimiento"')).rows, []);
+  assert.deepEqual((await db.pg.query('SELECT * FROM "CajaMovimiento" ORDER BY id')).rows, cajaCompraPagada);
 
   async function consultarHistorial() {
     const respuesta = await api.GET(new Request(url + "?historial=" + financiado.id));

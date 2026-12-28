@@ -97,7 +97,7 @@ function enterMoney(field, value, inputType = 'insertFromPaste') {
 }
 
 function probe(type, action, items = fixtures, historyEvents = null, cashResponses = null) {
-  const calls = [], cashCalls = [], closed = [], success = [], states = [], refs = [], exports = [], effects = [];
+  const calls = [], cashCalls = [], inventoryCalls = [], closed = [], success = [], states = [], refs = [], exports = [], effects = [];
   const data = { items, hoy: '2026-12-26', sedes: [{ id: 2, nombre: 'SEDE 1' }, { id: 3, nombre: 'SEDE 2' }], proveedores: [{ id: 5, nombre: 'Proveedor QA' }] };
   if (type === 'workspace') states[0] = { data };
   let cursor = 0, refCursor = 0, idCursor = 0, effectCursor = 0;
@@ -134,6 +134,7 @@ function probe(type, action, items = fixtures, historyEvents = null, cashRespons
         cashCalls.push({ url, options });
         return Response.json(response.body, { status: response.status ?? 200 });
       }
+      if (type === 'workspace' && url.endsWith('?archivados=1')) inventoryCalls.push({ url, options });
       if (options?.method !== 'POST') return Response.json(data);
       const body = JSON.parse(options.body);
       calls.push({ url, body });
@@ -149,7 +150,7 @@ function probe(type, action, items = fixtures, historyEvents = null, cashRespons
     './warehouse.module.css': css, './warehouse-view': view,
   };
   const file = type === 'workspace' ? 'workspace.tsx' : 'warehouse-dialog.tsx';
-  if (type === 'workspace') imports['./warehouse-dialog'] = { __esModule: true, default: props => jsx.jsx('div', { 'data-dialog': true, action: props.action }) };
+  if (type === 'workspace') imports['./warehouse-dialog'] = { __esModule: true, default: props => jsx.jsx('div', { 'data-dialog': true, action: props.action, onSuccess: props.onSuccess }) };
   else Object.assign(imports, {
     '@/lib/inventory-imeis': imeis, '@/lib/proveedores-pagos': payments,
     './iphone-reference-field': { __esModule: true, default: () => jsx.jsx('input', { name: 'referencia', required: true }) },
@@ -160,7 +161,7 @@ function probe(type, action, items = fixtures, historyEvents = null, cashRespons
     FormData: class { constructor(form) { this.values = form.values; } get(name) { return this.values[name] ?? null; } },
   }).default;
   return {
-    calls, cashCalls, closed, success, exports,
+    calls, cashCalls, inventoryCalls, closed, success, exports,
     render() {
       cursor = refCursor = idCursor = effectCursor = 0;
       return resolve(component({ action, ...data, today: data.hoy, onProveedoresChange() {}, onClose: () => closed.push(true), onSuccess: value => success.push(value) }));
@@ -184,30 +185,32 @@ function probe(type, action, items = fixtures, historyEvents = null, cashRespons
   };
 }
 
-test('la caja de Bodega iPhone consulta los ingresos reales y permite actualizarlos sin afectar el inventario', async () => {
+test('la caja de Bodega iPhone consulta ingresos, egresos y saldo reales y permite actualizarlos sin afectar el inventario', async () => {
   const cash = {
-    ingresos: 7850000.5, cantidad: 42,
+    ingresos: 7850000.5, egresos: 950000.5, saldo: 6900000, cantidad: 42,
     movimientos: [
-      { id: 91, fecha: '2027-01-03T15:30:00.000Z', valor: 1700000, descripcion: 'SEDE 2 · 2 equipos · Solicitudes 101, 102' },
-      { id: 90, fecha: '2027-01-02T23:12:00.000Z', valor: 950000.5, descripcion: 'SEDE 3 · 1 equipo · Préstamo 99' },
+      { id: 91, fecha: '2027-01-03T15:30:00.000Z', tipo: 'INGRESO', valor: 1700000, descripcion: 'SEDE 2 · 2 equipos · Solicitudes 101, 102' },
+      { id: 90, fecha: '2027-01-02T23:12:00.000Z', tipo: 'EGRESO', valor: 950000.5, descripcion: 'Pago a proveedor · Factura 99' },
     ],
   };
   const warehouse = probe('workspace', undefined, fixtures, null, [
     { body: { caja: cash } },
     { status: 503, body: { error: 'No se pudo consultar la caja.' } },
-    { body: { caja: { ingresos: 0, cantidad: 0, movimientos: [] } } },
+    { body: { caja: { ingresos: 0, egresos: 0, saldo: 0, cantidad: 0, movimientos: [] } } },
   ]);
   const cashPanel = tree => control(tree, node => node.type === 'section' && node.props['aria-labelledby'] === 'iphone-cash-title');
   const settle = () => new Promise(resolve => setImmediate(resolve));
-  assert.match(normalizedText(cashPanel(warehouse.render())), /Consultando ingresos de Bodega iPhone/);
+  assert.match(normalizedText(cashPanel(warehouse.render())), /Consultando caja de Bodega iPhone/);
   await settle();
   let tree = warehouse.render();
   let panel = cashPanel(tree);
+  assert.match(normalizedText(panel), /Saldo disponible \$ 6\.900\.000/);
   assert.match(normalizedText(panel), /Ingresos acumulados \$ 7\.850\.000,50/);
-  assert.match(normalizedText(panel), /Movimientos de ingreso 42/);
+  assert.match(normalizedText(panel), /Egresos acumulados \$ 950\.000,50/);
+  assert.match(normalizedText(panel), /Movimientos registrados 42/);
   assert.match(normalizedText(panel), /Últimos movimientos 2 de 42/);
   assert.match(normalizedText(panel), /SEDE 2 · 2 equipos · Solicitudes 101, 102/);
-  assert.match(normalizedText(panel), /\$ 950\.000,50/);
+  assert.match(normalizedText(panel), /Egreso Pago a proveedor · Factura 99 -\$ 950\.000,50/);
   const times = elements(panel).filter(node => node.type === 'time');
   assert.equal(times[0].props.dateTime, cash.movimientos[0].fecha);
   assert.ok(normalizedText(times[0]).includes(formatting.formatoFechaHora(cash.movimientos[0].fecha)));
@@ -217,7 +220,7 @@ test('la caja de Bodega iPhone consulta los ingresos reales y permite actualizar
   assert.equal(button(tree, 'Ingresar equipos').props.disabled, false);
 
   button(panel, 'Actualizar caja').props.onClick();
-  assert.match(normalizedText(cashPanel(warehouse.render())), /Consultando ingresos/);
+  assert.match(normalizedText(cashPanel(warehouse.render())), /Consultando caja/);
   await settle();
   tree = warehouse.render();
   panel = cashPanel(tree);
@@ -230,9 +233,44 @@ test('la caja de Bodega iPhone consulta los ingresos reales y permite actualizar
   await settle();
   panel = cashPanel(warehouse.render());
   assert.match(normalizedText(panel), /Ingresos acumulados \$ 0/);
-  assert.match(normalizedText(panel), /Todavía no hay ingresos registrados/);
+  assert.match(normalizedText(panel), /Todavía no hay movimientos registrados/);
   assert.equal(warehouse.cashCalls.length, 3);
   assert.deepEqual(warehouse.calls, []);
+});
+
+test('guardar un pago al proveedor o un ingreso pagado vuelve a consultar caja e inventario y admite saldo negativo', async () => {
+  const responses = [100000, 200000, 1100000.25].map((egresos, index) => ({ body: { caja: {
+    ingresos: 1000000, egresos, saldo: 1000000 - egresos, cantidad: index + 2,
+    movimientos: [{ id: index + 1, fecha: '2027-01-03T15:30:00.000Z', tipo: 'EGRESO', valor: egresos, descripcion: 'Compra pagada' }],
+  } } }));
+  const warehouse = probe('workspace', undefined, fixtures, null, responses);
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  warehouse.render();
+  await settle();
+  const selected = warehouse.select(stock);
+  button(selected, 'Pagar al proveedor').props.onClick();
+  const payment = control(warehouse.render(), node => node.props?.['data-dialog']);
+  assert.equal(payment.props.action.type, 'payment');
+  assert.equal(warehouse.cashCalls.length, 1, 'Abrir el diálogo no cambia la caja');
+  payment.props.onSuccess('Pago registrado.');
+  assert.match(normalizedText(warehouse.render()), /Consultando caja de Bodega iPhone/);
+  await settle();
+  let tree = warehouse.render();
+  assert.equal(warehouse.cashCalls.length, 2);
+  assert.equal(warehouse.inventoryCalls.length, 2);
+  assert.match(normalizedText(tree), /Saldo disponible \$ 800\.000/);
+  button(tree, 'Ingresar equipos').props.onClick();
+  const intake = control(warehouse.render(), node => node.props?.['data-dialog']);
+  assert.equal(intake.props.action.type, 'intake');
+  intake.props.onSuccess('Equipo ingresado.');
+  warehouse.render();
+  await settle();
+  tree = warehouse.render();
+  assert.equal(warehouse.cashCalls.length, 3);
+  assert.equal(warehouse.inventoryCalls.length, 3);
+  const negative = control(tree, node => node.type === 'dd' && node.props['data-tone'] === 'negative');
+  assert.equal(normalizedText(negative), '-$ 100.000,25');
+  assert.match(normalizedText(tree), /Egreso Compra pagada -\$ 1\.100\.000,25/);
 });
 
 test('la selección muestra las tres acciones masivas y comprueba todos los equipos', () => {
@@ -357,6 +395,8 @@ test('todos los importes de ingreso, edición y edición masiva tienen formato d
   tree = intake.render();
   assert.equal(moneyField(tree, 'valorDeuda').input.props.value, '1.500.000');
   assert.equal(moneyField(tree, 'valorDeuda').raw.props.value, '1500000');
+  control(tree, node => node.type === 'select' && node.props.name === 'estadoFinanciero').props.onChange({ target: { value: 'CANCELADO' } });
+  assert.match(normalizedText(intake.render()), /El costo registrado por cada equipo se descontará de la Caja de Bodega iPhone al guardar/);
 
   const unlocked = item(13, { costo: 2100000.05, deuda: 0, saldo: 0, fechaDeuda: null, vencimiento: null, estadoFinanciero: 'CANCELADO' });
   const edit = probe('dialog', { type: 'edit', item: unlocked });
@@ -383,11 +423,13 @@ test('el pago al proveedor muestra pesos con separadores y conserva los centavos
   let tree = dialog.render();
   assert.equal(moneyField(tree, `pago-${first.id}`).input.props.value, '2.100.000');
   assert.equal(moneyField(tree, `pago-${second.id}`).input.props.value, '850.000,25');
+  assert.match(normalizedText(tree), /Total a descontar de Caja de Bodega iPhone \$ 2\.950\.000,25/);
 
   assert.equal(enterMoney(moneyField(tree, `pago-${first.id}`), '$ 1.050.000,50'), '');
   tree = dialog.render();
   assert.equal(enterMoney(moneyField(tree, `pago-${second.id}`), '0,01', 'insertText'), '');
   tree = dialog.render();
+  assert.match(normalizedText(tree), /Total a descontar de Caja de Bodega iPhone \$ 1\.050\.000,51/);
   const firstPayment = moneyField(tree, `pago-${first.id}`);
   const secondPayment = moneyField(tree, `pago-${second.id}`);
   assert.match(firstPayment.input.props.value, /^1\.050\.000,5(?:0)?$/);
@@ -413,6 +455,7 @@ test('el pago rechaza importes negativos, cero o superiores al saldo del equipo'
   assert.ok(enterMoney(field, '-1000'));
   assert.ok(enterMoney(field, '0'));
   assert.ok(enterMoney(moneyField(dialog.render(), `pago-${record.id}`), '$ 2.100.000,01'));
+  assert.match(normalizedText(dialog.render()), /Total a descontar de Caja de Bodega iPhone Revisa los importes/);
   for (const value of ['0', '2100000.01', '-1000']) {
     await dialog.submit({ [`pago-${record.id}`]: value, fecha: '2026-12-26', referencia: 'QA', observaciones: 'Prueba' });
     assert.equal(dialog.calls.length, 0);

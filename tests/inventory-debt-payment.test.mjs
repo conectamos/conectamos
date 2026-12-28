@@ -968,7 +968,7 @@ test("SQL real: caja lógica iPhone recibe aprobaciones Angie en lote, rollback 
   const { PATCH } = db.load("app/api/inventario/pagos-proveedor/route.ts", iphoneAdmin);
   const cajaRoute = db.load("app/api/bodega-iphone/route.ts", iphoneAdmin);
   const cajaGet = () => cajaRoute.GET(new Request("https://qa.test/api/bodega-iphone?caja=1"));
-  assert.deepEqual(await (await cajaGet()).json(), { caja: { ingresos: 0, cantidad: 0, movimientos: [] } });
+  assert.deepEqual(await (await cajaGet()).json(), { caja: { ingresos: 0, egresos: 0, saldo: 0, cantidad: 0, movimientos: [] } });
   await db.pg.exec(`ALTER TABLE "CajaMovimiento" ADD CONSTRAINT "test_error" CHECK (tipo <> 'INGRESO')`);
   assert.equal((await send(PATCH, "PATCH", { ids, accion: "APROBAR" })).status, 500);
   assert.equal((await db.pg.query('SELECT * FROM "InventarioSede" WHERE "estadoFinanciero" = $1', ["DEUDA"])).rows.length, 7);
@@ -986,14 +986,17 @@ test("SQL real: caja lógica iPhone recibe aprobaciones Angie en lote, rollback 
   assert.equal((await send(PATCH, "PATCH", { ids, accion: "APROBAR" })).status, 409);
   const caja = (await (await cajaGet()).json()).caja;
   assert.equal(caja.ingresos, 19_684_000);
+  assert.equal(caja.egresos, 0);
+  assert.equal(caja.saldo, 19_684_000);
   assert.equal(caja.cantidad, 1);
+  assert.equal(caja.movimientos[0].tipo, "INGRESO");
   assert.match(caja.movimientos[0].descripcion, /Bodega iPhone/);
   assert.ok(caja.movimientos[0].fecha.endsWith("Z"));
   assert.equal((await db.pg.query('SELECT * FROM "PrestamoSede"')).rows.length, 0);
   assert.equal((await db.pg.query('SELECT * FROM "CajaMovimiento"')).rows.length, 2);
 });
 
-test("caja iPhone calcula todos los ingresos exactos, devuelve los últimos 30 y respeta permisos", async (t) => {
+test("caja iPhone calcula ingresos y egresos exactos, devuelve los últimos 30 y respeta permisos", async (t) => {
   const db = await crearBaseIphone(t, { aplicarMigracion: false });
   await db.pg.exec(`ALTER TABLE "CajaMovimiento" ADD COLUMN "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
   await db.pg.exec(`
@@ -1004,7 +1007,10 @@ test("caja iPhone calcula todos los ingresos exactos, devuelve los últimos 30 y
     VALUES ('INGRESO', 'PAGO PRESTAMO ENTRE SEDES', 999999, 'Histórico', 1),
            ('INGRESO', 'ingreso bodega iphone', 888888, 'Otro', 1),
            ('EGRESO', 'PAGO IPHONE ANGIE', 777777, 'Salida histórica', 1),
-           ('EGRESO', 'INGRESO BODEGA IPHONE', 666666, 'Salida prueba', 1);
+           ('EGRESO', 'INGRESO BODEGA IPHONE', 666666, 'Salida prueba', 1),
+           ('INGRESO', 'EGRESO BODEGA IPHONE', 555555, 'Entrada errónea', 1);
+    INSERT INTO "CajaMovimiento" (tipo, concepto, valor, descripcion, "sedeId", "createdAt")
+    VALUES ('EGRESO', 'EGRESO BODEGA IPHONE', 40000.15, 'Pago proveedores', 1, '2026-12-28T11:00:00Z');
   `);
   const request = () => new Request("https://qa.test/api/bodega-iphone?caja=1");
   for (const session of [iphoneAdmin, { ...iphoneAdmin, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" }]) {
@@ -1013,10 +1019,15 @@ test("caja iPhone calcula todos los ingresos exactos, devuelve los últimos 30 y
     assert.equal(response.status, 200);
     const { caja } = await response.json();
     assert.equal(caja.ingresos, 35_000);
-    assert.equal(caja.cantidad, 35);
+    assert.equal(caja.egresos, 40_000.15);
+    assert.equal(caja.saldo, -5_000.15);
+    assert.equal(caja.cantidad, 36);
     assert.equal(caja.movimientos.length, 30);
-    assert.equal(caja.movimientos[0].descripcion, "Ingreso 35");
-    assert.equal(caja.movimientos.at(-1).descripcion, "Ingreso 6");
+    assert.equal(caja.movimientos[0].tipo, "EGRESO");
+    assert.equal(caja.movimientos[0].descripcion, "Pago proveedores");
+    assert.equal(caja.movimientos[1].tipo, "INGRESO");
+    assert.equal(caja.movimientos[1].descripcion, "Ingreso 35");
+    assert.equal(caja.movimientos.at(-1).descripcion, "Ingreso 7");
   }
   for (const session of [null, { ...iphoneAdmin, perfilTipo: "VENDEDOR" }, { ...iphoneAdmin, rolNombre: "BODEGA", perfilTipo: "BODEGA" }]) {
     const { GET } = db.load("app/api/bodega-iphone/route.ts", session);

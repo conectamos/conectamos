@@ -177,7 +177,7 @@ test('PDF de tabla y resumen calculan caja operativa con la misma política y co
 });
 
 test('Cierre diario exporta la cuenta iPhone sólo en global y conserva el egreso manual anterior', async () => {
-  const marca = createFixture().cashPolicy.CONCEPTO_CAJA_IPHONE_ANGIE;
+  const { CONCEPTO_CAJA_IPHONE_ANGIE: marca, CONCEPTO_EGRESO_CAJA_IPHONE: marcaEgreso } = createFixture().cashPolicy;
   const row = { ...syntheticRecords.movimientos[1], sedeId: 6, sede: { nombre: 'BODEGA PRINCIPAL' } };
   const records = {
     ...syntheticRecords,
@@ -185,12 +185,16 @@ test('Cierre diario exporta la cuenta iPhone sólo en global y conserva el egres
       ...syntheticRecords.movimientos,
       { ...row, id: 901, tipo: "INGRESO", concepto: marca, valor: 400, descripcion: "Ingreso de Bodega iPhone QA" },
       { ...row, id: 902, tipo: "EGRESO", concepto: "PAGO IPHONE ANGIE", valor: 50, descripcion: "Movimiento histórico QA" },
+      { ...row, id: 903, tipo: "EGRESO", concepto: marcaEgreso, valor: 175, descripcion: "Pago proveedor de Bodega iPhone QA" },
     ],
   };
   const global = await workbook(createFixture({ records }), { sedeId: '' });
   assert.equal(byId(global.rows, 901).getCell(5).value, "Bodega iPhone");
   assert.equal(byId(global.rows, 902).getCell(5).value, "BODEGA PRINCIPAL");
+  assert.equal(byId(global.rows, 903).getCell(5).value, "Bodega iPhone");
+  assert.equal(byId(global.rows, 903).getCell(6).value, 175);
   const principal = await workbook(createFixture({ records }), { sedeId: '6' });
   assert.equal(byId(principal.rows, 901), undefined);
+  assert.equal(byId(principal.rows, 903), undefined);
   assert.equal(byId(principal.rows, 902).getCell(5).value, "BODEGA PRINCIPAL");
 });

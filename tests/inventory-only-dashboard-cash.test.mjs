@@ -7,7 +7,7 @@ const at = new Date("2026-10-15T15:00:00Z");
 const empty = { cajaGeneralVentas: 0, saldoCaja: 0, cajaDisponible: 0, transferenciasVentas: 0,
   abonosTransferencia: 0, saldoTransferencias: 0, deudaEquipos: 200, financieras: {}, valorPendiente: 0,
   valorGarantia: 0, valorBodega: 200, totalGastosCartera: 0, prestamosPorCobrar: 0 };
-function fixture({ snapshot = null, snapshotExists = Boolean(snapshot) } = {}) {
+function fixture({ snapshot = null, snapshotExists = Boolean(snapshot), cajaIphone = false } = {}) {
   const sedes = [
     { id: 1, nombre: "BODEGA PRINCIPAL", soloInventarioPorCobrar: false },
     { id: 2, nombre: "Sucursal inventario", soloInventarioPorCobrar: true },
@@ -23,6 +23,14 @@ function fixture({ snapshot = null, snapshotExists = Boolean(snapshot) } = {}) {
     { sedeId: 3, tipo: "EGRESO", valor: 200, concepto: "GASTO", createdAt: at },
     { sedeId: 1, tipo: "INGRESO", valor: 193484000, concepto: "PAGO PRESTAMO ENTRE SEDES", createdAt: at },
   ];
+  if (cajaIphone) {
+    const { CONCEPTO_CAJA_IPHONE_ANGIE, CONCEPTO_EGRESO_CAJA_IPHONE } = modules({}).load("lib/cash-sede-policy.ts");
+    cash.push(
+      { sedeId: 1, tipo: "INGRESO", valor: 400, concepto: CONCEPTO_CAJA_IPHONE_ANGIE, createdAt: at },
+      { sedeId: 1, tipo: "EGRESO", valor: 175, concepto: CONCEPTO_EGRESO_CAJA_IPHONE, createdAt: at },
+      { sedeId: 1, tipo: "EGRESO", valor: 50, concepto: "PAGO IPHONE ANGIE", createdAt: at },
+    );
+  }
   const calls = [], writes = [];
   const matches = (row, where = {}) => {
     if (where.AND && !where.AND.every(part => matches(row, part))) return false;
@@ -78,6 +86,22 @@ test("caja normal con nombre Stand conserva su saldo y el consolidado conserva i
   const x = fixture();
   assert.deepEqual(await x.helper.getDashboardCashSummary({ sedeId: 3 }), { cajaGeneralVentas: 500.25, saldoCaja: -200, cajaDisponible: 300.25 });
   assert.deepEqual(await x.helper.getDashboardCashSummary(), { cajaGeneralVentas: 500.25, saldoCaja: 193483800, cajaDisponible: 193484300.25 });
+});
+
+test("saldo acumulado y snapshot preservan ambos movimientos de la cuenta iPhone fuera de caja física", async () => {
+  const x = fixture({ cajaIphone: true });
+  assert.equal((await x.helper.getDashboardCashSummary()).saldoCaja, 193483975);
+  assert.equal((await x.helper.getDashboardCashSummary({ sedeId: 1 })).saldoCaja, 193483950);
+  assert.equal((await x.helper.getFinancialDashboardSummary({ sedeId: 1, fechaCorte: cutoff })).saldoCaja, 193483950);
+  const captured = await x.helper.getFinancialDashboardSummaryForMonthlyReport({ periodKey: "2026-10", fechaCorte: cutoff });
+  assert.equal(captured.summary.saldoCaja, 193483975);
+  const frozen = fixture({ cajaIphone: true, snapshot: x.writes[0] });
+  frozen.sedes[0].soloInventarioPorCobrar = true;
+  assert.equal((await frozen.helper.getDashboardCashSummary()).saldoCaja, 25);
+  assert.equal((await frozen.helper.getDashboardCashSummary({ sedeId: 1 })).saldoCaja, 0);
+  const normalized = await frozen.helper.getFinancialDashboardSummaryForMonthlyReport({ periodKey: "2026-10", fechaCorte: cutoff });
+  assert.equal(normalized.summary.saldoCaja, 25);
+  assert.equal(frozen.writes.length, 0);
 });
 
 test("resumen financiero aplica caja cero y conserva inventario y deuda para la sede marcada", async () => {

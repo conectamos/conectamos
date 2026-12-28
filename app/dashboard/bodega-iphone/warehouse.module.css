@@ -113,20 +113,26 @@
 .cashSection { display: grid; gap: 16px; padding: 18px; scroll-margin-top: 24px; }
 .cashHeader { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
 .cashHeader .headerActions { flex-shrink: 0; }
-.cashMetrics { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); margin: 0; padding: 12px 0; border-radius: 10px; background: #f4f6f8; }
+.cashMetrics { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, .8fr); margin: 0; padding: 12px 0; border-radius: 10px; background: #f4f6f8; }
 .cashMetrics > div { min-width: 0; padding: 0 16px; }
 .cashMetrics > div + div { border-left: 1px solid #dbe2ea; }
 .cashMetrics dt { color: var(--muted); font-size: 13px; }
 .cashMetrics dd { margin: 4px 0 0; font-size: clamp(20px, 2.2vw, 30px); font-weight: 800; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.cashMetrics .cashTotal { color: #065f46; }
+.cashMetrics .cashTotal { color: #11161d; }
+.cashMetrics .cashTotal[data-tone="negative"], .cashExpense { color: #991b1b; }
+.cashIncome { color: #065f46; }
 .cashEmpty { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .cashLedger { min-width: 0; }
 .cashLedger summary { min-height: 44px; padding: 10px 0; font-size: 14px; font-weight: 750; cursor: pointer; }
 .cashLedger summary span { margin-left: 8px; color: var(--muted); font-weight: 500; }
 .cashLedger ul { display: grid; list-style: none; margin: 0; padding: 0; }
-.cashLedger li { display: grid; grid-template-columns: minmax(120px, .85fr) minmax(0, 2fr) minmax(110px, auto); gap: 8px 16px; align-items: start; padding: 12px 0; border-top: 1px solid var(--line); line-height: 1.45; font-size: 13px; overflow-wrap: anywhere; }
+.cashLedger li { display: grid; grid-template-columns: minmax(120px, .85fr) auto minmax(0, 2fr) minmax(110px, auto); gap: 8px 16px; align-items: start; padding: 12px 0; border-top: 1px solid var(--line); line-height: 1.45; font-size: 13px; overflow-wrap: anywhere; }
 .cashLedger time { color: var(--muted); }
-.cashLedger strong { text-align: right; font-variant-numeric: tabular-nums; color: #065f46; }
+.cashLedger strong { text-align: right; font-variant-numeric: tabular-nums; }
+.cashMovementType { justify-self: start; padding: 2px 8px; border-radius: 5px; font-weight: 700; white-space: nowrap; }
+.cashMovementType.cashIncome { background: #ecfdf5; }
+.cashMovementType.cashExpense { background: #fef2f2; }
+.cashDescription { min-width: 0; }
 
 .listHeader, .state { padding: 18px; }
 .state { display: grid; gap: 12px; justify-items: start; }
@@ -326,6 +332,8 @@
 .paymentList li > div { min-width: 0; display: grid; gap: 4px; }
 .paymentList li > div span { color: var(--muted); font-size: 12px; }
 .paymentList li label { width: min(210px, 45%); flex-shrink: 0; }
+.paymentTotal { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: #f4f6f8; font-size: 13px; }
+.paymentTotal strong { color: #991b1b; font-size: 16px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .history { gap: 10px; }
 .history > li { display: grid; gap: 5px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
 .history > li > span { color: var(--muted); font-size: 12px; }
@@ -333,6 +341,12 @@
 .eventData > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; padding: 4px 0; }
 .eventData dt { font-weight: 650; text-transform: capitalize; }
 .eventData dd { margin: 0; }
+
+@media (max-width: 1080px) {
+  .cashMetrics { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
+  .cashMetrics > div:nth-child(3) { border-left: 0; }
+  .cashMetrics > div:nth-child(n+3) { border-top: 1px solid #dbe2ea; padding-top: 12px; }
+}
 
 @media (max-width: 640px) {
   .heading, .listHeader { align-items: flex-start; flex-wrap: wrap; }
@@ -348,7 +362,8 @@
   .cashMetrics { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .cashMetrics > div + div { border-left: 0; border-top: 1px solid #dbe2ea; padding-top: 12px; }
   .cashLedger li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .cashLedger li > span { grid-column: 1 / -1; grid-row: 2; }
+  .cashLedger li > .cashMovementType { grid-column: 1; grid-row: 2; }
+  .cashLedger li > .cashDescription { grid-column: 1 / -1; grid-row: 3; }
   .cashLedger li > strong { grid-column: 2; grid-row: 1; }
 }
 

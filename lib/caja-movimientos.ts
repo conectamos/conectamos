@@ -1,6 +1,6 @@
 import { Prisma } from "@/app/generated/prisma/client";
 import { getBogotaDayRangeFromInput } from "@/lib/ventas-utils";
-import { CONCEPTO_CAJA_IPHONE_ANGIE, CUENTA_BODEGA_IPHONE, NOMBRE_CAJA_IPHONE, esIngresoCajaBodegaIphone, whereCajaMovimientoOperativa, whereIngresoCajaBodegaIphone } from "@/lib/cash-sede-policy";
+import { CONCEPTO_CAJA_IPHONE_ANGIE, CONCEPTO_EGRESO_CAJA_IPHONE, CUENTA_BODEGA_IPHONE, NOMBRE_CAJA_IPHONE, esMovimientoCajaBodegaIphone, whereCajaMovimientoOperativa, whereMovimientoCajaBodegaIphone } from "@/lib/cash-sede-policy";
 
 export const CONCEPTOS_PROTEGIDOS = new Set([
   "GASTO CARTERA",
@@ -9,6 +9,7 @@ export const CONCEPTOS_PROTEGIDOS = new Set([
   "ABONO TRANSFERENCIA",
   "ABONO FINANCIERA",
   CONCEPTO_CAJA_IPHONE_ANGIE,
+  CONCEPTO_EGRESO_CAJA_IPHONE,
 ]);
 export const CONCEPTO_GASTO_CARTERA = "GASTO CARTERA";
 export const CAJA_MOVIMIENTOS_LIMIT_DEFAULT = 300;
@@ -116,7 +117,7 @@ export function esMovimientoEditable(concepto: string | null | undefined) {
 }
 
 export function datosCuentaCajaMovimiento(movimiento: { tipo: string; concepto: string }) {
-  return esIngresoCajaBodegaIphone(movimiento)
+  return esMovimientoCajaBodegaIphone(movimiento)
     ? { cuentaCaja: CUENTA_BODEGA_IPHONE, cuentaCajaNombre: NOMBRE_CAJA_IPHONE }
     : {};
 }
@@ -169,7 +170,7 @@ export function buildCajaWhere(
         { descripcion: { contains: busqueda, mode: "insensitive" } },
         { sede: { nombre: { contains: busqueda, mode: "insensitive" } } },
         ...(NOMBRE_CAJA_IPHONE.toLowerCase().includes(busqueda.toLowerCase())
-          ? [whereIngresoCajaBodegaIphone()]
+          ? [whereMovimientoCajaBodegaIphone()]
           : []),
         ...(idBuscado && Number.isSafeInteger(idBuscado) && idBuscado <= 2147483647
           ? [{ id: idBuscado }]
@@ -178,7 +179,7 @@ export function buildCajaWhere(
     : [];
   const where: Prisma.CajaMovimientoWhereInput = {
     ...(options.cuenta === CUENTA_BODEGA_IPHONE
-      ? whereIngresoCajaBodegaIphone()
+      ? { AND: [whereMovimientoCajaBodegaIphone()] }
       : whereCajaMovimientoOperativa(sedeId, options.incluirCajaIphone)),
     ...(createdAt ? { createdAt } : {}),
     ...(busquedaWhere.length ? { OR: busquedaWhere } : {}),

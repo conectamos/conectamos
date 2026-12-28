@@ -5,7 +5,7 @@ import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import { CONDICIONES_IPHONE, LIMITE_LOTE_IPHONE, leerCentavosIphone, type IphoneCondicion, type IphoneEvento, type IphoneFicha, type IphoneItem, type IphoneProveedor } from "@/lib/bodega-iphone-domain";
 import { extraerImeisMasivos, revisarEntradasImeis } from "@/lib/inventory-imeis";
 import { formatoFechaHora, formatoPesos } from "@/lib/monthly-reports-view";
-import { formatPaymentAmountInput, normalizePaymentAmountInput } from "@/lib/proveedores-pagos";
+import { formatPaymentAmountInput, moneyValueToCents, normalizePaymentAmountInput } from "@/lib/proveedores-pagos";
 import IphoneReferenceField from "./iphone-reference-field";
 import SupplierSelector, { isPurchaseSupplierName } from "./supplier-selector";
 import { conditionLabels, iphonePost, iphoneRequest } from "./warehouse-view";
@@ -87,14 +87,16 @@ function validatePaymentAmount(amount: string, balance: number) {
   if (cents > leerCentavosIphone(balance, "el saldo", true)) {
     throw new Error(`El pago no puede superar el saldo de ${formatoPesos(balance)}.`);
   }
+  return cents;
 }
 
-function CopAmountField({ label, name, initialValue, readOnly, balance }: {
+function CopAmountField({ label, name, initialValue, readOnly, balance, onPaymentChange }: {
   label: string;
   name: "costo" | "valorDeuda" | `pago-${number}`;
   initialValue?: number;
   readOnly?: boolean;
   balance?: number;
+  onPaymentChange?: (cents: number | null) => void;
 }) {
   const [amount, setAmount] = useState(initialValue === undefined ? "" : String(initialValue));
 
@@ -102,6 +104,7 @@ function CopAmountField({ label, name, initialValue, readOnly, balance }: {
     const input = event.currentTarget;
     if (/[-−]/.test(input.value)) {
       input.setCustomValidity("Ingresa un valor sin signo negativo.");
+      onPaymentChange?.(null);
       return;
     }
 
@@ -117,10 +120,11 @@ function CopAmountField({ label, name, initialValue, readOnly, balance }: {
       typed = typed.replaceAll(".", "");
     }
     const nextAmount = normalizePaymentAmountInput(typed, amount, pasted);
+    let paymentCents: number | null = null;
     try {
       if (nextAmount) {
         const value = nextAmount.replace(/\.$/, "");
-        if (balance !== undefined) validatePaymentAmount(value, balance);
+        if (balance !== undefined) paymentCents = validatePaymentAmount(value, balance);
         else leerCentavosIphone(value, name === "costo" ? "costo" : "la deuda", name === "costo");
       }
       input.setCustomValidity("");
@@ -128,6 +132,7 @@ function CopAmountField({ label, name, initialValue, readOnly, balance }: {
       input.setCustomValidity(error instanceof Error ? error.message : "Revisa el valor ingresado.");
     }
     setAmount(nextAmount);
+    onPaymentChange?.(paymentCents);
   }
 
   return (
@@ -371,6 +376,7 @@ function IntakeFields({ bulk, onModeChange, imei, setImei, preview, onPreview, r
               <label>Fecha de vencimiento<input name="vencimiento" type="date" required /></label>
             </>
           )}
+          {financial === "CANCELADO" && <p className={styles.hint}>El costo registrado por cada equipo se descontará de la Caja de Bodega iPhone al guardar.</p>}
           {bulk && <p className={styles.hint}>Los datos del equipo y la compra se aplican a cada IMEI confirmado.</p>}
         </section>
       </div>
@@ -471,12 +477,16 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
   const [proveedorId, setProveedorId] = useState("");
   const [busy, setBusy] = useState<"review" | "send" | "catalog" | null>(null);
   const [error, setError] = useState("");
+  const [paymentAmounts, setPaymentAmounts] = useState<Record<number, number | null>>(() => action.type === "payment"
+    ? Object.fromEntries(action.items.map((item) => [item.id, moneyValueToCents(item.saldo)])) : {});
   const inFlight = useRef(false);
   const request = useRef<{ key: string; payload: string } | null>(null);
   const imeis = extraerImeisMasivos(imei);
   const previewOk = Boolean(preview && preview.detectados > 0 && preview.validos === preview.detectados);
   const intake = action.type === "intake";
   const purchaseSupplierSelected = proveedores.some((item) => String(item.id) === proveedorId && isPurchaseSupplierName(item.nombre));
+  const totalPaymentCents = Object.values(paymentAmounts).some((value) => value === null)
+    ? null : Object.values(paymentAmounts).reduce<number>((total, value) => total + (value ?? 0), 0);
 
   function changeImei(value: string) {
     setImei(value);
@@ -655,9 +665,11 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
                       {item.proveedor && <span>{item.proveedor}</span>}
                       <span>Saldo {formatoPesos(item.saldo)}</span>
                     </div>
-                    <CopAmountField label="Valor del pago (COP)" name={`pago-${item.id}`} initialValue={item.saldo} balance={item.saldo} />
+                    <CopAmountField label="Valor del pago (COP)" name={`pago-${item.id}`} initialValue={item.saldo} balance={item.saldo}
+                      onPaymentChange={(cents) => setPaymentAmounts((current) => ({ ...current, [item.id]: cents }))} />
                   </li>
                 ))}</ul>
+                <div className={styles.paymentTotal} aria-live="polite"><span>Total a descontar de Caja de Bodega iPhone</span><strong>{totalPaymentCents === null ? "Revisa los importes" : formatoPesos(totalPaymentCents / 100)}</strong></div>
                 <div className={styles.formGrid}>
                   <label>Fecha de pago<input name="fecha" type="date" defaultValue={today} required /></label>
                   <label>Referencia del pago<input name="referencia" maxLength={160} required /></label>

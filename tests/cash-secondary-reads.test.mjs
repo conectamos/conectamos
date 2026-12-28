@@ -159,26 +159,27 @@ test("dashboard global conserva ingresos y egresos comerciales de todas las sede
 });
 
 test("los resúmenes comerciales y financieros incluyen Bodega iPhone en global y la excluyen de Bodega principal", async () => {
-  const concepto = load("lib/cash-sede-policy.ts").CONCEPTO_CAJA_IPHONE_ANGIE;
+  const { CONCEPTO_CAJA_IPHONE_ANGIE: concepto, CONCEPTO_EGRESO_CAJA_IPHONE: conceptoEgreso } = load("lib/cash-sede-policy.ts");
   const movementRows = [
     ...movements,
     movement(100, 9, "INGRESO", 400, undefined, concepto),
     movement(101, 9, "INGRESO", 200, undefined, "PAGO PRESTAMO ENTRE SEDES"),
     movement(102, 9, "EGRESO", 50, undefined, "PAGO IPHONE ANGIE"),
     movement(103, 1, "EGRESO", 400, undefined, "PAGO PRESTAMO ENTRE SEDES"),
+    movement(104, 9, "EGRESO", 175, undefined, conceptoEgreso),
   ];
   const h = harness({ movementRows });
-  assert.equal((await financial(h)).cajaDisponible, 625);
+  assert.equal((await financial(h)).cajaDisponible, 450);
   assert.equal((await financial(h, 9)).cajaDisponible, 150);
   const dashboard = await (await h.dashboard()).json();
-  assert.equal(dashboard.saldo, 625);
+  assert.equal(dashboard.saldo, 450);
   assert.equal(dashboard.detalle.ingresosCaja, 675);
-  assert.equal(dashboard.detalle.egresosCaja, 470);
+  assert.equal(dashboard.detalle.egresosCaja, 645);
   const scoped = harness({ esAdmin: false, sedeId: 9, movementRows });
   assert.equal((await (await scoped.dashboard()).json()).saldo, 150);
   const globalCommercial = await h.commercial({ period: "2026-11" });
   const principalCommercial = await h.commercial({ period: "2026-11", sedeId: 9 });
-  assert.equal(globalCommercial.caja, 480);
+  assert.equal(globalCommercial.caja, 305);
   assert.equal(principalCommercial.caja, 150);
   assert.deepEqual(h.tables, h.initial);
 });

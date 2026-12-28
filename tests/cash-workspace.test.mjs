@@ -429,24 +429,30 @@ test('registro de movimiento conserva sede forzada para supervisor y precisión 
 });
 
 test('Caja iPhone conserva una cuenta lógica, Excel, movimientos históricos y permisos', async () => {
-  const { CONCEPTO_CAJA_IPHONE_ANGIE: marca, CUENTA_BODEGA_IPHONE: cuenta } = cashPolicy;
+  const { CONCEPTO_CAJA_IPHONE_ANGIE: marca, CONCEPTO_EGRESO_CAJA_IPHONE: marcaEgreso, CUENTA_BODEGA_IPHONE: cuenta } = cashPolicy;
   const bodega = { nombre: 'BODEGA PRINCIPAL', soloInventarioPorCobrar: false };
   const ingresoIphone = { ...movement, id: 91, sedeId: 9, sede: bodega, concepto: marca, valor: '400' };
   const ingresoPrincipal = { ...ingresoIphone, id: 92, concepto: 'PAGO PRESTAMO ENTRE SEDES', valor: '200' };
   const historico = { ...ingresoIphone, id: 93, tipo: 'EGRESO', concepto: 'PAGO IPHONE ANGIE', valor: '50' };
   const egresoSede = { ...movement, id: 94, tipo: 'EGRESO', concepto: 'PAGO PRESTAMO ENTRE SEDES', valor: '400' };
-  const fixture = [ingresoIphone, ingresoPrincipal, historico, egresoSede];
+  const egresoIphone = { ...ingresoIphone, id: 95, tipo: 'EGRESO', concepto: marcaEgreso, valor: '175', descripcion: 'Pago proveedor de prueba' };
+  const fixture = [ingresoIphone, ingresoPrincipal, historico, egresoSede, egresoIphone];
   const instance = probe(administrator, { data: fixture });
   const global = (await get(instance, 'paginated=1')).body;
-  assert.equal(global.total, 4);
+  assert.equal(global.total, 5);
   assert.equal(global.resumen.totalIngresos, 600);
-  assert.equal(global.resumen.totalEgresos, 450);
+  assert.equal(global.resumen.totalEgresos, 625);
   const tag = global.movimientos.find(row => row.id === 91);
   assert.equal(tag.sedeId, 9);
   assert.equal(tag.sede.nombre, 'BODEGA PRINCIPAL');
   assert.equal(tag.cuentaCajaNombre, 'Bodega iPhone');
   assert.equal(tag.cuentaCaja, cuenta);
   assert.equal(tag.editable, false);
+  const expense = global.movimientos.find(row => row.id === 95);
+  assert.equal(expense.sedeId, 9);
+  assert.equal(expense.cuentaCajaNombre, 'Bodega iPhone');
+  assert.equal(expense.cuentaCaja, cuenta);
+  assert.equal(expense.editable, false);
   const old = global.movimientos.find(row => row.id === 93);
   assert.equal(old.cuentaCajaNombre, undefined);
   assert.equal(old.editable, true);
@@ -454,29 +460,54 @@ test('Caja iPhone conserva una cuenta lógica, Excel, movimientos históricos y 
   assert.deepEqual(principal.movimientos.map(row => row.id), [93, 92]);
   assert.equal(principal.resumen.saldo, 150);
   const logical = (await get(instance, `paginated=1&cuenta=${cuenta}`)).body;
-  assert.deepEqual(logical.movimientos.map(row => row.id), [91]);
-  assert.equal(logical.resumen.saldo, 400);
+  assert.deepEqual(logical.movimientos.map(row => row.id), [95, 91]);
+  assert.deepEqual(logical.resumen, { totalIngresos: 400, totalEgresos: 175, saldo: 225, totalMovimientos: 2 });
+  const searched = (await get(instance, `paginated=1&cuenta=${cuenta}&q=EGRESO`)).body;
+  assert.deepEqual(searched.movimientos.map(row => row.id), [95]);
+  assert.equal(searched.resumen.totalEgresos, 175);
+  assert.equal((await get(instance, `paginated=1&cuenta=${cuenta}&q=PAGO%20PRESTAMO`)).body.total, 0);
   const { sheet, summary } = await workbook(instance, `cuenta=${cuenta}`);
   assert.equal(summary.getCell('B4').value, 'Bodega iPhone');
   assert.equal(summary.getCell('B7').value, 400);
+  assert.equal(summary.getCell('B8').value, 175);
+  assert.equal(summary.getCell('B9').value, 225);
   assert.equal(sheet.getCell('C2').value, 'Bodega iPhone');
-  assert.equal(sheet.getCell('E2').value, marca);
+  assert.equal(sheet.getCell('E2').value, marcaEgreso);
+  assert.equal(sheet.getCell('C3').value, 'Bodega iPhone');
+  assert.equal(sheet.getCell('E3').value, marca);
   const found = (await get(instance, 'paginated=1&q=Bodega%20iPhone')).body;
-  assert.deepEqual(found.movimientos.map(row => row.id), [91]);
+  assert.deepEqual(found.movimientos.map(row => row.id), [95, 91]);
   for (const user of [supervisor, { ...administrator, perfilTipo: 'SUPERVISOR_TIENDA' }]) {
     const scoped = probe(user, { data: fixture });
     assert.equal((await get(scoped, `cuenta=${cuenta}`)).response.status, 403);
     assert.equal((await scoped.exportGET(new Request(`http://qa.local/api/caja/export?cuenta=${cuenta}`))).status, 403);
-    assert.ok(!((await get(scoped, 'paginated=1')).body.movimientos.some(row => row.id === 91)));
+    assert.ok(!((await get(scoped, 'paginated=1')).body.movimientos.some(row => [91, 95].includes(row.id))));
   }
   assert.equal((await get(instance, `cuenta=${cuenta}&sedeId=9`)).response.status, 400);
   assert.equal((await instance.exportGET(new Request(`http://qa.local/api/caja/export?cuenta=${cuenta}&sedeId=9`))).status, 400);
   assert.equal((await get(instance, 'cuenta=desconocida')).response.status, 400);
-  assert.equal((await get(probe(auditor, { data: fixture }), `paginated=1&cuenta=${cuenta}`)).body.total, 1);
-  const registrar = new Request('http://qa.local/api/caja/registrar', { method: 'POST', body: JSON.stringify({ ...editBody, concepto: ` ${marca.toLowerCase()} ` }) });
-  assert.equal((await instance.registerPOST(registrar)).status, 400);
-  assert.equal((await instance.PUT(editRequest({ ...editBody, concepto: marca }, '93'))).status, 400);
+  assert.equal((await get(probe(auditor, { data: fixture }), `paginated=1&cuenta=${cuenta}`)).body.total, 2);
+  for (const concepto of [marca, marcaEgreso]) {
+    const registrar = new Request('http://qa.local/api/caja/registrar', { method: 'POST', body: JSON.stringify({ ...editBody, concepto: ` ${concepto.toLowerCase()} ` }) });
+    assert.equal((await instance.registerPOST(registrar)).status, 400);
+    assert.equal((await instance.PUT(editRequest({ ...editBody, concepto }, '93'))).status, 400);
+  }
+  assert.equal((await instance.PUT(editRequest(editBody, '95'))).status, 403);
+  assert.equal((await instance.DELETE(new Request('http://qa.local/api/caja?id=95', { method: 'DELETE' }))).status, 403);
   assert.deepEqual(instance.mutations, []);
+});
+
+test('las cuentas sólo reconocen las parejas exactas de concepto y tipo', () => {
+  const { CONCEPTO_CAJA_IPHONE_ANGIE: ingreso, CONCEPTO_EGRESO_CAJA_IPHONE: egreso, esMovimientoCajaBodegaIphone } = cashPolicy;
+  assert.equal(esMovimientoCajaBodegaIphone({ tipo: 'INGRESO', concepto: ingreso }), true);
+  assert.equal(esMovimientoCajaBodegaIphone({ tipo: 'EGRESO', concepto: egreso }), true);
+  for (const row of [
+    { tipo: 'EGRESO', concepto: ingreso }, { tipo: 'INGRESO', concepto: egreso },
+    { tipo: 'EGRESO', concepto: 'PAGO IPHONE ANGIE' }, { tipo: 'INGRESO', concepto: 'PAGO PRESTAMO ENTRE SEDES' },
+  ]) {
+    assert.equal(esMovimientoCajaBodegaIphone(row), false);
+    assert.deepEqual(caja.datosCuentaCajaMovimiento(row), {});
+  }
 });
 
 const jsx = require('react/jsx-runtime');

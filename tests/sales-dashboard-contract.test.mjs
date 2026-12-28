@@ -458,7 +458,7 @@ test("API ADMIN/AUDITOR mantienen filtros reales de sede y contrato completo; su
     assert.equal(cash.status, 200);
     assert.deepEqual(probe.calls.find((call) => call.name === "cash-group").args.where, {
       sedeId: rolNombre === "SUPERVISOR" ? 2 : 3, sede: { soloInventarioPorCobrar: false },
-      AND: [{ NOT: { tipo: "INGRESO", concepto: loadTypeScript("lib/cash-sede-policy.ts").CONCEPTO_CAJA_IPHONE_ANGIE } }],
+      AND: [{ NOT: loadTypeScript("lib/cash-sede-policy.ts").whereMovimientoCajaBodegaIphone() }],
       NOT: { concepto: "GASTO CARTERA" },
     });
     assert.equal((await cash.json()).resumen.saldo, -75.25);

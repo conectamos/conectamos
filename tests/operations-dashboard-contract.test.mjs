@@ -576,7 +576,7 @@ test("caja acumulada real suma caja de ventas e ingresos menos egresos, excluye 
   assert.deepEqual(calls[0].args.where, { sedeId: 2, sede: { soloInventarioPorCobrar: false }, fecha: { lt: fechaCorte }, createdAt: { lt: fechaCorte } });
   assert.deepEqual(calls[1].args.where, {
     sedeId: 2, sede: { soloInventarioPorCobrar: false },
-    AND: [{ NOT: { tipo: "INGRESO", concepto: loadTypeScript("lib/cash-sede-policy.ts").CONCEPTO_CAJA_IPHONE_ANGIE } }],
+    AND: [{ NOT: loadTypeScript("lib/cash-sede-policy.ts").whereMovimientoCajaBodegaIphone() }],
     createdAt: { lt: fechaCorte }, tipo: { in: ["INGRESO", "EGRESO"] }, NOT: { concepto: "GASTO CARTERA" },
   });
 });

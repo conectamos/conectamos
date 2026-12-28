@@ -260,7 +260,7 @@ export async function PUT(req: Request) {
       );
     }
     if (esConceptoCajaIphoneReservado(concepto)) {
-      return NextResponse.json({ error: "Este concepto se registra al aprobar pagos de iPhone Angie" }, { status: 400 });
+      return NextResponse.json({ error: "Este concepto se registra automáticamente desde Bodega iPhone" }, { status: 400 });
     }
 
     if (!valor || valor <= 0) {

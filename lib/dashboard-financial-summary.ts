@@ -1,6 +1,6 @@
 import prisma from "@/lib/prisma";
 import { obtenerCobroIphoneParaBalance } from "@/lib/bodega-iphone-balance";
-import { valorCajaOperativa, whereCajaOperativa, whereCajaMovimientoOperativa, whereIngresoCajaBodegaIphone } from "@/lib/cash-sede-policy";
+import { valorCajaOperativa, whereCajaOperativa, whereCajaMovimientoOperativa, whereMovimientoCajaBodegaIphone } from "@/lib/cash-sede-policy";
 import {
   NOMBRE_SEDE_BODEGA,
   esDeudaEntreSedes,
@@ -504,7 +504,7 @@ async function readCashSummary(options: {
     ? { ...(options?.sedeId ? { sedeId: options.sedeId } : {}), sede: { soloInventarioPorCobrar: true } }
     : whereCajaOperativa(options?.sedeId);
   const whereMovimientos = inventoryOnly
-    ? { ...whereSede, AND: [{ NOT: whereIngresoCajaBodegaIphone() }] }
+    ? { ...whereSede, AND: [{ NOT: whereMovimientoCajaBodegaIphone() }] }
     : whereCajaMovimientoOperativa(options?.sedeId);
   const whereFechaVenta = fechaCorte
     ? { fecha: { lt: fechaCorte }, createdAt: { lt: fechaCorte } }

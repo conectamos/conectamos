@@ -15,8 +15,10 @@ import styles from "./warehouse.module.css";
 type WarehouseData = { items: IphoneItem[]; sedes: SedeOption[]; proveedores: IphoneProveedor[]; hoy: string };
 type IphoneCash = {
   ingresos: number;
+  egresos: number;
+  saldo: number;
   cantidad: number;
-  movimientos: { id: number; fecha: string; valor: number; descripcion: string | null }[];
+  movimientos: { id: number; fecha: string; tipo: "INGRESO" | "EGRESO"; valor: number; descripcion: string | null }[];
 };
 type IphoneCashResult = { data: IphoneCash; error?: never } | { data?: never; error: string } | null;
 type Filters = {
@@ -89,26 +91,32 @@ function WarehouseCash({ result, onRefresh }: { result: IphoneCashResult; onRefr
   const cash = result?.data;
   return <section id="caja-iphone" className={`${styles.inventory} ${styles.cashSection}`} aria-labelledby="iphone-cash-title" aria-busy={!result}>
     <div className={styles.cashHeader}>
-      <SectionHeading icon="cash" id="iphone-cash-title" title="Caja de Bodega iPhone" description="Ingresos por pagos de iPhone Angie aprobados desde las sedes." />
+      <SectionHeading icon="cash" id="iphone-cash-title" title="Caja de Bodega iPhone" description="Ingresos de las sedes y egresos por compras y pagos a proveedores." />
       <div className={styles.headerActions}>
         <Link href="/caja?cuenta=BODEGA_IPHONE" className={styles.button}>Ver movimientos</Link>
         <button type="button" className={styles.button} onClick={onRefresh} disabled={!result}><DashboardIcon name="refresh" /> Actualizar caja</button>
       </div>
     </div>
-    {!result && <p role="status" className={styles.cashEmpty}>Consultando ingresos de Bodega iPhone…</p>}
+    {!result && <p role="status" className={styles.cashEmpty}>Consultando caja de Bodega iPhone…</p>}
     {result?.error && <p role="alert" className={styles.error}>{result.error}</p>}
     {cash && <>
       <dl className={styles.cashMetrics}>
-        <div><dt>Ingresos acumulados</dt><dd className={styles.cashTotal}>{formatoPesos(cash.ingresos)}</dd></div>
-        <div><dt>Movimientos de ingreso</dt><dd>{formatoNumero(cash.cantidad)}</dd></div>
+        <div><dt>Saldo disponible</dt><dd className={styles.cashTotal} data-tone={cash.saldo < 0 ? "negative" : undefined}>{formatoPesos(cash.saldo)}</dd></div>
+        <div><dt>Ingresos acumulados</dt><dd className={styles.cashIncome}>{formatoPesos(cash.ingresos)}</dd></div>
+        <div><dt>Egresos acumulados</dt><dd className={styles.cashExpense}>{formatoPesos(cash.egresos)}</dd></div>
+        <div><dt>Movimientos registrados</dt><dd>{formatoNumero(cash.cantidad)}</dd></div>
       </dl>
-      {cash.movimientos.length === 0 ? <p className={styles.cashEmpty}>Todavía no hay ingresos registrados en esta caja.</p> : <details className={styles.cashLedger}>
+      {cash.movimientos.length === 0 ? <p className={styles.cashEmpty}>Todavía no hay movimientos registrados en esta caja.</p> : <details className={styles.cashLedger}>
         <summary>Últimos movimientos <span>{formatoNumero(cash.movimientos.length)} de {formatoNumero(cash.cantidad)}</span></summary>
-        <ul aria-label="Ingresos recientes de Bodega iPhone">{cash.movimientos.map((item) => <li key={item.id}>
-          <time dateTime={item.fecha}>{formatoFechaHora(item.fecha)}</time>
-          <span>{item.descripcion || "Pago de iPhone Angie"}</span>
-          <strong>{formatoPesos(item.valor)}</strong>
-        </li>)}</ul>
+        <ul aria-label="Movimientos recientes de Bodega iPhone">{cash.movimientos.map((item) => {
+          const egreso = item.tipo === "EGRESO";
+          return <li key={item.id}>
+            <time dateTime={item.fecha}>{formatoFechaHora(item.fecha)}</time>
+            <span className={`${styles.cashMovementType} ${egreso ? styles.cashExpense : styles.cashIncome}`}>{egreso ? "Egreso" : "Ingreso"}</span>
+            <span className={styles.cashDescription}>{item.descripcion || (egreso ? "Pago a proveedor" : "Pago de iPhone Angie")}</span>
+            <strong className={egreso ? styles.cashExpense : styles.cashIncome}>{formatoPesos(egreso ? -item.valor : item.valor)}</strong>
+          </li>;
+        })}</ul>
       </details>}
     </>}
   </section>;
@@ -241,7 +249,7 @@ export default function IphoneWarehouse() {
     const controller = new AbortController();
     void iphoneRequest<{ caja: IphoneCash }>({ signal: controller.signal }, "?caja=1")
       .then(({ caja }) => {
-        if (!caja || !Number.isFinite(caja.ingresos) || !Number.isSafeInteger(caja.cantidad) || !Array.isArray(caja.movimientos)) {
+        if (!caja || !Number.isFinite(caja.ingresos) || !Number.isFinite(caja.egresos) || !Number.isFinite(caja.saldo) || !Number.isSafeInteger(caja.cantidad) || !Array.isArray(caja.movimientos)) {
           throw new Error("No se pudo consultar la caja de Bodega iPhone.");
         }
         if (!controller.signal.aborted) setCashResult({ data: caja });

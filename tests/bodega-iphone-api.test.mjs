@@ -91,6 +91,10 @@ test("abonos masivos, reintentos, pago total y edición auditada con saldos inde
   assert.equal(cancelado.pagado, 1500000.25);
   assert.equal(cancelado.vencimiento, null);
   assert.equal(cancelado.saldo, 0);
+  const cajaCompra = (await db.pg.query('SELECT id, tipo, concepto, valor, "sedeId" FROM "CajaMovimiento"')).rows;
+  assert.equal(cajaCompra.length, 1);
+  assert.deepEqual(cajaCompra[0], { id: cajaCompra[0].id, tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 1500000.25, sedeId: 1 });
+  assert.equal((await get(api, `?historial=${cancelado.id}`)).body.eventos[0].detalle.movimientoCajaId, cajaCompra[0].id);
   const abono = {
     accion: "pagar", clave: "pago-qa-123", fecha: "2026-11-05", referencia: "TRX-01", observaciones: "Abono",
     pagos: [{ id: primero.id, valor: "250000.1" }, { id: segundo.id, valor: "250000.2" }],
@@ -117,6 +121,15 @@ test("abonos masivos, reintentos, pago total y edición auditada con saldos inde
   assert.equal(eventos[1].usuario, iphoneAdmin.nombre);
   assert.equal(eventos[1].detalle.referencia, "TRX-01");
   assert.equal(eventos[0].detalle.color.antes, "Negro");
+  const egresos = (await db.pg.query('SELECT id, tipo, concepto, valor, "sedeId" FROM "CajaMovimiento" ORDER BY id')).rows;
+  assert.deepEqual(egresos.map(({ id, ...movimiento }) => movimiento), [
+    { tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 1500000.25, sedeId: 1 },
+    { tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 500000.3, sedeId: 1 },
+    { tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 1200000.15, sedeId: 1 },
+  ]);
+  assert.equal(eventos[1].detalle.movimientoCajaId, egresos[2].id);
+  assert.equal(eventos[2].detalle.movimientoCajaId, egresos[1].id);
+  assert.ok(eventos[1].detalle.pagoProveedorId > 0);
 });
 
 test("la migración conserva la obligación histórica con iPhone Angie y reserva el nombre para la deuda de sede", async (t) => {
@@ -260,4 +273,98 @@ test("una compra histórica sin proveedor conserva su reintento y permite comple
   assert.equal((await post(api, { ...ficha, accion: "editar", id: original.id, proveedorCompraId: 1 })).status, 409);
   const historial = (await get(api, `?historial=${original.id}`)).body.eventos;
   assert.equal(historial[0].detalle.proveedor.despues, actualizado.proveedor);
+});
+
+test("egresos iPhone de compra masiva y abonos son atómicos, idempotentes y no recontabilizan pagos históricos", async (t) => {
+  const db = await crearBaseIphone(t);
+  await db.pg.exec(`ALTER TABLE "CajaMovimiento" ADD COLUMN "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+  const api = db.load(route);
+  const proveedor = await agregarProveedor(api);
+  const credito = { ...equipo, proveedorCompraId: proveedor.id, imeis: [equipo.imeis[0]] };
+  assert.equal((await post(api, credito)).status, 200);
+  const [deudor] = (await get(api)).body.items;
+  const keyAntigua = "pago-proveedor-historico";
+  const historica = {
+    accion: "pagar", clave: keyAntigua, pagos: [{ id: deudor.id, valor: 100000 }],
+    fecha: "2026-11-03", referencia: "HIST-1", observaciones: "Pago previo al cambio",
+  };
+  // Datos anteriores que ya fueron aprobados, sin movimiento de Caja iPhone.
+  await db.pg.query(`
+    INSERT INTO "BodegaIphonePago" ("equipoId", "valor", "fecha", "referencia", "observaciones", "usuarioId", "usuario")
+    VALUES ($1, 100000, $2::date, $3, $4, $5, $6)
+  `, [deudor.id, historica.fecha, historica.referencia, historica.observaciones, iphoneAdmin.id, iphoneAdmin.nombre]);
+  const solicitudAnterior = { pagos: [{ id: deudor.id, centavos: 10000000 }], fecha: historica.fecha, referencia: historica.referencia, observaciones: historica.observaciones };
+  await db.pg.query(`
+    INSERT INTO "BodegaIphoneSolicitud" ("usuarioId", "accion", "clave", "solicitud", "resultado")
+    VALUES ($1, 'PAGAR_PROVEEDOR', $2, $3::jsonb, '{"cantidad":1}'::jsonb)
+  `, [iphoneAdmin.id, keyAntigua, JSON.stringify(solicitudAnterior)]);
+  assert.equal((await post(api, historica)).status, 200);
+  assert.equal((await db.pg.query('SELECT id FROM "CajaMovimiento"')).rows.length, 0);
+  assert.equal((await db.pg.query('SELECT id FROM "BodegaIphonePago"')).rows.length, 1);
+  const pagado = {
+    ...equipo, proveedorCompraId: proveedor.id, estadoFinanciero: "CANCELADO", deuda: undefined,
+    imeis: ["001234567890127", "001234567890128"], clave: "compra-pagada-masiva-qa",
+  };
+  const abono = {
+    ...historica, clave: "pago-proveedor-nuevo", pagos: [{ id: deudor.id, valor: "200000.25" }],
+    fecha: "2026-11-06", referencia: "TRX-NUEVA",
+  };
+  const tablas = ["BodegaIphoneEquipo", "BodegaIphonePago", "BodegaIphoneEvento", "BodegaIphoneSolicitud", "CajaMovimiento"];
+  const estado = async () => Promise.all(tablas.map(async (tabla) =>
+    (await db.pg.query(`SELECT * FROM "${tabla}" ORDER BY ${tabla === "BodegaIphoneSolicitud" ? '"clave"' : 'id'}`)).rows));
+  const antes = await estado();
+  assert.equal((await post(db.load(route, { ...iphoneAdmin, perfilTipo: "VENDEDOR" }), abono)).status, 403);
+  assert.deepEqual(await estado(), antes);
+  await db.pg.exec(`ALTER TABLE "CajaMovimiento" ADD CONSTRAINT "rechazo_egreso_prueba" CHECK (tipo <> 'EGRESO')`);
+  assert.equal((await post(api, pagado)).status, 500);
+  assert.deepEqual(await estado(), antes);
+  assert.equal((await post(api, abono)).status, 500);
+  assert.deepEqual(await estado(), antes);
+  await db.pg.exec(`ALTER TABLE "CajaMovimiento" DROP CONSTRAINT "rechazo_egreso_prueba"`);
+  assert.equal((await post(api, pagado)).status, 200);
+  assert.equal((await post(api, abono)).status, 200);
+  const despues = await estado();
+  assert.equal((await post(api, abono)).status, 200);
+  assert.equal((await post(api, pagado)).status, 200);
+  assert.deepEqual(await estado(), despues);
+  const egresos = (await db.pg.query('SELECT id, tipo, concepto, valor, "sedeId" FROM "CajaMovimiento" ORDER BY id')).rows;
+  assert.deepEqual(egresos.map(({ id, ...asiento }) => asiento), [
+    { tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 3000000.5, sedeId: 1 },
+    { tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 200000.25, sedeId: 1 },
+  ]);
+  const pagos = (await db.pg.query('SELECT id, valor::float8 AS valor FROM "BodegaIphonePago" ORDER BY id')).rows;
+  assert.deepEqual(pagos.map(({ valor }) => valor), [100000, 200000.25]);
+  const eventosPago = (await db.pg.query('SELECT detalle FROM "BodegaIphoneEvento" WHERE tipo = $1', ["PAGO_PROVEEDOR"])).rows;
+  assert.equal(eventosPago.length, 1);
+  assert.equal(eventosPago[0].detalle.pagoProveedorId, pagos[1].id);
+  assert.equal(eventosPago[0].detalle.movimientoCajaId, egresos[1].id);
+  const entradasPagadas = (await db.pg.query(`SELECT detalle FROM "BodegaIphoneEvento" WHERE tipo = 'INGRESO'
+    AND detalle->>'estadoFinanciero' = 'CANCELADO'`)).rows;
+  assert.equal(entradasPagadas.length, 2);
+  assert.ok(entradasPagadas.every(({ detalle }) => detalle.movimientoCajaId === egresos[0].id && detalle.valorPagado === 1500000.25));
+  const cajaIphone = (await get(api, "?caja=1")).body.caja;
+  assert.equal(cajaIphone.ingresos, 0);
+  assert.equal(cajaIphone.egresos, 3200000.75);
+  assert.equal(cajaIphone.saldo, -3200000.75);
+  assert.equal(cajaIphone.cantidad, 2);
+
+  const antiguaPagada = { ...pagado, imeis: ["001234567890129"], clave: "compra-pagada-historica" };
+  const { leerFichaIphone } = db.load("lib/bodega-iphone-domain.ts");
+  const fichaAnterior = leerFichaIphone(antiguaPagada);
+  await db.pg.query(`
+    INSERT INTO "BodegaIphoneEquipo" ("imei", "referencia", "capacidad", "condicion", "bateria", "color", "costo",
+      "fechaIngreso", "observaciones", "creadoPorId", "creadoPor", "proveedorCompraId", "proveedorCompra")
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, $13)
+  `, [antiguaPagada.imeis[0], fichaAnterior.referencia, fichaAnterior.capacidad, fichaAnterior.condicion, fichaAnterior.bateria,
+    fichaAnterior.color, fichaAnterior.costo, fichaAnterior.fechaIngreso, fichaAnterior.observaciones,
+    iphoneAdmin.id, iphoneAdmin.nombre, proveedor.id, proveedor.nombre]);
+  await db.pg.query(`
+    INSERT INTO "BodegaIphoneSolicitud" ("usuarioId", "accion", "clave", "solicitud", "resultado")
+    VALUES ($1, 'INGRESAR', $2, $3::jsonb, '{"cantidad":1}'::jsonb)
+  `, [iphoneAdmin.id, antiguaPagada.clave,
+    JSON.stringify({ imeis: antiguaPagada.imeis, ficha: fichaAnterior, deuda: null, proveedorCompraId: proveedor.id })]);
+  const previoReintento = await estado();
+  assert.equal((await post(api, antiguaPagada)).status, 200);
+  assert.deepEqual(await estado(), previoReintento);
+  assert.equal((await get(api, "?caja=1")).body.caja.egresos, 3200000.75);
 });

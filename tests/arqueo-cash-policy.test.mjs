@@ -28,7 +28,9 @@ function fixture({ session = user, inventoryOnly = true } = {}) {
     (!where.sedeId || row.sedeId === where.sedeId) && (!where.tipo || row.tipo === where.tipo) &&
     (!where.concepto || row.concepto === where.concepto) &&
     (!where.sede || sedes.find(sede => sede.id === row.sedeId)?.soloInventarioPorCobrar === where.sede.soloInventarioPorCobrar) &&
-    (!where.AND || where.AND.every(part => matches(row, part))) && (!where.NOT || !matches(row, where.NOT));
+    (!where.AND || where.AND.every(part => matches(row, part))) &&
+    (!where.OR || where.OR.some(part => matches(row, part))) &&
+    (!where.NOT || !matches(row, where.NOT));
   const aggregate = (name, data) => async args => { calls.push({ name, ...args }); return { _sum: Object.fromEntries(Object.keys(args._sum).map(key => [key, data.filter(row => matches(row, args.where)).reduce((sum, row) => sum + row[key], 0)])) }; };
   const prisma = {
     venta: { aggregate: aggregate('venta', sales) }, cajaMovimiento: { aggregate: aggregate('caja', cash) },
@@ -65,10 +67,11 @@ test('la sede operativa conserva saldo, arqueos capturados y fórmulas anteriore
   const operational = await get(p, 'sedeId=1&fecha=2026-10-09'); assert.equal(operational.body.cajaSistema, 80000);
 });
 
-test('arqueo de caja física excluye ingresos de la cuenta iPhone y conserva movimientos históricos', async () => {
+test('arqueo de caja física excluye ingresos y egresos de la cuenta iPhone y conserva movimientos históricos', async () => {
   const p = fixture({ inventoryOnly: false });
   p.cash.push(
     { sedeId: 1, tipo: 'INGRESO', concepto: policy.CONCEPTO_CAJA_IPHONE_ANGIE, valor: 400 },
+    { sedeId: 1, tipo: 'EGRESO', concepto: policy.CONCEPTO_EGRESO_CAJA_IPHONE, valor: 175 },
     { sedeId: 1, tipo: 'EGRESO', concepto: 'PAGO IPHONE ANGIE', valor: 50 },
   );
   const { body } = await get(p, 'sedeId=1&fecha=2026-10-09');
