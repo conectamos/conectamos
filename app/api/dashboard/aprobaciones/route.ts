@@ -247,12 +247,12 @@ export async function GET() {
       }));
 
     const itemsPagosProveedor: BandejaItem[] = solicitudesProveedor.map((solicitud) => ({
-      accion: puedeAprobarPagoProveedor ? "Aprobar pago" : "Pendiente de aprobación",
+      accion: "Ver lote en Préstamos",
       categoria: "pagos",
       detalle: `Solicitud de ${sedeNombre(solicitud.sedeId)} para pagar al proveedor ${solicitud.acreedor}. Requiere aprobación del administrador central.`,
       estado: "PENDIENTE",
       fecha: serializarFecha(solicitud.solicitadoEn),
-      href: "/inventario",
+      href: "/prestamos?estado=PAGO_PENDIENTE_APROBACION#pagos-proveedor",
       id: `pago-proveedor-${solicitud.id}`,
       imei: solicitud.imei,
       pagoProveedorId: solicitud.id,

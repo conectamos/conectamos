@@ -96,6 +96,7 @@ export async function liquidarPagoDirectoProveedor(
   tx: Prisma.TransactionClient,
   item: InventarioPagoProveedor,
   prestamosActivos: Awaited<ReturnType<typeof obtenerContextoPagoProveedor>>["prestamosActivos"],
+  { registrarEgreso = true, cerrarPrestamosActivos = true }: { registrarEgreso?: boolean; cerrarPrestamosActivos?: boolean } = {},
 ) {
   const estadoActual = String(item.estadoActual || "").toUpperCase();
   const deudaProveedor = esDeudaProveedor(item.deboA);
@@ -113,7 +114,7 @@ export async function liquidarPagoDirectoProveedor(
   );
 
   if (equipoPrestadoConDeudaProveedor) {
-    if (!sedeSoloInventario) await tx.cajaMovimiento.create({
+    if (registrarEgreso && !sedeSoloInventario) await tx.cajaMovimiento.create({
       data: {
         tipo: "EGRESO",
         concepto: "PAGO DEUDA INVENTARIO",
@@ -164,7 +165,7 @@ export async function liquidarPagoDirectoProveedor(
   }
 
   if (equipoTrasladadoConDeudaProveedor || equipoPrestamoPagoConDeudaProveedor) {
-    if (!sedeSoloInventario) await tx.cajaMovimiento.create({
+    if (registrarEgreso && !sedeSoloInventario) await tx.cajaMovimiento.create({
       data: {
         tipo: "EGRESO",
         concepto: "PAGO DEUDA INVENTARIO",
@@ -210,7 +211,7 @@ export async function liquidarPagoDirectoProveedor(
     return;
   }
 
-  if (!sedeSoloInventario) await tx.cajaMovimiento.create({
+  if (registrarEgreso && !sedeSoloInventario) await tx.cajaMovimiento.create({
     data: {
       tipo: "EGRESO",
       concepto: "PAGO DEUDA INVENTARIO",
@@ -236,7 +237,7 @@ export async function liquidarPagoDirectoProveedor(
     },
   });
 
-  if (prestamosActivos.length > 0) {
+  if (cerrarPrestamosActivos && prestamosActivos.length > 0) {
     await tx.prestamoSede.updateMany({
       where: {
         id: {
@@ -293,7 +294,7 @@ export async function liquidarPagoDirectoProveedor(
       estadoFinanciero: "PAGO",
       origen: item.origen || "INVENTARIO",
       observacion:
-        prestamosActivos.length > 0
+        cerrarPrestamosActivos && prestamosActivos.length > 0
           ? "Se pago la deuda del proveedor y se cerraron los prestamos activos del equipo."
           : "Se pago la deuda del equipo.",
     },

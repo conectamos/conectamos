@@ -251,6 +251,9 @@ export async function POST(req: Request) {
       }
 
       if (esProveedorPagoRequiereAprobacion(item.deboA)) {
+        if (!Number.isFinite(item.costo) || item.costo <= 0) {
+          return NextResponse.json({ error: "El valor de la deuda debe ser positivo" }, { status: 400 });
+        }
         const solicitud = await crearSolicitudPagoProveedor(tx, item, {
           id: user.id,
           nombre: user.perfilNombre || user.nombre,

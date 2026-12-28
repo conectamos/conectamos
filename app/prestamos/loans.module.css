@@ -162,6 +162,17 @@
 .pendingGroups[open] > .pendingSummary::after { transform: rotate(225deg); }
 .pendingSummary::-webkit-details-marker { display: none; }
 .pendingGroup { padding: 18px 0; border-top: 1px solid #e2e8f0; }
+.providerGroups { margin: 0 0 18px; border: 1px solid #e2e8f0; border-radius: 10px; padding: 0 18px; scroll-margin-top: 24px; }
+.providerHeading { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 16px; padding: 18px 0; }
+.providerHeading h2 { margin: 0; font-size: 18px; line-height: 1.35; }
+.providerHeading p { margin: 6px 0 0; color: #64748b; font-size: 13px; }
+.providerGroups > .muted { margin: 0 0 16px; }
+.providerId { display: inline-block; margin-left: 8px; padding: 2px 8px; font-size: 12px; color: #475569; background: #f1f5f9; border-radius: 5px; }
+.providerSelection { align-self: center; font-size: 13px; color: #475569; }
+.providerItemValue { margin-left: auto; text-align: right; overflow-wrap: anywhere; }
+.providerGroups .groupEquipment > label { justify-content: flex-start; flex-wrap: wrap; }
+.providerGroups .groupEquipment > label > span { flex: 1 1 150px; min-width: 0; }
+.providerGroups .button:disabled { cursor: not-allowed; }
 .pendingGroup > summary { cursor: pointer; min-height: 44px; font-size: 14px; font-weight: 600; line-height: 1.5; padding: 8px 0; }
 .groupHeading { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 .groupHeading h3, .groupHeading h4 { margin: 0; font-size: 15px; line-height: 1.45; }

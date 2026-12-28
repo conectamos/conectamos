@@ -545,8 +545,8 @@ test("Angie y Finser muestran la aprobación obligatoria, bloquean pagos pendien
   assert.equal(probe.view.totalSeleccionDeuda, rows.reduce((total, row) => total + row.costo, 0));
   assert.deepEqual(probe.view.itemsSeleccionadosParaPago.map((item) => item.id), [legacy.id, ordinary.id]);
   const pendingAction = probe.view.accionesEquipo(pending).find((action) => action.key === "pago-pendiente");
-  assert.equal(pendingAction.label, "Pago pendiente de aprobación");
-  assert.equal(pendingAction.disabled, true);
+  assert.equal(pendingAction.label, "Ver pagos en Préstamos");
+  assert.equal(pendingAction.href, "/prestamos?estado=PAGO_PENDIENTE_APROBACION#pagos-proveedor");
   assert.ok(!probe.view.accionesEquipo(pending).some((action) => action.key === "pago"));
   assert.equal(probe.view.accionesEquipo(ordinary).find((action) => action.key === "pago").label, "Pagar deuda");
   for (const variant of ["debt", "default"]) {
@@ -572,6 +572,50 @@ test("Angie y Finser muestran la aprobación obligatoria, bloquean pagos pendien
   await bulk.view.ejecutarPagoMasivo();
   assert.deepEqual(paid, [legacy.id, legacy.id, ordinary.id]);
   assert.match(bulk.state.mensaje, /1 solicitud pendiente de aprobación del pago/);
+});
+
+test("Deudas por acreedor ofrece acceso a pagos pendientes sin selección, usa filtros y respeta el acceso de cada perfil", { skip: baselineMode }, () => {
+  const pending = Array.from({ length: 11 }, (_, index) => ({
+    ...items[0], id: 600 + index, referencia: `Finser ${index}`, imei: String(100_000 + index).padStart(15, "0"),
+    deboA: "Proveedor FINSER", acreedorId: 121, acreedorNombre: "Proveedor FINSER", pagoProveedorPendiente: true,
+  }));
+  const angie = { ...pending[0], id: 611, imei: "000000000100011", deboA: "iPhone Angie", acreedorId: 122, acreedorNombre: "iPhone Angie" };
+  const settled = { ...pending[0], id: 612, imei: "000000000100012", pagoProveedorPendiente: false };
+  const stock = [...pending, angie, settled];
+  const href = "/prestamos?estado=PAGO_PENDIENTE_APROBACION#pagos-proveedor";
+  const hasLink = (tree) => elements(tree).some((node) => node?.type === "a" && node.props.href === href && textOf(node) === "Ver pagos pendientes en Préstamos");
+  const probe = pageProbe({ pestana: "deudas", items: stock, idsSeleccionados: [], acreedorDeudaClave: "id:121", filasPorPaginaDeudas: 10 });
+  let tree = probe.render().tree;
+  assert.match(textOf(tree), /11 pagos pendientes de aprobación en estos resultados/);
+  assert.ok(hasLink(tree));
+  assert.equal(probe.state.idsSeleccionados.length, 0);
+  assert.equal(componentProps(tree, inventoryDebtParts.DebtSelectionBar).payDisabled, true);
+  assert.equal(probe.calls.filter((call) => call.name === "fetch").length, 0);
+  probe.state.acreedorDeudaClave = "id:122";
+  tree = probe.render().tree;
+  assert.match(textOf(tree), /1 pago pendiente de aprobación en estos resultados/);
+  assert.ok(hasLink(tree));
+  probe.state.busquedaDeudas = "sin coincidencia";
+  assert.equal(hasLink(probe.render().tree), false);
+
+  for (const user of [
+    session,
+    { ...session, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" },
+    { ...session, rolNombre: "SUPERVISOR", perfilTipo: "SUPERVISOR_TIENDA" },
+  ]) {
+    const role = pageProbe({ user, pestana: "deudas", items: stock });
+    assert.ok(hasLink(role.render().tree));
+    role.state.pestana = "equipos";
+    role.render();
+    const actions = role.view.accionesEquipo(pending[0]);
+    assert.equal(actions.find((action) => action.key === "pago-pendiente").href, href);
+    assert.ok(!actions.some((action) => action.key === "pago"));
+  }
+  const restricted = pageProbe({ user: { ...session, perfilTipo: "VENDEDOR" }, pestana: "deudas", items: stock });
+  assert.equal(hasLink(restricted.render().tree), false);
+  assert.equal(restricted.view.accionesEquipo(pending[0]).find((action) => action.key === "pago-pendiente").disabled, true);
+  const unavailable = pageProbe({ inventarioCargado: false, pestana: "deudas", items: stock });
+  assert.equal(hasLink(unavailable.render().tree), false);
 });
 
 const deudaEntreSedesFixture = (id, cost, prestamoEstado = "APROBADO") => ({

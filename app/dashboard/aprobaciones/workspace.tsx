@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
 import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_components/dashboard-icon";
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
@@ -54,7 +54,6 @@ type SessionProps = {
 };
 
 type Filtro = "todos" | Categoria;
-type AccionPagoProveedor = "APROBAR" | "RECHAZAR";
 
 const filtros: Array<{ key: Filtro; label: string }> = [
   { key: "todos", label: "Todos" },
@@ -88,17 +87,7 @@ function prioridadLabel(prioridad: BandejaItem["prioridad"]) {
   return "Prioridad normal";
 }
 
-function ApprovalCard({
-  item,
-  deshabilitado,
-  procesando,
-  onResolverPagoProveedor,
-}: {
-  item: BandejaItem;
-  deshabilitado: boolean;
-  procesando: boolean;
-  onResolverPagoProveedor: (item: BandejaItem, accion: AccionPagoProveedor) => void;
-}) {
+function ApprovalCard({ item }: { item: BandejaItem }) {
   const config = categoriaConfig[item.categoria];
   const pagoProveedor = item.pagoProveedorId != null;
   const recorrido = item.sedeOrigen && item.sedeDestino && item.sedeOrigen !== item.sedeDestino
@@ -122,17 +111,10 @@ function ApprovalCard({
     <div className={styles.requestFooter}>
       <p><span className={styles.statusDot} />Estado <strong>{pagoProveedor ? "PENDIENTE DE APROBACIÓN" : item.estado}</strong></p>
       {pagoProveedor ? (
-        item.puedeAprobarPagoProveedor ? (
-          <div className={styles.paymentActions}>
-            <button type="button" className={styles.button} disabled={deshabilitado} onClick={() => onResolverPagoProveedor(item, "RECHAZAR")}>Rechazar</button>
-            <button type="button" className={styles.actionLink} disabled={deshabilitado} onClick={() => onResolverPagoProveedor(item, "APROBAR")}>
-              {procesando ? "Procesando…" : "Aprobar pago"}
-              <DashboardIcon name="cash" />
-            </button>
-          </div>
-        ) : (
-          <span className={styles.paymentWaiting}>En espera del administrador central</span>
-        )
+        <div className={styles.paymentActions}>
+          {!item.puedeAprobarPagoProveedor && <span className={styles.paymentWaiting}>En espera del administrador central</span>}
+          <Link href={item.href} className={styles.actionLink}>{item.accion}<DashboardIcon name="arrow" /></Link>
+        </div>
       ) : <Link href={item.href} className={styles.actionLink}>{item.accion}<DashboardIcon name="arrow" /></Link>}
     </div>
   </article>;
@@ -171,9 +153,6 @@ export default function AprobacionesWorkspace({
   const [cargando, setCargando] = useState(true);
   const [filtro, setFiltro] = useState<Filtro>("todos");
   const [busqueda, setBusqueda] = useState("");
-  const [procesandoPagoId, setProcesandoPagoId] = useState<number | null>(null);
-  const [resultadoPago, setResultadoPago] = useState<{ mensaje: string; error: boolean } | null>(null);
-  const pagoEnCurso = useRef(false);
   const esAdmin = ["ADMIN", "AUDITOR"].includes(
     String(session.rolNombre || "").trim().toUpperCase()
   );
@@ -233,43 +212,6 @@ export default function AprobacionesWorkspace({
     void cargarBandeja();
   }, [cargarBandeja]);
 
-  const resolverPagoProveedor = async (item: BandejaItem, accion: AccionPagoProveedor) => {
-    if (cargando || pagoEnCurso.current || !item.puedeAprobarPagoProveedor || item.pagoProveedorId == null) return;
-
-    const aprobando = accion === "APROBAR";
-    const resumen = `${item.proveedor} · ${item.sedeOrigen} · IMEI ${item.imei} · ${formatoPesos(item.valor)}`;
-    const aviso = aprobando
-      ? `¿Confirmas aprobar este pago?\n${resumen}\nSe registrará el pago y se descontará de caja cuando corresponda.`
-      : `¿Confirmas rechazar esta solicitud?\n${resumen}\nLa deuda seguirá pendiente.`;
-    if (!window.confirm(aviso)) return;
-
-    pagoEnCurso.current = true;
-    setProcesandoPagoId(item.pagoProveedorId);
-    setResultadoPago(null);
-    try {
-      const res = await fetch("/api/inventario/pagos-proveedor", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: item.pagoProveedorId, accion }),
-      });
-      const body = await res.json();
-      if (!res.ok) {
-        setResultadoPago({ mensaje: body.error || "No se pudo resolver el pago.", error: true });
-        return;
-      }
-      await cargarBandeja();
-      setResultadoPago({
-        mensaje: aprobando ? "Pago aprobado correctamente." : "Solicitud rechazada. La deuda sigue pendiente.",
-        error: false,
-      });
-    } catch {
-      setResultadoPago({ mensaje: "No se pudo resolver el pago. Actualiza la bandeja para comprobar su estado.", error: true });
-    } finally {
-      pagoEnCurso.current = false;
-      setProcesandoPagoId(null);
-    }
-  };
-
   const items = useMemo(() => data?.items ?? [], [data]);
   const resumen = data?.resumen ?? {
     alta: 0,
@@ -326,7 +268,7 @@ export default function AprobacionesWorkspace({
     <main className={styles.main}>
       <header className={styles.heading}>
         <div><h1>Bandeja de aprobaciones</h1><p>Préstamos, pagos, devoluciones y ventas</p></div>
-        <div className={styles.headingActions}><span className={styles.coverage} aria-label={"Sede consultada: " + cobertura}><DashboardIcon name="store" />{cobertura}</span><button type="button" className={styles.button + " " + styles.primary} disabled={cargando || procesandoPagoId != null} onClick={() => void cargarBandeja()}><DashboardIcon name="refresh" className={cargando ? styles.spinning : undefined} />{cargando ? "Actualizando…" : "Actualizar"}</button></div>
+        <div className={styles.headingActions}><span className={styles.coverage} aria-label={"Sede consultada: " + cobertura}><DashboardIcon name="store" />{cobertura}</span><button type="button" className={styles.button + " " + styles.primary} disabled={cargando} onClick={() => void cargarBandeja()}><DashboardIcon name="refresh" className={cargando ? styles.spinning : undefined} />{cargando ? "Actualizando…" : "Actualizar"}</button></div>
       </header>
       <section className={styles.metrics} aria-label="Resumen de aprobaciones" aria-busy={cargando}>{indicadores.map((item) => <article className={styles.metric} key={item.label}><span className={styles.metricIcon}><DashboardIcon name={item.icon} /></span><div><p>{item.label}</p><strong>{hayDatos ? item.value.toLocaleString("es-CO") : "—"}</strong></div></article>)}</section>
       <section className={styles.panel} aria-label="Solicitudes de aprobación" aria-busy={cargando}>
@@ -334,13 +276,12 @@ export default function AprobacionesWorkspace({
           <div className={styles.tabs} role="tablist" aria-label="Filtrar aprobaciones">{filtros.map((item) => <button key={item.key} id={"aprobaciones-tab-" + item.key} type="button" role="tab" aria-selected={filtro === item.key} aria-controls="aprobaciones-resultados" className={styles.tab + " " + (filtro === item.key ? styles.tabActive : "")} onClick={() => setFiltro(item.key)}>{item.label}<span>{hayDatos ? (item.key === "todos" ? resumen.total : resumen[item.key]).toLocaleString("es-CO") : "—"}</span></button>)}</div>
           <label className={styles.search}><DashboardIcon name="search" /><input aria-label="Buscar aprobaciones" value={busqueda} onChange={(event) => setBusqueda(event.target.value)} placeholder="Buscar IMEI, cliente, referencia o sede..." />{busqueda && <button type="button" aria-label="Limpiar búsqueda" onClick={() => setBusqueda("")}><DashboardIcon name="close" /></button>}</label>
         </div>
-        {resultadoPago && <p role={resultadoPago.error ? "alert" : "status"} className={styles.paymentFeedback + " " + (resultadoPago.error ? styles.paymentError : styles.paymentSuccess)}>{resultadoPago.mensaje}</p>}
         <div id="aprobaciones-resultados" role="tabpanel" aria-labelledby={"aprobaciones-tab-" + filtro} className={styles.results}>
           {mensaje ? <div className={styles.errorState} role="alert"><span className={styles.errorIcon}><DashboardIcon name="warning" /></span><h2>No se pudo cargar la bandeja</h2><p>{mensaje}</p><button type="button" className={styles.button} disabled={cargando} onClick={() => void cargarBandeja()}><DashboardIcon name="refresh" />Reintentar</button></div>
             : cargando && (!data || itemsFiltrados.length === 0) ? <LoadingCards />
             : bandejaVacia ? <div className={styles.emptyState}><EmptyInboxIllustration /><h2>No tienes aprobaciones pendientes</h2><p>No hay solicitudes pendientes para {cobertura}.</p><button type="button" className={styles.button} onClick={() => void cargarBandeja()}><DashboardIcon name="refresh" />Actualizar bandeja</button>{(busqueda || filtro !== "todos") && <button type="button" className={styles.textButton} onClick={limpiarFiltros}>Limpiar filtros</button>}</div>
             : itemsFiltrados.length === 0 && !cargando ? <div className={styles.emptyState}><span className={styles.noMatchIcon}><DashboardIcon name="search" /></span><h2>No hay solicitudes en esta vista</h2><p>{busqueda ? "No encontramos coincidencias para tu búsqueda." : "No hay pendientes en la categoría seleccionada."}</p><button type="button" className={styles.button} onClick={limpiarFiltros}><DashboardIcon name="refresh" />Limpiar filtros</button></div>
-            : <>{cargando && <p className={styles.refreshNotice} role="status"><span className={styles.spinner} />Actualizando bandeja…</p>}<div className={styles.requests}>{itemsFiltrados.map((item) => <ApprovalCard key={item.id} item={item} deshabilitado={cargando || procesandoPagoId != null} procesando={procesandoPagoId != null && item.pagoProveedorId === procesandoPagoId} onResolverPagoProveedor={(solicitud, accion) => void resolverPagoProveedor(solicitud, accion)} />)}</div></>}
+            : <>{cargando && <p className={styles.refreshNotice} role="status"><span className={styles.spinner} />Actualizando bandeja…</p>}<div className={styles.requests}>{itemsFiltrados.map((item) => <ApprovalCard key={item.id} item={item} />)}</div></>}
         </div>
         <footer className={styles.panelFooter}><span aria-live="polite">{cargando ? "Consultando…" : !hayDatos ? "Resultados no disponibles" : itemsFiltrados.length.toLocaleString("es-CO") + " " + (itemsFiltrados.length === 1 ? "resultado" : "resultados")}</span>{hayDatos && resumen.alta > 0 && <span className={styles.priorityNotice}><DashboardIcon name="warning" />{resumen.alta.toLocaleString("es-CO")} de prioridad alta</span>}</footer>
       </section>

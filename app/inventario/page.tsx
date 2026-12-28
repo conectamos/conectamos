@@ -304,6 +304,7 @@ export default function InventarioPage() {
   const rolActual = String(user?.rolNombre || "").toUpperCase();
   const esAdmin = ["ADMIN", "AUDITOR"].includes(rolActual);
   const puedeGestionarPagoEntreSedes = Boolean(user && !esRolBodega(user.rolNombre) && puedeAccederModulosOperativos(user.perfilTipo));
+  const puedeConsultarPrestamos = Boolean(user && puedeAccederModulosOperativos(user.perfilTipo));
   const puedeEliminar = rolActual === "ADMIN";
   const consultaScope = esAdmin ? `admin:${sedeFiltroId}` : `sede:${user?.sedeId ?? ""}`;
   const vistaDisponible = inventarioCargado && consultaCargada === consultaScope;
@@ -1048,6 +1049,9 @@ export default function InventarioPage() {
     [itemsSeleccionados]
   );
   const solicitudesPendientesProveedor = itemsSeleccionados.filter((item) => item.pagoProveedorPendiente).length;
+  const solicitudesPendientesProveedorVista = vistaDisponible && puedeConsultarPrestamos
+    ? itemsVista.filter((item) => item.pagoProveedorPendiente).length
+    : 0;
   const pagosProveedorRequierenAprobacion = itemsSeleccionadosParaPago.filter((item) => esProveedorPagoRequiereAprobacion(item.deboA)).length;
   const itemPagoVigente = items.find((item) => item.id === itemPago?.id);
   const pagoIndividualRequiereAprobacion = esProveedorPagoRequiereAprobacion(itemPago?.deboA);
@@ -1622,7 +1626,9 @@ export default function InventarioPage() {
     if (puedePasarAPendiente(item)) acciones.push({ key: "pendiente", label: "Marcar pendiente", icon: "clock", onClick: () => void cambiarEstado(item, "PENDIENTE"), disabled: cargando });
     if (puedePasarAGarantia(item)) acciones.push({ key: "garantia", label: "Marcar garantía", icon: "shield", onClick: () => void cambiarEstado(item, "GARANTIA"), disabled: cargando });
     if (puedePagarDeuda(item)) acciones.push({ key: "pago", label: esProveedorPagoRequiereAprobacion(item.deboA) ? "Solicitar pago" : "Pagar deuda", icon: "coins", onClick: () => abrirPagoDeuda(item), disabled: cargando });
-    else if (item.pagoProveedorPendiente) acciones.push({ key: "pago-pendiente", label: "Pago pendiente de aprobación", icon: "clock", disabled: true });
+    else if (item.pagoProveedorPendiente) acciones.push(puedeConsultarPrestamos
+      ? { key: "pago-pendiente", label: "Ver pagos en Préstamos", icon: "loans", href: "/prestamos?estado=PAGO_PENDIENTE_APROBACION#pagos-proveedor" }
+      : { key: "pago-pendiente", label: "Pago pendiente de aprobación", icon: "clock", disabled: true });
     if (pestana === "deudas" && puedeSolicitarPagoEntreSedes(item)) acciones.push({ key: "pago-sede", label: "Solicitar pago entre sedes", icon: "coins", onClick: () => abrirPagoEntreSedes([item]), disabled: cargando || cargandoInventario });
     else if (pestana === "deudas" && tieneDeudaEntreSedes(item) && item.prestamoEntrantePago?.estado === "PAGO_PENDIENTE_APROBACION") acciones.push({ key: "pago-sede", label: "Pago pendiente de aprobación", icon: "clock", disabled: true });
     if (puedeRegistrarCambioEquipo(item)) acciones.push({ key: "cambio", label: String(item.estadoActual || "").toUpperCase() === "VENDIDO" ? "Reemplazar equipo vendido" : "Registrar cambio de equipo", icon: "transfer", onClick: () => abrirCambioEquipo(item), disabled: cargando });
@@ -1893,6 +1899,18 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
               <CreditorsPanel creditors={vistaDisponible ? resumenDeudaPorAcreedor : []} selectedKey={acreedorDeudaClave} onSelect={(key) => { setAcreedorDeudaClave(key); setIdsSeleccionados([]); setPaginaDeudas(1); }} search={busquedaAcreedores} onSearch={(value) => { setBusquedaAcreedores(value); setIdsSeleccionados([]); }} loading={!vistaDisponible} error={!vistaDisponible && !cargandoInventario && Boolean(mensaje)} />
               <section className={`${styles.list} ${styles.debtEquipment}`} aria-label="Equipos con deuda">
                 <DebtEquipmentFilters search={busquedaDeudas} onSearch={(value) => { setBusquedaDeudas(value); setIdsSeleccionados([]); setPaginaDeudas(1); }} states={filtrosEstadoDeudas} onToggleState={(estado) => { setFiltrosEstadoDeudas((actuales) => actuales.includes(estado) ? actuales.filter((item) => item !== estado) : [...actuales, estado]); setIdsSeleccionados([]); setPaginaDeudas(1); }} onClear={limpiarFiltros} resultsCount={resultados} creditorLabel={acreedorDeudaClave === "TODOS" ? "Todos los acreedores" : resumenDeudaPorAcreedor.find((creditor) => creditor.key === acreedorDeudaClave)?.name || "Sin acreedor"} />
+                {solicitudesPendientesProveedorVista > 0 && (
+                  <div className={styles.pendingProviderApprovals}>
+                    <p aria-live="polite">
+                      <DashboardIcon name="clock" />
+                      <strong>{solicitudesPendientesProveedorVista} {solicitudesPendientesProveedorVista === 1 ? "pago pendiente" : "pagos pendientes"} de aprobación en estos resultados.</strong>
+                    </p>
+                    <Link href="/prestamos?estado=PAGO_PENDIENTE_APROBACION#pagos-proveedor">
+                      Ver pagos pendientes en Préstamos
+                      <DashboardIcon name="arrow" />
+                    </Link>
+                  </div>
+                )}
                 <DebtSelectionBar selectedCount={idsSeleccionados.length} total={totalSeleccionDeuda} resultsCount={resultados} pageCount={itemsPagina.length} allSelected={todosVisiblesSeleccionados} pageSelected={paginaSeleccionada} onSelectAll={alternarSeleccionVisibles} onSelectPage={alternarSeleccionPagina} onClear={limpiarSeleccionMasiva} onPay={() => setMostrarModalPagoMasivo(true)} onExport={() => void exportarSeleccionExcel()} exporting={exportandoExcel} exportDisabled={exportacionDeshabilitada} payDisabled={!vistaDisponible || !itemsSeleccionadosParaPago.length} busy={cargando || !vistaDisponible}
                   onRequestInterSitePayment={puedeGestionarPagoEntreSedes && itemsVista.some(tieneDeudaEntreSedes) ? () => abrirPagoEntreSedes(itemsSeleccionadosPagoEntreSedes) : undefined}
                   interSitePayDisabled={!vistaDisponible || cargandoInventario || !itemsSeleccionadosPagoEntreSedes.length}

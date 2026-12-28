@@ -1,7 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { getBodegaNavigation } from "@/lib/bodega-navigation";
+import { esAdministradorCentral, esPerfilAuditor, normalizarPerfilTipo } from "@/lib/access-control";
+import { esAcreedorPagoFinser } from "@/lib/prestamos";
 import Image from "next/image";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
@@ -40,6 +43,7 @@ type SessionUser = {
   sedeNombre: string;
   rolId: number;
   rolNombre: string;
+  perfilTipo?: string | null;
 };
 
 type Sede = {
@@ -70,6 +74,36 @@ type SolicitudPagoLoteSeleccionable = SolicitudPagoLote & {
   totalSeleccionado: number;
 };
 
+type PagoProveedor = {
+  id: number;
+  inventarioId: number;
+  imei: string;
+  referencia: string;
+  acreedor: string;
+  acreedorId: number | null;
+  valor: number;
+  sedeId: number;
+  sedeNombre: string;
+  solicitadoEn: string;
+  solicitadoPor: string;
+  destinoPago?: string | null;
+  puedeAprobar: boolean;
+};
+
+type LotePagoProveedor = {
+  key: string;
+  sedeNombre: string;
+  acreedor: string;
+  acreedorId: number | null;
+  total: number;
+  items: PagoProveedor[];
+  ultimoTiempo: number | null;
+};
+
+function claveLoteProveedor(item: PagoProveedor) {
+  return JSON.stringify([item.sedeId, item.acreedorId, item.acreedor]);
+}
+
 function formatoPesos(valor: number) {
   return `$ ${Number(valor || 0).toLocaleString("es-CO")}`;
 }
@@ -96,6 +130,8 @@ function imeisResumenLote(items: Prestamo[], expandido = false) {
 }
 
 export default function PrestamosPage() {
+  const searchParams = useSearchParams();
+  const abrirPagos = searchParams?.get("estado") === "PAGO_PENDIENTE_APROBACION";
   const [prestamos, setPrestamos] = useState<Prestamo[]>([]);
   const [mensaje, setMensaje] = useState("");
   const [cargando, setCargando] = useState(false);
@@ -103,21 +139,31 @@ export default function PrestamosPage() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [sedes, setSedes] = useState<Sede[]>([]);
   const [sedeFiltroId, setSedeFiltroId] = useState("TODAS");
-  const [filtroEstado, setFiltroEstado] = useState("TODOS");
-  const [busqueda, setBusqueda] = useState("");
+  const [filtroEstado, setFiltroEstado] = useState(abrirPagos ? "PAGO_PENDIENTE_APROBACION" : "TODOS");
+  const [busqueda, setBusqueda] = useState(searchParams?.get("buscar")?.trim() || "");
   const [lotesDetalleAbiertos, setLotesDetalleAbiertos] = useState<string[]>([]);
   const [lotesImeisExpandidos, setLotesImeisExpandidos] = useState<string[]>([]);
   const [idsSolicitudPago, setIdsSolicitudPago] = useState<number[]>([]);
-  const [pestana, setPestana] = useState<LoanTab>("Todos");
+  const [pestana, setPestana] = useState<LoanTab>(abrirPagos ? "Pagos" : "Todos");
   const [soloPagables, setSoloPagables] = useState(false);
   const [pagina, setPagina] = useState(1);
   const [filasPorPagina, setFilasPorPagina] = useState(5);
   const [detalleId, setDetalleId] = useState<number | null>(null);
   const [confirmacionPago, setConfirmacionPago] = useState<{ tipo: "solicitar" | "aprobar"; ids: number[] } | null>(null);
+  const [pagosProveedor, setPagosProveedor] = useState<PagoProveedor[]>([]);
+  const [cargandoPagosProveedor, setCargandoPagosProveedor] = useState(true);
+  const [errorPagosProveedor, setErrorPagosProveedor] = useState("");
+  const [idsProveedorExcluidos, setIdsProveedorExcluidos] = useState<number[]>([]);
+  const [confirmacionProveedor, setConfirmacionProveedor] = useState<{ accion: "APROBAR" | "RECHAZAR"; ids: number[]; loteKey: string } | null>(null);
+  const [errorConfirmacionProveedor, setErrorConfirmacionProveedor] = useState("");
   const solicitudListado = useRef(0);
+  const solicitudProveedorListado = useRef(0);
+  const resolviendoProveedor = useRef(false);
 
   const esAdmin = ["ADMIN", "AUDITOR"].includes(user?.rolNombre?.toUpperCase() || "");
   const esBodega = user?.rolNombre?.trim().toUpperCase() === "BODEGA";
+  const puedeAprobarProveedor = esAdministradorCentral(user);
+  const accesoTotalProveedor = puedeAprobarProveedor || (esAdmin && (!normalizarPerfilTipo(user?.perfilTipo) || esPerfilAuditor(user?.perfilTipo)));
   const mensajeEsError = mensaje.trim().toUpperCase().startsWith("ERROR");
 
   const cargarUsuario = useCallback(async () => {
@@ -180,6 +226,31 @@ export default function PrestamosPage() {
     }
   }, [esAdmin, esBodega, sedeFiltroId, user?.sedeId]);
 
+  const cargarPagosProveedor = useCallback(async () => {
+    if (!user || esBodega) return;
+    const solicitud = ++solicitudProveedorListado.current;
+    setCargandoPagosProveedor(true);
+    try {
+      const params = new URLSearchParams();
+      if (accesoTotalProveedor && sedeFiltroId !== "TODAS") params.set("sedeId", sedeFiltroId);
+      const endpoint = params.size ? `/api/inventario/pagos-proveedor?${params.toString()}` : "/api/inventario/pagos-proveedor";
+      const res = await fetch(endpoint, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok || !Array.isArray(data)) throw new Error(data?.error || "No se pudieron consultar los pagos a proveedores");
+      if (solicitud !== solicitudProveedorListado.current) return;
+      const visibles = (data as PagoProveedor[]).filter((item) => accesoTotalProveedor || item.sedeId === user.sedeId);
+      setPagosProveedor(visibles);
+      setIdsProveedorExcluidos((actuales) => actuales.filter((id) => visibles.some((item) => item.id === id)));
+      setErrorPagosProveedor("");
+    } catch (error) {
+      if (solicitud !== solicitudProveedorListado.current) return;
+      setPagosProveedor([]);
+      setErrorPagosProveedor(error instanceof Error ? error.message : "No se pudieron consultar los pagos a proveedores");
+    } finally {
+      if (solicitud === solicitudProveedorListado.current) setCargandoPagosProveedor(false);
+    }
+  }, [accesoTotalProveedor, esBodega, sedeFiltroId, user]);
+
   useEffect(() => {
     const init = async () => {
       await cargarUsuario();
@@ -195,14 +266,15 @@ export default function PrestamosPage() {
     }
 
     void cargarPrestamos();
-  }, [cargarPrestamos, user]);
+    void cargarPagosProveedor();
+  }, [cargarPrestamos, cargarPagosProveedor, user]);
 
   useLiveRefresh(async () => {
     if (!user) {
       return;
     }
 
-    await cargarPrestamos();
+    await Promise.all([cargarPrestamos(), cargarPagosProveedor()]);
   }, { enabled: Boolean(user), intervalMs: 30000 });
 
   const sedeFiltroNombre = useMemo(() => {
@@ -790,13 +862,108 @@ export default function PrestamosPage() {
     [lotesPagoPendiente]
   );
 
+  const pagosProveedorCobertura = useMemo(() => {
+    if (!user || esBodega) return [];
+    return pagosProveedor.filter((item) => accesoTotalProveedor || item.sedeId === user.sedeId);
+  }, [accesoTotalProveedor, esBodega, pagosProveedor, user]);
+
+  const mostrarPagosProveedor = !esBodega && !soloPagables && (pestana === "Todos" || pestana === "Pagos") &&
+    (filtroEstado === "TODOS" || filtroEstado === "PAGO_PENDIENTE_APROBACION");
+  const lotesProveedorTodos = useMemo(() => {
+    const ultimosLotes = new Map<string, LotePagoProveedor>();
+    const lotes: LotePagoProveedor[] = [];
+    const items = [...pagosProveedorCobertura].sort((a, b) => (tiempoSolicitudPago(a.solicitadoEn) ?? 0) - (tiempoSolicitudPago(b.solicitadoEn) ?? 0) || a.id - b.id);
+    for (const item of items) {
+      const base = claveLoteProveedor(item);
+      const tiempo = tiempoSolicitudPago(item.solicitadoEn);
+      let lote = ultimosLotes.get(base);
+      const mismoLote = lote && (lote.ultimoTiempo === null || tiempo === null
+        ? lote.ultimoTiempo === tiempo : tiempo - lote.ultimoTiempo <= 5 * 60 * 1000);
+      if (!mismoLote || !lote) {
+        lote = { key: `${base}:${item.id}`, sedeNombre: item.sedeNombre, acreedor: item.acreedor, acreedorId: item.acreedorId, total: 0, items: [], ultimoTiempo: tiempo };
+        ultimosLotes.set(base, lote);
+        lotes.push(lote);
+      }
+      lote.total += item.valor;
+      lote.items.push(item);
+      lote.ultimoTiempo = tiempo;
+    }
+    return lotes.sort((a, b) => b.total - a.total);
+  }, [pagosProveedorCobertura]);
+
+  const lotesProveedor = useMemo(() => {
+    const termino = busqueda.trim().toLowerCase();
+    return lotesProveedorTodos.filter((lote) => !termino || lote.items.some((item) =>
+      [item.imei, item.referencia, item.acreedor, item.sedeNombre, item.acreedorId].join(" ").toLowerCase().includes(termino)));
+  }, [busqueda, lotesProveedorTodos]);
+
+  const seleccionLoteProveedor = (lote: LotePagoProveedor) => lote.items.filter((item) =>
+    puedeAprobarProveedor && item.puedeAprobar && !idsProveedorExcluidos.includes(item.id));
+
+  const alternarSeleccionProveedor = (item: PagoProveedor) => {
+    if (cargando || cargandoPagosProveedor || !puedeAprobarProveedor || !item.puedeAprobar) return;
+    setIdsProveedorExcluidos((actuales) => actuales.includes(item.id)
+      ? actuales.filter((id) => id !== item.id) : [...actuales, item.id]);
+  };
+
+  const alternarGrupoProveedor = (lote: LotePagoProveedor) => {
+    if (cargando || cargandoPagosProveedor || !puedeAprobarProveedor) return;
+    const ids = lote.items.filter((item) => item.puedeAprobar).map((item) => item.id);
+    const todosSeleccionados = ids.every((id) => !idsProveedorExcluidos.includes(id));
+    setIdsProveedorExcluidos((actuales) => todosSeleccionados
+      ? Array.from(new Set([...actuales, ...ids])) : actuales.filter((id) => !ids.includes(id)));
+  };
+
+  const abrirConfirmacionProveedor = (lote: LotePagoProveedor, accion: "APROBAR" | "RECHAZAR") => {
+    if (cargando || cargandoPagosProveedor) return;
+    const ids = seleccionLoteProveedor(lote).map((item) => item.id);
+    if (ids.length === 0) return;
+    setErrorConfirmacionProveedor("");
+    setConfirmacionProveedor({ ids, accion, loteKey: lote.key });
+  };
+  const itemsConfirmacionProveedor = confirmacionProveedor ? pagosProveedorCobertura.filter((item) => confirmacionProveedor.ids.includes(item.id)) : [];
+  const loteConfirmacionProveedor = lotesProveedorTodos.find((lote) => lote.key === confirmacionProveedor?.loteKey);
+  const confirmacionProveedorValida = Boolean(puedeAprobarProveedor && confirmacionProveedor && itemsConfirmacionProveedor.length > 0 &&
+    itemsConfirmacionProveedor.length === confirmacionProveedor.ids.length && loteConfirmacionProveedor && itemsConfirmacionProveedor.every((item) =>
+      item.puedeAprobar && loteConfirmacionProveedor.items.some((solicitud) => solicitud.id === item.id)));
+  const totalConfirmacionProveedor = itemsConfirmacionProveedor.reduce((total, item) => total + item.valor, 0);
+
+  const confirmarPagoProveedor = async () => {
+    if (!confirmacionProveedor || !confirmacionProveedorValida || cargando || cargandoPagosProveedor || resolviendoProveedor.current) return;
+    resolviendoProveedor.current = true;
+    setCargando(true);
+    setErrorConfirmacionProveedor("");
+    setMensaje("");
+    try {
+      const res = await fetch("/api/inventario/pagos-proveedor", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: confirmacionProveedor.ids, accion: confirmacionProveedor.accion }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorConfirmacionProveedor(data.error || "No se pudo procesar el lote de proveedor");
+        return;
+      }
+      setMensaje(data.mensaje || (confirmacionProveedor.accion === "APROBAR" ? "Pago a proveedor aprobado correctamente" : "Solicitud rechazada correctamente"));
+      setConfirmacionProveedor(null);
+      await Promise.all([cargarPagosProveedor(), cargarPrestamos()]);
+    } catch {
+      setErrorConfirmacionProveedor("No se pudo confirmar el resultado del lote. Actualiza los pagos antes de volver a intentarlo.");
+      await cargarPagosProveedor();
+    } finally {
+      resolviendoProveedor.current = false;
+      setCargando(false);
+    }
+  };
+
   const totalPrestamos = prestamos.length;
   const totalDesdePrincipal = prestamos.filter((p) => p.prestamoDesdePrincipal).length;
   const totalEntreSedes = prestamos.filter((p) => !p.prestamoDesdePrincipal).length;
   const totalPendientes = prestamos.filter((p) => p.estado === "PENDIENTE").length;
   const totalPagoPendiente = prestamos.filter(
     (p) => p.estado === "PAGO_PENDIENTE_APROBACION"
-  ).length;
+  ).length + pagosProveedorCobertura.length;
   const totalFinalizados = prestamos.filter(
     (p) =>
       p.estado === "RECHAZADO" ||
@@ -938,7 +1105,7 @@ export default function PrestamosPage() {
     setIdsSolicitudPago((actuales) => todosPagablesPaginaSeleccionados
       ? actuales.filter((id) => !ids.includes(id)) : Array.from(new Set([...actuales, ...ids])));
   };
-  const cambiarConsulta = () => { setPagina(1); setIdsSolicitudPago([]); setDetalleId(null); };
+  const cambiarConsulta = () => { setPagina(1); setIdsSolicitudPago([]); setIdsProveedorExcluidos([]); setDetalleId(null); };
   const mostrarDisponiblesPago = () => { cambiarConsulta(); setSoloPagables(true); };
   const quitarFiltroDisponibles = () => { cambiarConsulta(); setSoloPagables(false); };
   const motivoNoSeleccionPago = (item: Prestamo) => {
@@ -1001,21 +1168,46 @@ export default function PrestamosPage() {
         {[
           ["Total", totalPrestamos], ["Bodega principal", totalDesdePrincipal], ["Entre sedes", totalEntreSedes],
           ["Pendientes", totalPendientes], ["Pago pendiente", totalPagoPendiente], ["Finalizados", totalFinalizados],
-        ].map(([label, value]) => <div className={styles.summaryMetric} key={label}><strong>{cargandoListado ? "—" : Number(value).toLocaleString("es-CO")}</strong><span>{label}</span></div>)}
+        ].map(([label, value]) => <div className={styles.summaryMetric} key={label}><strong>{cargandoListado || (label === "Pago pendiente" && !esBodega && (cargandoPagosProveedor || errorPagosProveedor)) ? "—" : Number(value).toLocaleString("es-CO")}</strong><span>{label}</span></div>)}
       </section>
       <section className={styles.panel} aria-label="Préstamos registrados">
         <div className={styles.filterBar}>
           <div className={styles.tabs} role="tablist" aria-label="Estado de los préstamos">{LOAN_TABS.map((tab) => <button key={tab} type="button" role="tab" aria-selected={pestana === tab} aria-controls="prestamos-listado"
             className={`${styles.tab} ${pestana === tab ? styles.tabActive : ""}`} onClick={() => { cambiarConsulta(); setSoloPagables(false); setPestana(tab); setFiltroEstado("TODOS"); }}>{tab}</button>)}</div>
           <div className={styles.filters}>
-            {esAdmin || esBodega ? <select aria-label="Filtrar por sede" value={sedeFiltroId} disabled={cargando} onChange={(event) => { cambiarConsulta(); setPrestamos([]); setMensaje(""); setCargandoListado(true); setSedeFiltroId(event.target.value); }}><option value="TODAS">{esBodega ? "Todos los destinos de bodega" : "Todas las sedes"}</option>{sedes.map((sede) => <option key={sede.id} value={String(sede.id)}>{sede.nombre}</option>)}</select>
+            {esAdmin || esBodega ? <select aria-label="Filtrar por sede" value={sedeFiltroId} disabled={cargando} onChange={(event) => { cambiarConsulta(); setPrestamos([]); setPagosProveedor([]); solicitudProveedorListado.current++; setCargandoPagosProveedor(true); setMensaje(""); setCargandoListado(true); setSedeFiltroId(event.target.value); }}><option value="TODAS">{esBodega ? "Todos los destinos de bodega" : "Todas las sedes"}</option>{sedes.map((sede) => <option key={sede.id} value={String(sede.id)}>{sede.nombre}</option>)}</select>
               : <span aria-label="Cobertura">{user?.sedeNombre || "Tu sede"}</span>}
             <select aria-label="Filtrar por estado" value={filtroEstado} onChange={(event) => { cambiarConsulta(); setSoloPagables(false); setPestana("Todos"); setFiltroEstado(event.target.value); }}>
               {estadosFiltro.map((estado) => <option key={estado} value={estado}>{estado === "TODOS" ? "Todos los estados" : textoEstadoPrestamo(estado)}</option>)}
             </select>
           </div>
         </div>
-        <div className={styles.searchLine}><label className={styles.search}><DashboardIcon name="search" /><input aria-label="Buscar préstamos" placeholder="Buscar por IMEI, referencia o sede" value={busqueda} onChange={(event) => { cambiarConsulta(); setBusqueda(event.target.value); }} /></label><span className={styles.resultCount} aria-live="polite">{cargandoListado ? "Cargando…" : `${prestamosFiltrados.length.toLocaleString("es-CO")} registros`}</span></div>
+        <div className={styles.searchLine}><label className={styles.search}><DashboardIcon name="search" /><input aria-label="Buscar préstamos" placeholder="Buscar por IMEI, referencia, proveedor o sede" value={busqueda} onChange={(event) => { cambiarConsulta(); setBusqueda(event.target.value); }} /></label><span className={styles.resultCount} aria-live="polite">{cargandoListado ? "Cargando…" : `${prestamosFiltrados.length.toLocaleString("es-CO")} registros`}</span></div>
+        {mostrarPagosProveedor && (pagosProveedorCobertura.length > 0 || pestana === "Pagos" || filtroEstado === "PAGO_PENDIENTE_APROBACION" || errorPagosProveedor) && <section className={styles.providerGroups} id="pagos-proveedor" aria-label="Pagos a proveedores por aprobar" aria-busy={cargandoPagosProveedor}>
+          <div className={styles.providerHeading}>
+            <div><h2>Pagos a proveedores por aprobar</h2><p>{errorPagosProveedor ? "Consulta no disponible" : cargandoPagosProveedor && pagosProveedorCobertura.length === 0 ? "Consultando solicitudes…" : `${lotesProveedor.length} ${lotesProveedor.length === 1 ? "lote" : "lotes"} · ${lotesProveedor.reduce((total, lote) => total + lote.items.length, 0)} equipos · ${formatoPesos(lotesProveedor.reduce((total, lote) => total + lote.total, 0))}`}</p></div>
+            <button type="button" className={styles.button} disabled={cargando || cargandoPagosProveedor} onClick={() => void cargarPagosProveedor()}><DashboardIcon name="refresh" />{cargandoPagosProveedor ? "Consultando…" : "Actualizar"}</button>
+          </div>
+          {errorPagosProveedor ? <p className={styles.error} role="alert">{errorPagosProveedor}. Vuelve a consultar.</p> : cargandoPagosProveedor && pagosProveedorCobertura.length === 0 ? <p className={styles.muted} role="status">Consultando pagos a proveedores…</p> : lotesProveedor.length === 0 ? <p className={styles.muted}>No hay pagos a proveedores pendientes para esta consulta.</p> : lotesProveedor.map((lote) => {
+            const detalleKey = `proveedor:${lote.key}`;
+            const detalleAbierto = lotesDetalleAbiertos.includes(detalleKey);
+            const seleccionados = seleccionLoteProveedor(lote);
+            const puedeGestionar = puedeAprobarProveedor && lote.items.some((item) => item.puedeAprobar);
+            const seleccionCompleta = seleccionados.length === lote.items.filter((item) => item.puedeAprobar).length;
+            const disabled = cargando || cargandoPagosProveedor;
+            return <article className={styles.pendingGroup} key={lote.key} aria-label={`${lote.acreedor} · ${lote.sedeNombre}`}>
+              <div className={styles.groupHeading}><div><h3>{lote.sedeNombre} paga a {lote.acreedor}{lote.acreedorId != null && <span className={styles.providerId}>ID {lote.acreedorId}</span>}</h3><p>{lote.items.length} {lote.items.length === 1 ? "equipo" : "equipos"} · Pendiente de aprobación central</p><p>Solicitado: {new Date(lote.items[0].solicitadoEn).toLocaleString("es-CO")}</p>{lote.items[0].destinoPago && <p>Destino de caja: {lote.items[0].destinoPago}</p>}</div><strong>{formatoPesos(lote.total)}</strong></div>
+              <div className={styles.detailActions}>
+                <button type="button" className={styles.button} aria-expanded={detalleAbierto} aria-controls={`proveedor-lote-${lote.items[0].id}`} onClick={() => alternarDetalleLote(detalleKey)}>{detalleAbierto ? "Ocultar detalle del lote" : "Ver detalle del lote"}</button>
+                {puedeGestionar ? <><span className={styles.providerSelection}>{seleccionados.length} seleccionados · {formatoPesos(seleccionados.reduce((total, item) => total + item.valor, 0))}</span><button type="button" className={styles.button} disabled={disabled || seleccionados.length === 0} onClick={() => abrirConfirmacionProveedor(lote, "RECHAZAR")}>Rechazar lote</button><button type="button" className={`${styles.button} ${styles.primary}`} disabled={disabled || seleccionados.length === 0} onClick={() => abrirConfirmacionProveedor(lote, "APROBAR")}>Aprobar lote</button></> : <span className={styles.muted}>En espera del administrador central</span>}
+              </div>
+              {detalleAbierto && <div id={`proveedor-lote-${lote.items[0].id}`} className={styles.groupEquipment}>
+                {puedeGestionar && <button type="button" className={styles.button} disabled={disabled} onClick={() => alternarGrupoProveedor(lote)}>{seleccionCompleta ? "Quitar selección del lote" : "Seleccionar todo el lote"}</button>}
+                {lote.items.map((item) => <label key={item.id}>{puedeGestionar && <input type="checkbox" aria-label={`Seleccionar IMEI ${item.imei}`} checked={seleccionados.some((seleccionado) => seleccionado.id === item.id)} disabled={disabled || !item.puedeAprobar} onChange={() => alternarSeleccionProveedor(item)} />}<span><strong>{item.referencia}</strong> · IMEI {item.imei}<br /><span className={styles.muted}>Solicitado {new Date(item.solicitadoEn).toLocaleString("es-CO")}</span></span><strong className={styles.providerItemValue}>{formatoPesos(item.valor)}</strong></label>)}
+              </div>}
+            </article>;
+          })}
+        </section>}
         {soloPagables && <div className={styles.availableFilter} role="status"><span>Mostrando solo disponibles para pago</span><button type="button" onClick={quitarFiltroDisponibles} aria-label="Quitar filtro de disponibles">Mostrar todos <DashboardIcon name="close" /></button></div>}
         <div id="prestamos-listado" role="tabpanel" aria-label={pestana} className={styles.tableWrap}>
           <table className={styles.table}>
@@ -1098,6 +1290,16 @@ export default function PrestamosPage() {
         </section>)}
       </details>}
     </main>
+    {confirmacionProveedor && <LoanDialog title={confirmacionProveedor.accion === "APROBAR" ? "Confirmar pago a proveedor" : "Rechazar lote de proveedor"} open busy={cargando} onClose={() => setConfirmacionProveedor(null)} footer={<><button type="button" className={styles.button} disabled={cargando} onClick={() => setConfirmacionProveedor(null)}>Cancelar</button><button type="button" className={`${styles.button} ${styles.primary}`} disabled={cargando || cargandoPagosProveedor || !confirmacionProveedorValida} onClick={() => void confirmarPagoProveedor()}>{cargando ? "Procesando…" : confirmacionProveedor.accion === "APROBAR" ? "Confirmar aprobación" : "Confirmar rechazo"}</button></>}>
+      <div className={styles.confirmationOverview}><div><span>{confirmacionProveedor.accion === "APROBAR" ? "Total a aprobar" : "Total de la solicitud"}</span><strong>{formatoPesos(totalConfirmacionProveedor)}</strong></div><p>{itemsConfirmacionProveedor.length} {itemsConfirmacionProveedor.length === 1 ? "equipo" : "equipos"}</p></div>
+      {!confirmacionProveedorValida && <p className={styles.error} role="alert">La selección cambió. Cierra esta ventana y revisa los pagos.</p>}
+      {errorConfirmacionProveedor && <p className={styles.error} role="alert">{errorConfirmacionProveedor}</p>}
+      {itemsConfirmacionProveedor[0] && <>
+        <p><strong>{itemsConfirmacionProveedor[0].sedeNombre} paga a {itemsConfirmacionProveedor[0].acreedor}</strong></p>
+        <p>{confirmacionProveedor.accion === "RECHAZAR" ? "La deuda seguirá pendiente y la caja no se modificará." : esAcreedorPagoFinser(itemsConfirmacionProveedor[0].acreedor) ? `El importe ingresará a ${itemsConfirmacionProveedor[0].destinoPago || "Bodega principal"} y se descontará de caja de la sede cuando corresponda.` : "El importe se registrará como pago al proveedor y se descontará de la caja de la sede cuando corresponda."}</p>
+      </>}
+      <ul className={styles.confirmationEquipment} aria-label="Equipos del lote de proveedor">{itemsConfirmacionProveedor.map((item) => <li key={item.id}><div><strong>{item.referencia}</strong><span>IMEI {item.imei}</span></div><strong>{formatoPesos(item.valor)}</strong></li>)}</ul>
+    </LoanDialog>}
     {!esBodega && confirmacionPago && <LoanDialog title={confirmacionPago.tipo === "solicitar" ? "Confirmar envío a pagar" : "Confirmar aprobación de pago"} open busy={cargando} onClose={() => setConfirmacionPago(null)} footer={<><button type="button" className={styles.button} disabled={cargando} onClick={() => setConfirmacionPago(null)}>Cancelar</button><button type="button" className={`${styles.button} ${styles.primary}`} disabled={cargando || cargandoListado || !confirmacionValida} onClick={() => void confirmarPago()}>{cargando ? "Procesando…" : confirmacionPago.tipo === "solicitar" ? "Confirmar envío" : "Confirmar aprobación"}</button></>}>
       <div className={styles.confirmationOverview}>
         <div><span>{confirmacionPago.tipo === "solicitar" ? "Total a enviar" : "Total a aprobar"}</span><strong>{formatoPesos(totalConfirmacion)}</strong></div>

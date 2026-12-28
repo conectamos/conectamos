@@ -134,8 +134,12 @@ export function esAcreedorPagoIphoneAngie(deboA: string | null | undefined) {
   return nombre === "IPHONE ANGIE" || nombre === "ANGIE";
 }
 
+export function esAcreedorPagoFinser(deboA: string | null | undefined) {
+  return normalizarProveedorPago(deboA) === "FINSER";
+}
+
 export function esProveedorPagoRequiereAprobacion(deboA: string | null | undefined) {
-  return esAcreedorPagoIphoneAngie(deboA) || normalizarProveedorPago(deboA) === "FINSER";
+  return esAcreedorPagoIphoneAngie(deboA) || esAcreedorPagoFinser(deboA);
 }
 
 export function esDeudaProveedor(deboA: string | null | undefined) {

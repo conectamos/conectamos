@@ -428,6 +428,7 @@ const pagosProveedor = [
   { id: 51, inventarioId: 100, imei: "000000000000100", referencia: "iPhone recibido", acreedor: "iPhone Angie", valor: 1_250_000.5, sedeId: 1, solicitadoEn: date(10) },
   { id: 52, inventarioId: 101, imei: "000000000000101", referencia: "Equipo acreditado", acreedor: "Proveedor FINSER", valor: 720_000, sedeId: 2, solicitadoEn: date(11) },
 ];
+const pagosProveedorHref = "/prestamos?estado=PAGO_PENDIENTE_APROBACION#pagos-proveedor";
 
 test("los pagos de Angie y Finser preservan acreedor, sede, equipo, valor, fecha y todos los contadores", async () => {
   const probe = apiProbe(apiSession, { providerPayments: pagosProveedor });
@@ -448,6 +449,8 @@ test("los pagos de Angie y Finser preservan acreedor, sede, equipo, valor, fecha
     assert.equal(item.fecha, pago.solicitadoEn.toISOString());
     assert.equal(item.puedeAprobarPagoProveedor, true);
     assert.equal(item.estado, "PENDIENTE");
+    assert.equal(item.accion, "Ver lote en Préstamos");
+    assert.equal(item.href, pagosProveedorHref);
   }
 });
 
@@ -467,14 +470,14 @@ test("el auditor consulta sin aprobar y los perfiles de sede no reciben pagos de
     const pagos = body.items.filter((item) => item.pagoProveedorId != null);
     assert.deepEqual(pagos.map((item) => item.pagoProveedorId), esAuditor ? [52, 51] : [51]);
     assert.ok(pagos.every((item) => item.puedeAprobarPagoProveedor === false));
-    assert.ok(pagos.every((item) => item.accion === "Pendiente de aprobación"));
+    assert.ok(pagos.every((item) => item.accion === "Ver lote en Préstamos" && item.href === pagosProveedorHref));
   }
 });
 
 const pagoUi = {
   id: "pago-proveedor-51", titulo: "Pago pendiente a proveedor #51", categoria: "pagos",
   detalle: "Solicitud de SEDE 1", estado: "PENDIENTE", fecha: date(10).toISOString(),
-  href: "/inventario", accion: "Aprobar pago", prioridad: "alta",
+  href: pagosProveedorHref, accion: "Ver lote en Préstamos", prioridad: "alta",
   imei: pagosProveedor[0].imei, referencia: pagosProveedor[0].referencia,
   proveedor: pagosProveedor[0].acreedor, sedeOrigen: "SEDE 1", valor: pagosProveedor[0].valor,
   pagoProveedorId: 51, puedeAprobarPagoProveedor: true,
@@ -485,7 +488,7 @@ const proveedorData = {
   items: [pagoUi, ...items],
 };
 
-test("las tarjetas del proveedor permiten búsqueda, muestran datos y ofrecen acciones únicamente si el servidor autoriza", { skip: baseline }, () => {
+test("las tarjetas de Angie y Finser conservan la consulta y llevan al lote de Préstamos según los permisos", { skip: baseline }, () => {
   const probe = workspaceProbe({ initial: { data: proveedorData, filtro: "pagos", busqueda: "angie" } });
   const tree = probe.render().tree;
   assert.deepEqual(probe.view.itemsFiltrados.map((item) => item.id), [pagoUi.id]);
@@ -497,61 +500,34 @@ test("las tarjetas del proveedor permiten búsqueda, muestran datos y ofrecen ac
   assert.ok(texto.includes("SEDE 1"));
   assert.ok(texto.includes("1.250.000,5"));
   assert.ok(texto.includes("PENDIENTE DE APROBACIÓN"));
-  assert.ok(control(card, (node) => node.type === "button" && textOf(node) === "Aprobar pago"));
-  assert.ok(control(card, (node) => node.type === "button" && textOf(node) === "Rechazar"));
+  assert.ok(control(card, (node) => node.type === "a" && node.props.href === pagosProveedorHref && textOf(node) === "Ver lote en Préstamos"));
+  assert.equal(elements(card).some((node) => node.type === "button"), false);
 
   const sinPermiso = workspaceProbe({ initial: { data: { ...proveedorData, items: [{ ...pagoUi, puedeAprobarPagoProveedor: false }, ...items] }, filtro: "pagos", busqueda: "angie" } });
   const cardSinPermiso = control(sinPermiso.render().tree, (node) => node.type === "article" && node.props["aria-label"] === pagoUi.titulo);
   assert.ok(textOf(cardSinPermiso).includes("En espera del administrador central"));
+  assert.ok(control(cardSinPermiso, (node) => node.type === "a" && node.props.href === pagosProveedorHref && textOf(node) === "Ver lote en Préstamos"));
   assert.equal(elements(cardSinPermiso).some((node) => node.type === "button"), false);
 });
 
-test("aprobar requiere confirmación expresa, evita dobles envíos, recarga y conserva los filtros", { skip: baseline }, async () => {
-  const cancelado = workspaceProbe({ confirmImpl: () => false, initial: { data: proveedorData } });
-  await cancelado.view.resolverPagoProveedor(pagoUi, "APROBAR");
-  assert.equal(cancelado.confirmations.length, 1);
-  assert.equal(cancelado.calls.length, 0);
-
-  let completarPago;
-  const pagoPendiente = new Promise((resolve) => { completarPago = resolve; });
+test("la bandeja conserva el enlace de otros pagos y refresca los lotes de proveedor sin resolver solicitudes", { skip: baseline }, async () => {
   const probe = workspaceProbe({
-    initial: { data: proveedorData, filtro: "pagos", busqueda: "angie" },
-    fetchImpl: (url) => url === "/api/inventario/pagos-proveedor" ? pagoPendiente : { ok: true, data },
+    initial: { data: proveedorData, filtro: "pagos", busqueda: "" },
+    response: { ok: true, data },
   });
-  const solicitar = probe.view.resolverPagoProveedor(pagoUi, "APROBAR");
-  await probe.view.resolverPagoProveedor(pagoUi, "APROBAR");
-  assert.equal(probe.confirmations.length, 1);
-  assert.match(probe.confirmations[0], /1\.250\.000,5/);
-  assert.match(probe.confirmations[0], /SEDE 1/);
-  assert.equal(probe.state.procesandoPagoId, 51);
-  assert.equal(probe.calls.length, 1);
-  assert.deepEqual(JSON.parse(probe.calls[0].options.body), { id: 51, accion: "APROBAR" });
-  assert.equal(probe.calls[0].options.method, "PATCH");
-  const tarjeta = control(probe.render().tree, (node) => node.type === "article" && node.props["aria-label"] === pagoUi.titulo);
-  assert.ok(control(tarjeta, (node) => node.type === "button" && textOf(node) === "Procesando…").props.disabled);
-  assert.ok(control(tarjeta, (node) => node.type === "button" && textOf(node) === "Rechazar").props.disabled);
-  completarPago({ ok: true, data: {} });
-  await solicitar;
-  assert.deepEqual(probe.calls[1], { url: "/api/dashboard/aprobaciones", options: { cache: "no-store" } });
-  assert.equal(probe.state.procesandoPagoId, null);
+  const tree = probe.render().tree;
+  const tarjeta = control(tree, (node) => node.type === "article" && node.props["aria-label"] === pagoUi.titulo);
+  const otroPago = items.find((item) => item.categoria === "pagos");
+  const otraTarjeta = control(tree, (node) => node.type === "article" && node.props["aria-label"] === otroPago.titulo);
+  assert.ok(control(tarjeta, (node) => node.type === "a" && node.props.href === pagosProveedorHref));
+  assert.ok(control(otraTarjeta, (node) => node.type === "a" && node.props.href === otroPago.href && textOf(node) === otroPago.accion));
+  assert.equal(elements(tarjeta).some((node) => node.type === "button" || (node.type === "a" && node.props.onClick)), false);
+  assert.equal(probe.view.resolverPagoProveedor, undefined);
+  assert.equal(probe.calls.length, 0);
+  assert.equal(probe.confirmations.length, 0);
+  await probe.view.cargarBandeja();
+  assert.deepEqual(probe.calls, [{ url: "/api/dashboard/aprobaciones", options: { cache: "no-store" } }]);
   assert.deepEqual(probe.state.data, data);
   assert.equal(probe.state.filtro, "pagos");
-  assert.equal(probe.state.busqueda, "angie");
-  assert.equal(probe.state.resultadoPago.error, false);
-});
-
-test("rechazar no marca pagado y un error conserva la tarjeta y libera la acción", { skip: baseline }, async () => {
-  const probe = workspaceProbe({
-    initial: { data: proveedorData },
-    fetchImpl: () => ({ ok: false, data: { error: "La solicitud cambió de estado" } }),
-  });
-  await probe.view.resolverPagoProveedor(pagoUi, "RECHAZAR");
-  assert.match(probe.confirmations[0], /La deuda seguirá pendiente/);
-  assert.deepEqual(JSON.parse(probe.calls[0].options.body), { id: 51, accion: "RECHAZAR" });
-  assert.deepEqual(probe.state.data, proveedorData);
-  assert.equal(probe.state.resultadoPago.error, true);
-  assert.equal(probe.state.procesandoPagoId, null);
-  assert.ok(textOf(probe.render().tree).includes("La solicitud cambió de estado"));
-  await probe.view.resolverPagoProveedor({ ...pagoUi, puedeAprobarPagoProveedor: false }, "APROBAR");
-  assert.equal(probe.calls.length, 1);
+  assert.equal(probe.state.busqueda, "");
 });

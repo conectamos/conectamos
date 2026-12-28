@@ -11,6 +11,11 @@
 .debtGrid { display: grid; grid-template-columns: 350px minmax(0, 1fr); align-items: start; gap: 14px; }
 .list.debtEquipment { overflow: visible; }
 .paymentEligibility { margin: 8px 16px 12px; color: #65748b; font-size: 12px; line-height: 1.5; }
+.pendingProviderApprovals { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin: 8px 16px 12px; padding: 8px 12px; border: 1px solid #fcd98a; border-radius: 10px; background: #fffbeb; color: #78350f; font-size: 13px; }
+.pendingProviderApprovals p { display: flex; align-items: center; gap: 8px; flex: 1 1 220px; margin: 0; line-height: 1.5; }
+.pendingProviderApprovals svg { width: 18px; height: 18px; flex: 0 0 18px; }
+.pendingProviderApprovals a { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 12px; border: 1px solid #dce3ed; border-radius: 10px; background: white; color: #0f172a; font-weight: 600; text-decoration: none; }
+.pendingProviderApprovals a:hover { color: #e30613; border-color: #e30613; }
 .moreBulkOperations { margin: 8px 16px 12px; border: 1px solid #e2e8f0; border-radius: 9px; overflow: hidden; }
 .moreBulkOperations > summary { padding: 9px 12px; color: #475569; font-size: 12px; font-weight: 600; cursor: pointer; }
 .moreBulkOperations .bulkSection { padding: 12px; }

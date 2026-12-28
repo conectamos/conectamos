@@ -48,7 +48,7 @@ const loans = Array.from({ length: 25 }, (_, index) => {
   };
 });
 
-function pageProbe(initial = {}, responses = {}) {
+function pageProbe(initial = {}, responses = {}, search = "") {
   const path = process.env.LOANS_DASHBOARD_TEST_SOURCE || "app/prestamos/page.tsx";
   const source = readFileSync(join(ROOT, path), "utf8");
   const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -60,7 +60,7 @@ function pageProbe(initial = {}, responses = {}) {
   const captureNames = page.body.statements.flatMap((node) => ts.isVariableStatement(node) ? node.declarationList.declarations.filter((entry) => ts.isIdentifier(entry.name)).map((entry) => entry.name.text) : []);
   const lastReturn = page.body.statements.find((node) => ts.isReturnStatement(node));
   assert.ok(lastReturn);
-  const state = { user: session, prestamos: loans, sedes: [{ id: 1, nombre: "SEDE 1" }, { id: 2, nombre: "SEDE 2" }, { id: 3, nombre: "SEDE 3" }, { id: 4, nombre: "SEDE 4" }, { id: 99, nombre: "BODEGA PRINCIPAL" }], cargandoListado: false, ...initial };
+  const state = { user: session, prestamos: loans, sedes: [{ id: 1, nombre: "SEDE 1" }, { id: 2, nombre: "SEDE 2" }, { id: 3, nombre: "SEDE 3" }, { id: 4, nombre: "SEDE 4" }, { id: 99, nombre: "BODEGA PRINCIPAL" }], cargandoListado: false, cargandoPagosProveedor: false, ...initial };
   const calls = [];
   let cursor = 0;
   let refCursor = 0;
@@ -80,6 +80,8 @@ function pageProbe(initial = {}, responses = {}) {
   const imports = {
     react: hooks, "next/link": { __esModule: true, default: ({ children, ...props }) => jsxRuntime.jsx("a", { ...props, children }) },
     "next/image": nullComponent, "./_components/loan-dialog": nullComponent,
+    "next/navigation": { useSearchParams: () => new URLSearchParams(search) },
+    "@/lib/access-control": access, "@/lib/prestamos": loanHelpers,
     "@/lib/use-live-refresh": { useLiveRefresh() {} }, "@/lib/loans-dashboard-view": loanView,
     "@/lib/bodega-navigation": load("lib/bodega-navigation.ts"),
     "@/app/dashboard/_components/operations-dashboard": { DashboardSidebar: () => null },
@@ -266,6 +268,95 @@ function control(tree, predicate) {
   assert.ok(found, "Control esperado no disponible");
   return found;
 }
+
+const pagosFinser = Array.from({ length: 7 }, (_, index) => ({
+  id: 100 + index, inventarioId: 500 + index, imei: String(500 + index).padStart(15, "0"), referencia: `Equipo FINSER ${index}`,
+  acreedor: "Proveedor FINSER", acreedorId: 12, sedeId: 2, sedeNombre: "SEDE 2", valor: 1000000 + index,
+  solicitadoEn: `2026-12-28T12:0${index}:00.000Z`, solicitadoPor: "Usuario", puedeAprobar: true, destinoPago: "BODEGA PRINCIPAL",
+}));
+const otroPagoFinser = { ...pagosFinser[0], id: 110, imei: "000000000000510", solicitadoEn: "2026-12-28T12:20:00.000Z" };
+const pagosProveedores = [
+  ...pagosFinser, otroPagoFinser,
+  { ...pagosFinser[0], id: 111, acreedorId: 3 },
+  { ...pagosFinser[0], id: 112, sedeId: 4, sedeNombre: "SEDE 4" },
+  { ...pagosFinser[0], id: 113, acreedorId: null, acreedor: "iPhone Angie", destinoPago: null },
+];
+
+test("Préstamos abre Pagos desde el enlace de Inventario y agrupa los siete equipos FINSER por acreedor, sede y ventana de cinco minutos", { skip: baseline }, () => {
+  const probe = pageProbe({ pagosProveedor: pagosProveedores }, {}, "estado=PAGO_PENDIENTE_APROBACION");
+  assert.equal(probe.state.pestana, "Pagos");
+  assert.equal(probe.state.filtroEstado, "PAGO_PENDIENTE_APROBACION");
+  assert.equal(probe.view.lotesProveedor.length, 5);
+  const lote = probe.view.lotesProveedor.find((item) => item.items.length === 7);
+  assert.deepEqual(lote.items.map((item) => item.id), pagosFinser.map((item) => item.id));
+  assert.equal(lote.total, 7_000_021);
+  assert.equal(probe.view.totalPagoPendiente, 14);
+  const section = control(probe.render().tree, (node) => node.props?.id === "pagos-proveedor");
+  assert.ok(textOf(section).includes("Pagos a proveedores por aprobar"));
+  assert.ok(textOf(section).includes("Destino de caja: BODEGA PRINCIPAL"));
+  const busqueda = pageProbe({ pagosProveedor: pagosProveedores }, {}, `estado=PAGO_PENDIENTE_APROBACION&buscar=${pagosFinser[2].imei}`);
+  assert.equal(busqueda.view.lotesProveedor.length, 1);
+  assert.equal(busqueda.view.lotesProveedor[0].items.length, 7, "La búsqueda por IMEI conserva el lote completo");
+  assert.equal(busqueda.view.lotesProveedor[0].total, 7_000_021);
+  assert.ok(probe.view.lotesProveedor.some((item) => item.items.length === 1 && item.items[0].id === 110), "Un pago posterior en más de cinco minutos forma otro lote");
+});
+
+test("el administrador selecciona equipos del lote FINSER y se confirma una sola vez con sus IDs exactos", { skip: baseline }, async () => {
+  let completar;
+  const respuesta = new Promise((resolve) => { completar = resolve; });
+  const probe = pageProbe({ pagosProveedor: pagosFinser }, {
+    "/api/inventario/pagos-proveedor": (_url, options) => options.method === "PATCH" ? respuesta : { ok: true, data: [pagosFinser[1]] },
+  }, "estado=PAGO_PENDIENTE_APROBACION");
+  const section = control(probe.render().tree, (node) => node.props?.id === "pagos-proveedor");
+  control(section, (node) => node.type === "button" && textOf(node) === "Ver detalle del lote").props.onClick();
+  control(probe.render().tree, (node) => node.type === "input" && node.props["aria-label"] === `Seleccionar IMEI ${pagosFinser[1].imei}`).props.onChange();
+  const lote = probe.render().view.lotesProveedor[0];
+  probe.view.abrirConfirmacionProveedor(lote, "APROBAR");
+  assert.equal(probe.calls.length, 0);
+  const dialog = control(probe.render().tree, (node) => node.props?.title === "Confirmar pago a proveedor");
+  assert.equal(probe.view.confirmacionProveedorValida, true);
+  assert.equal(probe.view.totalConfirmacionProveedor, 6_000_020);
+  assert.ok(textOf(dialog).includes("BODEGA PRINCIPAL"));
+  assert.ok(textOf(dialog).includes("cuando corresponda"));
+  const ejecutar = probe.view.confirmarPagoProveedor();
+  await probe.view.confirmarPagoProveedor();
+  assert.deepEqual(probe.calls.map((item) => item.options.method), ["PATCH"]);
+  assert.deepEqual(JSON.parse(probe.calls[0].options.body), { ids: [100, 102, 103, 104, 105, 106], accion: "APROBAR" });
+  completar({ ok: true, data: { mensaje: "Lote aprobado", cantidad: 6 } });
+  await ejecutar;
+  assert.equal(probe.state.confirmacionProveedor, null);
+  assert.equal(probe.state.mensaje, "Lote aprobado");
+  assert.deepEqual(probe.state.pagosProveedor.map((item) => item.id), [101]);
+  assert.ok(probe.calls.some((item) => item.url === "/api/prestamos"));
+});
+
+test("la consulta de Bodega principal conserva los cobros de otras sedes y solo el administrador central puede resolverlos", { skip: baseline }, async () => {
+  const central = pageProbe({ sedeFiltroId: "99" }, { "/api/inventario/pagos-proveedor?sedeId=99": { ok: true, data: pagosFinser } });
+  await central.view.cargarPagosProveedor();
+  assert.equal(central.calls[0].url, "/api/inventario/pagos-proveedor?sedeId=99");
+  assert.equal(central.render().view.pagosProveedorCobertura.length, 7);
+  for (const user of [{ ...session, rolNombre: "SUPERVISOR", perfilTipo: "SUPERVISOR_TIENDA" }, { ...session, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" }, { ...session, perfilTipo: "SUPERVISOR_TIENDA" }]) {
+    const probe = pageProbe({ user, pagosProveedor: pagosProveedores }, {}, "estado=PAGO_PENDIENTE_APROBACION");
+    const section = control(probe.render().tree, (node) => node.props?.id === "pagos-proveedor");
+    assert.ok(textOf(section).includes("En espera del administrador central"));
+    assert.ok(!elements(section).some((node) => node?.type === "button" && ["Aprobar lote", "Rechazar lote"].includes(textOf(node))));
+    if (user.perfilTipo === "SUPERVISOR_TIENDA") assert.ok(probe.view.pagosProveedorCobertura.every((item) => item.sedeId === user.sedeId));
+    probe.view.abrirConfirmacionProveedor(probe.view.lotesProveedor[0], "APROBAR");
+    assert.equal(probe.state.confirmacionProveedor, null);
+  }
+});
+
+test("rechazar un lote conserva el estado en caso de error del servidor y permite reintentar", { skip: baseline }, async () => {
+  const probe = pageProbe({ pagosProveedor: pagosFinser }, { "/api/inventario/pagos-proveedor": { ok: false, data: { error: "La solicitud cambió" } } });
+  probe.view.abrirConfirmacionProveedor(probe.view.lotesProveedor[0], "RECHAZAR");
+  probe.render();
+  await probe.view.confirmarPagoProveedor();
+  assert.deepEqual(JSON.parse(probe.calls[0].options.body), { ids: pagosFinser.map((item) => item.id), accion: "RECHAZAR" });
+  assert.match(probe.state.errorConfirmacionProveedor, /cambió/);
+  assert.equal(probe.state.cargando, false);
+  assert.equal(probe.state.pagosProveedor.length, 7);
+  assert.ok(probe.state.confirmacionProveedor);
+});
 
 test("seleccionar visibles afecta solo la página actual y conserva selección al navegar", { skip: baseline }, () => {
   const probe = pageProbe();
