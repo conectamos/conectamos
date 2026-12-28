@@ -299,3 +299,39 @@ for (const batch of [false, true]) {
     }
   });
 }
+
+test("lote iPhone se separa de Finser aunque las sedes sean las mismas; cada uno conserva su cobro", async () => {
+  const x = setup({ iphone: true, count: 2 });
+  x.state.inventarioSede[0].deboA = "Proveedor IPHONE ANGIE";
+  Object.assign(x.state.inventarioSede[1], {
+    deboA: "Proveedor FINSER", origen: "PRINCIPAL", inventarioPrincipalId: 2,
+  });
+  const antes = copy(x.state);
+  for (const ids of [[1, 2], [2, 1]]) {
+    const response = await x.approve(true, { prestamoIds: ids });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /Bodega iPhone.*lote separado/);
+    assert.deepEqual(x.state, antes);
+  }
+  assert.equal((await x.approve(true, { prestamoIds: [1] })).status, 200);
+  assert.equal(x.state.eventosIphone.length, 1);
+  assert.deepEqual(x.state.inventarioPrincipal, antes.inventarioPrincipal);
+  assert.equal((await x.approve(true, { prestamoIds: [2] })).status, 200);
+  assert.equal(x.state.eventosIphone.length, 1);
+  assert.equal(x.state.inventarioPrincipal[1].estadoCobro, "PAGADO");
+  assert.ok(x.state.prestamoSede.every((row) => row.estado === "PAGADO"));
+});
+
+test("lote de cobros reales iPhone reconoce Proveedor IPHONE ANGIE y genera un único par de caja", async () => {
+  const x = setup({ iphone: true, count: 3 });
+  x.state.inventarioSede.forEach((row) => { row.deboA = "Proveedor IPHONE ANGIE"; });
+  const principal = copy(x.state.inventarioPrincipal);
+  const total = x.loanRows.reduce((sum, row) => sum + row.costo, 0);
+  assert.equal((await x.approve(true)).status, 200);
+  assert.deepEqual(x.state.cajaMovimiento.slice(1).map((row) => [row.tipo, row.sedeId, row.valor]), [
+    ["INGRESO", 99, total], ["EGRESO", 2, total],
+  ]);
+  assert.equal(x.state.eventosIphone.length, 3);
+  assert.deepEqual(x.state.inventarioPrincipal, principal);
+  assert.ok(x.state.inventarioSede.every((row) => row.estadoFinanciero === "PAGO"));
+});

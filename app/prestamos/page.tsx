@@ -33,6 +33,7 @@ type Prestamo = {
   estadoActualActual?: string | null;
   requiereAprobacionEntreSedes?: boolean;
   prestamoDesdePrincipal?: boolean;
+  prestamoIphone?: boolean;
 };
 
 type SessionUser = {
@@ -102,6 +103,21 @@ type LotePagoProveedor = {
 
 function claveLoteProveedor(item: PagoProveedor) {
   return JSON.stringify([item.sedeId, item.acreedorId, item.acreedor]);
+}
+
+function claveGrupoPagoPrestamo(item: Prestamo) {
+  return `${item.sedeOrigenId}:${item.sedeDestinoId}${item.prestamoIphone ? ":iphone" : ""}`;
+}
+
+function nombreAcreedorPrestamo(item: Prestamo) {
+  return item.prestamoIphone ? "iPhone Angie · Bodega iPhone" : item.sedeOrigenNombre ?? "Sede sin configurar";
+}
+
+function coincideBusquedaPrestamo(item: Prestamo, termino: string) {
+  return !termino || [item.imei, item.referencia, item.color, item.sedeOrigenNombre || item.sedeOrigenId,
+    item.sedeDestinoNombre || item.sedeDestinoId, item.estado, item.deboAActual,
+    item.prestamoIphone ? nombreAcreedorPrestamo(item) : null,
+  ].some((valor) => String(valor ?? "").toLowerCase().includes(termino));
 }
 
 function formatoPesos(valor: number) {
@@ -483,6 +499,12 @@ export default function PrestamosPage() {
       return;
     }
 
+    const seleccion = prestamos.filter((prestamo) => ids.includes(prestamo.id));
+    if (seleccion.some((item) => item.prestamoIphone) && seleccion.some((item) => !item.prestamoIphone)) {
+      setMensaje("Error: aprueba los pagos de Bodega iPhone en su propio lote");
+      return;
+    }
+
     try {
       setCargando(true);
       setMensaje("");
@@ -672,23 +694,7 @@ export default function PrestamosPage() {
         if (filtroEstado === "TODOS") return true;
         return prestamo.estado === filtroEstado;
       })
-      .filter((prestamo) => {
-        const termino = busqueda.trim().toLowerCase();
-        if (!termino) return true;
-
-        return (
-          prestamo.imei.toLowerCase().includes(termino) ||
-          prestamo.referencia.toLowerCase().includes(termino) ||
-          String(prestamo.color || "").toLowerCase().includes(termino) ||
-          String(prestamo.sedeOrigenNombre || prestamo.sedeOrigenId)
-            .toLowerCase()
-            .includes(termino) ||
-          String(prestamo.sedeDestinoNombre || prestamo.sedeDestinoId)
-            .toLowerCase()
-            .includes(termino) ||
-          prestamo.estado.toLowerCase().includes(termino)
-        );
-      });
+      .filter((prestamo) => coincideBusquedaPrestamo(prestamo, busqueda.trim().toLowerCase()));
   }, [prestamos, filtroEstado, busqueda, pestana]);
   const prestamosFiltrados = soloPagables
     ? prestamosConsulta.filter(puedeSolicitarPago)
@@ -724,9 +730,9 @@ export default function PrestamosPage() {
   const lotesSolicitudPago: SolicitudPagoLoteSeleccionable[] = Array.from(
     prestamosSeleccionablesPago
       .reduce((mapa, prestamo) => {
-        const origen = prestamo.sedeOrigenNombre ?? "Sede sin configurar";
+        const origen = nombreAcreedorPrestamo(prestamo);
         const destino = prestamo.sedeDestinoNombre ?? "Sede sin configurar";
-        const key = `${prestamo.sedeOrigenId}:${prestamo.sedeDestinoId}`;
+        const key = claveGrupoPagoPrestamo(prestamo);
         const actual =
           mapa.get(key) || {
             key,
@@ -812,14 +818,11 @@ export default function PrestamosPage() {
         return tiempoA - tiempoB || a.id - b.id;
       })
       .forEach((prestamo) => {
-        const origen = prestamo.sedeOrigenNombre ?? "Sede sin configurar";
+        const origen = nombreAcreedorPrestamo(prestamo);
         const destino = prestamo.sedeDestinoNombre ?? "Sede sin configurar";
         const tiempo = tiempoSolicitudPago(prestamo.fechaSolicitudPago);
         const loteActual = [...lotes].reverse().find((lote) => {
-          if (
-            lote.items[0]?.sedeOrigenId !== prestamo.sedeOrigenId ||
-            lote.items[0]?.sedeDestinoId !== prestamo.sedeDestinoId
-          ) {
+          if (claveGrupoPagoPrestamo(lote.items[0]) !== claveGrupoPagoPrestamo(prestamo)) {
             return false;
           }
 
@@ -861,6 +864,13 @@ export default function PrestamosPage() {
       ),
     [lotesPagoPendiente]
   );
+
+  const lotesPagoPendienteVisibles = useMemo(() => {
+    const termino = busqueda.trim().toLowerCase();
+    return lotesPagoPendiente.filter((lote) => lote.items.some((item) => coincideBusquedaPrestamo(item, termino)));
+  }, [busqueda, lotesPagoPendiente]);
+  const lotesPagoIphone = lotesPagoPendienteVisibles.filter((lote) => lote.items[0].prestamoIphone);
+  const otrosLotesPagoPendiente = lotesPagoPendienteVisibles.filter((lote) => !lote.items[0].prestamoIphone);
 
   const pagosProveedorCobertura = useMemo(() => {
     if (!user || esBodega) return [];
@@ -1131,10 +1141,12 @@ export default function PrestamosPage() {
     return styles.dotGray;
   };
   const itemsConfirmacion = confirmacionPago ? prestamos.filter((item) => confirmacionPago.ids.includes(item.id)) : [];
+  const mezclaPagoIphone = confirmacionPago?.tipo === "aprobar" && itemsConfirmacion.some((item) => item.prestamoIphone) &&
+    itemsConfirmacion.some((item) => !item.prestamoIphone);
   const confirmacionValida = Boolean(confirmacionPago && itemsConfirmacion.length > 0 && itemsConfirmacion.length === confirmacionPago.ids.length &&
-    itemsConfirmacion.every(confirmacionPago.tipo === "solicitar" ? puedeSolicitarPago : puedeAprobarPago));
+    !mezclaPagoIphone && itemsConfirmacion.every(confirmacionPago.tipo === "solicitar" ? puedeSolicitarPago : puedeAprobarPago));
   const gruposConfirmacion = Array.from(itemsConfirmacion.reduce((mapa, item) => {
-    const key = `${item.sedeOrigenId}:${item.sedeDestinoId}`;
+    const key = claveGrupoPagoPrestamo(item);
     mapa.set(key, [...(mapa.get(key) || []), item]); return mapa;
   }, new Map<string, Prestamo[]>()).values());
   const valorConfirmacion = (item: Prestamo) => Number(confirmacionPago?.tipo === "aprobar" ? item.montoPago || item.costo || 0 : item.costo || 0);
@@ -1144,6 +1156,18 @@ export default function PrestamosPage() {
     if (confirmacionPago.tipo === "solicitar") await solicitarPagoPrestamoLote(confirmacionPago.ids);
     else await aprobarPagoPrestamoLote(confirmacionPago.ids);
     setConfirmacionPago(null);
+  };
+
+  const renderLotePagoPendiente = (lote: PagoPendienteLote) => {
+    const expansionKey = `pendiente:${lote.key}`;
+    const expandido = lotesImeisExpandidos.includes(expansionKey);
+    const resumen = imeisResumenLote(lote.items, expandido);
+    return <article key={lote.key} className={styles.pendingGroup} aria-label={`${lote.destino} paga a ${lote.origen}`}>
+      <div className={styles.groupHeading}><div><h3>{lote.destino} paga a {lote.origen}</h3><p>{lote.items.length} equipos · Solicitado: {lote.fecha ? new Date(lote.fecha).toLocaleString("es-CO") : "Sin fecha"}</p></div><strong>{formatoPesos(lote.total)}</strong></div>
+      <div className={styles.groupEquipment}>{resumen.visibles.map((item) => <span key={item.id}>{item.imei}</span>)}{(resumen.restantes > 0 || expandido) && <button type="button" className={styles.textButton} onClick={() => alternarImeisLote(expansionKey)}>{expandido ? "Ver menos" : `Ver ${resumen.restantes} más`}</button>}</div>
+      <div className={styles.detailActions}><button type="button" className={styles.button} onClick={() => alternarDetalleLote(lote.key)}>{lotesDetalleAbiertos.includes(lote.key) ? "Ocultar detalle del lote" : "Ver detalle del lote"}</button><button type="button" className={`${styles.button} ${styles.primary}`} disabled={cargando || cargandoListado} onClick={() => setConfirmacionPago({ tipo: "aprobar", ids: lote.items.map((item) => item.id) })}>Aprobar lote</button></div>
+      {lotesDetalleAbiertos.includes(lote.key) && <div className={styles.groupEquipment}>{lote.items.map((item) => <p key={item.id}><strong>{item.referencia}</strong> · IMEI {item.imei} · {formatoPesos(Number(item.montoPago || item.costo || 0))}</p>)}</div>}
+    </article>;
   };
 
   return <div className={styles.page}>
@@ -1208,6 +1232,10 @@ export default function PrestamosPage() {
             </article>;
           })}
         </section>}
+        {mostrarPagosProveedor && lotesPagoIphone.length > 0 && <section className={styles.providerGroups} id="pagos-bodega-iphone" aria-label="Pagos a iPhone Angie por aprobar">
+          <div className={styles.providerHeading}><div><h2>Pagos a iPhone Angie por aprobar</h2><p>{lotesPagoIphone.length} {lotesPagoIphone.length === 1 ? "lote" : "lotes"} · {lotesPagoIphone.reduce((total, lote) => total + lote.items.length, 0)} equipos · {formatoPesos(lotesPagoIphone.reduce((total, lote) => total + lote.total, 0))}</p></div></div>
+          {lotesPagoIphone.map(renderLotePagoPendiente)}
+        </section>}
         {soloPagables && <div className={styles.availableFilter} role="status"><span>Mostrando solo disponibles para pago</span><button type="button" onClick={quitarFiltroDisponibles} aria-label="Quitar filtro de disponibles">Mostrar todos <DashboardIcon name="close" /></button></div>}
         <div id="prestamos-listado" role="tabpanel" aria-label={pestana} className={styles.tableWrap}>
           <table className={styles.table}>
@@ -1267,19 +1295,9 @@ export default function PrestamosPage() {
           {numerosPaginaPrestamos(paginaActual, totalPaginas).map((value, index, numbers) => <Fragment key={value}>{index > 0 && value - numbers[index - 1] > 1 && <span aria-hidden="true">…</span>}<button type="button" className={`${styles.pageButton} ${value === paginaActual ? styles.pageActive : ""}`} aria-current={value === paginaActual ? "page" : undefined} aria-label={`Página ${value}`} onClick={() => setPagina(value)}>{value}</button></Fragment>)}
           <button type="button" className={styles.pageButton} aria-label="Página siguiente" disabled={paginaActual >= totalPaginas} onClick={() => setPagina(paginaActual + 1)}><DashboardIcon name="chevron" /></button></nav>
       </footer>
-        {lotesPagoPendiente.length > 0 && <details className={styles.pendingGroups}>
-          <summary className={styles.pendingSummary}>Pagos agrupados para aprobar · {lotesPagoPendiente.length} {lotesPagoPendiente.length === 1 ? "lote" : "lotes"} · {formatoPesos(lotesPagoPendiente.reduce((total, lote) => total + lote.total, 0))}</summary>
-          {lotesPagoPendiente.map((lote) => {
-            const expansionKey = `pendiente:${lote.key}`;
-            const expandido = lotesImeisExpandidos.includes(expansionKey);
-            const resumen = imeisResumenLote(lote.items, expandido);
-            return <article key={lote.key} className={styles.pendingGroup}>
-              <div className={styles.groupHeading}><div><h3>{lote.destino} paga a {lote.origen}</h3><p>{lote.items.length} equipos · Solicitado: {lote.fecha ? new Date(lote.fecha).toLocaleString("es-CO") : "Sin fecha"}</p></div><strong>{formatoPesos(lote.total)}</strong></div>
-              <div className={styles.groupEquipment}>{resumen.visibles.map((item) => <span key={item.id}>{item.imei}</span>)}{(resumen.restantes > 0 || expandido) && <button type="button" className={styles.textButton} onClick={() => alternarImeisLote(expansionKey)}>{expandido ? "Ver menos" : `Ver ${resumen.restantes} más`}</button>}</div>
-              <div className={styles.detailActions}><button type="button" className={styles.button} onClick={() => alternarDetalleLote(lote.key)}>{lotesDetalleAbiertos.includes(lote.key) ? "Ocultar detalle del lote" : "Ver detalle del lote"}</button><button type="button" className={`${styles.button} ${styles.primary}`} disabled={cargando || cargandoListado} onClick={() => setConfirmacionPago({ tipo: "aprobar", ids: lote.items.map((item) => item.id) })}>Aprobar lote</button></div>
-              {lotesDetalleAbiertos.includes(lote.key) && <div className={styles.groupEquipment}>{lote.items.map((item) => <p key={item.id}><strong>{item.referencia}</strong> · IMEI {item.imei} · {formatoPesos(Number(item.montoPago || item.costo || 0))}</p>)}</div>}
-            </article>;
-          })}
+        {otrosLotesPagoPendiente.length > 0 && <details className={styles.pendingGroups}>
+          <summary className={styles.pendingSummary}>Pagos agrupados para aprobar · {otrosLotesPagoPendiente.length} {otrosLotesPagoPendiente.length === 1 ? "lote" : "lotes"} · {formatoPesos(otrosLotesPagoPendiente.reduce((total, lote) => total + lote.total, 0))}</summary>
+          {otrosLotesPagoPendiente.map(renderLotePagoPendiente)}
         </details>}
       {lotesSolicitudPago.length > 0 && <details className={styles.pendingGroups}>
         <summary className={styles.pendingSummary}>Selección por destinatario · {lotesConSeleccionPago.length} grupos seleccionados</summary>
@@ -1309,8 +1327,8 @@ export default function PrestamosPage() {
       <div className={styles.confirmationGroups}>
         {gruposConfirmacion.map((items) => {
           const paga = items[0].sedeDestinoNombre || "Sede sin configurar";
-          const recibe = items[0].sedeOrigenNombre || "Sede sin configurar";
-          return <details className={styles.confirmationGroup} key={`${items[0].sedeOrigenId}:${items[0].sedeDestinoId}`}>
+          const recibe = nombreAcreedorPrestamo(items[0]);
+          return <details className={styles.confirmationGroup} key={claveGrupoPagoPrestamo(items[0])}>
             <summary className={styles.confirmationGroupSummary} aria-label={`Ver equipos: ${paga} paga a ${recibe}`}>
               <div className={styles.confirmationRoute}>
                 <div className={styles.confirmationParty}><span>Paga</span><strong>{paga}</strong></div>

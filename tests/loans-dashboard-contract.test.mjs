@@ -282,6 +282,59 @@ const pagosProveedores = [
   { ...pagosFinser[0], id: 113, acreedorId: null, acreedor: "iPhone Angie", destinoPago: null },
 ];
 
+test("iPhone Angie aparece en lotes propios de proveedor y de Bodega iPhone, separados de los pagos Finser de la misma sede", { skip: baseline }, async () => {
+  const angieLegacy = [
+    { ...pagosFinser[0], id: 200, imei: "000000000000800", acreedor: "Proveedor IPHONE ANGIE", acreedorId: 8, destinoPago: null },
+    { ...pagosFinser[1], id: 201, imei: "000000000000801", acreedor: "Proveedor IPHONE ANGIE", acreedorId: 8, destinoPago: null },
+    { ...pagosFinser[0], id: 202, imei: "000000000000802", acreedor: "iPhone Angie", acreedorId: null, destinoPago: null },
+    { ...pagosFinser[1], id: 203, imei: "000000000000803", acreedor: "iPhone Angie", acreedorId: null, destinoPago: null },
+  ];
+  const linked = [
+    { id: 250, montoPago: 500000, prestamoIphone: true, sedeOrigenNombre: "Bodega iPhone", deboAActual: "iPhone Angie" },
+    { id: 251, montoPago: 600000, prestamoIphone: true, sedeOrigenNombre: "Bodega iPhone", deboAActual: "iPhone Angie" },
+    { id: 252, montoPago: 700000, prestamoIphone: false, sedeOrigenNombre: "BODEGA PRINCIPAL", deboAActual: "Proveedor Finser" },
+    { id: 253, montoPago: 800000, prestamoIphone: false, sedeOrigenNombre: "BODEGA PRINCIPAL", deboAActual: "Proveedor Finser" },
+  ].map((loan) => ({ ...loans[0], sedeOrigenId: 99, sedeDestinoId: 2, sedeDestinoNombre: "SEDE 2", estado: "PAGO_PENDIENTE_APROBACION", fechaSolicitudPago: "2026-12-28T12:00:00Z", imei: String(900 + loan.id).padStart(15, "0"), ...loan }));
+  const probe = pageProbe({ prestamos: linked, pagosProveedor: [...angieLegacy, ...pagosFinser] }, {}, "estado=PAGO_PENDIENTE_APROBACION&buscar=IPHONE%20ANGIE");
+  assert.equal(probe.view.lotesProveedor.length, 2);
+  assert.deepEqual(probe.view.lotesProveedor.map((lote) => lote.items.map((item) => item.id)), [[200, 201], [202, 203]]);
+  assert.deepEqual(probe.view.lotesPagoPendiente.map((lote) => lote.items.map((item) => item.id)), [[252, 253], [250, 251]]);
+  assert.deepEqual(probe.view.lotesPagoIphone[0].items.map((item) => item.id), [250, 251]);
+  assert.equal(probe.view.otrosLotesPagoPendiente.length, 0);
+  assert.deepEqual(probe.view.prestamosFiltrados.map((item) => item.id), [250, 251]);
+  const section = control(probe.render().tree, (node) => node.props?.id === "pagos-bodega-iphone");
+  assert.ok(textOf(section).includes("iPhone Angie · Bodega iPhone"));
+  assert.ok(textOf(section).includes("$ 1.100.000"));
+  assert.ok(!textOf(probe.render().tree).includes("SEDE 2 paga a BODEGA PRINCIPAL"));
+  control(section, (node) => node.type === "button" && textOf(node) === "Aprobar lote").props.onClick();
+  assert.deepEqual(probe.state.confirmacionPago.ids, [250, 251]);
+  const confirmation = control(probe.render().tree, (node) => node.props?.title === "Confirmar aprobación de pago");
+  assert.ok(textOf(confirmation).includes("iPhone Angie · Bodega iPhone"));
+  assert.equal(probe.view.totalConfirmacion, 1100000);
+  assert.equal(probe.view.confirmacionValida, true);
+  assert.equal(probe.calls.length, 0);
+  await probe.view.confirmarPago();
+  assert.deepEqual(JSON.parse(probe.calls[0].options.body), { prestamoIds: [250, 251] });
+
+  const legacy = pageProbe({ prestamos: linked, pagosProveedor: [...angieLegacy, ...pagosFinser] }, {
+    "/api/inventario/pagos-proveedor": (_url, options) => options.method === "PATCH"
+      ? { ok: true, data: { mensaje: "Pago aprobado" } } : { ok: true, data: angieLegacy.slice(2) },
+  }, "estado=PAGO_PENDIENTE_APROBACION&buscar=IPHONE%20ANGIE");
+  legacy.view.abrirConfirmacionProveedor(legacy.view.lotesProveedor[0], "APROBAR");
+  assert.equal(legacy.calls.length, 0);
+  const legacyDialog = control(legacy.render().tree, (node) => node.props?.title === "Confirmar pago a proveedor");
+  assert.ok(textOf(legacyDialog).includes("Proveedor IPHONE ANGIE"));
+  await legacy.view.confirmarPagoProveedor();
+  assert.deepEqual(JSON.parse(legacy.calls[0].options.body), { ids: [200, 201], accion: "APROBAR" });
+
+  const mixture = pageProbe({ prestamos: linked, confirmacionPago: { tipo: "aprobar", ids: [250, 252] } });
+  assert.equal(mixture.view.confirmacionValida, false);
+  assert.equal(mixture.view.gruposConfirmacion.length, 2);
+  await mixture.view.confirmarPago();
+  await mixture.view.aprobarPagoPrestamoLote([250, 252]);
+  assert.equal(mixture.calls.length, 0);
+});
+
 test("Préstamos abre Pagos desde el enlace de Inventario y agrupa los siete equipos FINSER por acreedor, sede y ventana de cinco minutos", { skip: baseline }, () => {
   const probe = pageProbe({ pagosProveedor: pagosProveedores }, {}, "estado=PAGO_PENDIENTE_APROBACION");
   assert.equal(probe.state.pestana, "Pagos");

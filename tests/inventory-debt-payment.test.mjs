@@ -800,14 +800,14 @@ test("lote de 7 Finser por $19.684.000 genera un ingreso y un egreso, con audito
 test("Finser solo inventario conserva contrapartida y local Bodega liquida sin ingreso propio; Angie mantiene egreso", async () => {
   for (const [deboA, sedeId, soloInventario, tipos] of [
     ["Proveedor FINSER", 8, true, ["INGRESO"]], ["Proveedor FINSER", 99, false, ["EGRESO"]],
-    ["iPhone Angie", 8, false, ["EGRESO"]],
+    ["iPhone Angie", 8, false, ["EGRESO"]], ["Proveedor IPHONE ANGIE", 8, false, ["EGRESO"]],
   ]) {
     const items = finserLote(deboA, sedeId, soloInventario);
     const probe = paymentProbe({ items });
     const ids = await solicitarLote(probe, items);
     assert.equal((await probe.patch(admin, ids, "APROBAR")).status, 200);
     assert.deepEqual(probe.state.cash.map((row) => row.tipo), tipos);
-    assert.equal(probe.state.cash[0].sedeId, deboA === "iPhone Angie" ? 8 : 99);
+    assert.equal(probe.state.cash[0].sedeId, prestamos.esAcreedorPagoIphoneAngie(deboA) ? 8 : 99);
     assert.equal(probe.state.cash[0].valor, 19_684_000);
   }
 });

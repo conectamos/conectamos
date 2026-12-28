@@ -270,6 +270,14 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "No autorizado" }, { status: 403 });
     }
 
+    const esCobroIphone = Boolean(primerContexto.trasladoIphone);
+    if (contextos.some((contexto) => Boolean(contexto.trasladoIphone) !== esCobroIphone)) {
+      return NextResponse.json(
+        { error: "Los cobros de Bodega iPhone deben aprobarse en un lote separado." },
+        { status: 400 }
+      );
+    }
+
     const contextoInvalido = contextos.find((contexto) => {
       const equipoDestino = contexto.equipoDestino!;
 
@@ -320,7 +328,7 @@ export async function POST(req: Request) {
       primerContexto.prestamo.sedeDestinoId,
       nombresSede.get(primerContexto.prestamo.sedeDestinoId)
     );
-    const sedeAcreedoraNombre = contextos.every((contexto) => contexto.trasladoIphone)
+    const sedeAcreedoraNombre = esCobroIphone
       ? "Bodega iPhone"
       : primerContexto.prestamoDesdeBodegaPrincipal &&
       primerContexto.sedeAcreedoraId === sedeBodegaId
