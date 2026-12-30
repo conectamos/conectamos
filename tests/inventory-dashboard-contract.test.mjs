@@ -939,6 +939,55 @@ test("filtros son OR dentro de cada grupo y AND entre operativo, financiero, acr
   assert.equal(trimmed.view.totalBodega, 0); // KPI conserva normalización anterior sin trim.
 });
 
+test("buscar por número de factura conserva el texto, los estados y la selección de inventario y deudas", { skip: baselineMode }, () => {
+  const factura = { id: 413, estado: "EMITIDA", nombre: "FV-8-413", url: null, error: null };
+  const stock = [
+    { ...items[0], facturaStand: factura },
+    { ...items[1], facturaStand: factura },
+    { ...items[4], facturaStand: factura },
+    { ...items[2], facturaStand: { ...factura, id: 414, nombre: "FV-8-0413" } },
+    { ...items[6], facturaStand: { ...factura, id: 415, nombre: null } },
+    { ...items[7], facturaStand: null },
+  ];
+  const equipmentIds = (filters) => pageProbe({ items: stock, ...filters }).view.itemsFiltrados.map((item) => item.id);
+  for (const busqueda of ["FV-8-413", "  fv-8-413  ", "8-413"]) {
+    assert.deepEqual(equipmentIds({ busqueda }), [10, 9, 6]);
+  }
+  assert.deepEqual(equipmentIds({ busqueda: "FV-8-0413" }), [8]);
+  assert.deepEqual(equipmentIds({ busqueda: "FV-8-999" }), []);
+  assert.deepEqual(equipmentIds({ busqueda: "FV-8-413", filtrosEstado: ["BODEGA", "DEUDA"] }), [10]);
+  assert.deepEqual(equipmentIds({ busqueda: "FV-8-413", filtrosEstado: ["PAGO"] }), [9]);
+  assert.deepEqual(equipmentIds({ busqueda: "Equipo 4" }), [4]);
+
+  const debtIds = (filters) => pageProbe({ items: stock, pestana: "deudas", ...filters }).view.itemsVista.map((item) => item.id);
+  assert.deepEqual(debtIds({ busquedaDeudas: "  fv-8-413  " }), [10, 6]);
+  assert.deepEqual(debtIds({ busquedaDeudas: "8-413", filtrosEstadoDeudas: ["BODEGA"] }), [10]);
+  assert.deepEqual(debtIds({ busquedaDeudas: "FV-8-413", acreedorDeudaClave: 'legacy:"SEDE 1"' }), [6]);
+  assert.deepEqual(debtIds({ busquedaDeudas: "FV-8-0413" }), [8]);
+  assert.deepEqual(debtIds({ busquedaDeudas: "FV-8-999" }), []);
+  assert.deepEqual(debtIds({ busquedaDeudas: "Equipo 3" }), [3]);
+
+  const equipment = pageProbe({ items: stock, idsSeleccionados: [8], pagina: 3 });
+  const search = elements(equipment.render().tree).find((node) => node?.type === "input" && node.props["aria-label"] === "Buscar equipos");
+  assert.match(search.props.placeholder, /factura/i);
+  search.props.onChange({ target: { value: "FV-8-413" } });
+  assert.deepEqual(equipment.state.idsSeleccionados, []);
+  assert.equal(equipment.state.pagina, 1);
+  equipment.render();
+  equipment.view.alternarSeleccionVisibles();
+  equipment.render();
+  assert.deepEqual(equipment.view.seleccionExportable.map((item) => item.id), [10, 9, 6]);
+
+  const debts = pageProbe({ items: stock, pestana: "deudas", idsSeleccionados: [8], paginaDeudas: 3 });
+  const debtSearch = componentProps(debts.render().tree, inventoryDebtParts.DebtEquipmentFilters);
+  debtSearch.onSearch("FV-8-413");
+  assert.deepEqual(debts.state.idsSeleccionados, []);
+  assert.equal(debts.state.paginaDeudas, 1);
+  debts.render();
+  debts.view.alternarSeleccionVisibles();
+  debts.render();
+  assert.deepEqual(debts.view.seleccionExportable.map((item) => item.id), [10, 6]);
+});
 test("deuda por acreedor y préstamo filtrado usan sus cortes existentes sin alterar el total global", () => {
   if (!baselineMode) {
     const view = pageProbe({ pestana: "deudas", filtrosEstadoDeudas: ["BODEGA"], acreedorDeudaClave: 'legacy:"Proveedor Finser"' }).view;

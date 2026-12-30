@@ -157,12 +157,17 @@ function formatoPesos(valor: number) {
   return formatoMoneda(valor);
 }
 
+function coincideFacturaInventario(item: InventarioItem, termino: string) {
+  return (item.facturaStand?.nombre || "").toLowerCase().includes(termino);
+}
+
 function coincideBusquedaInventario(item: InventarioItem, termino: string) {
   if (!termino) return true;
 
   return (
     (item.imei || "").toLowerCase().includes(termino) ||
     (item.referencia || "").toLowerCase().includes(termino) ||
+    coincideFacturaInventario(item, termino) ||
     (item.color || "").toLowerCase().includes(termino) ||
     (item.distribuidor || "").toLowerCase().includes(termino) ||
     (item.deboA || "").toLowerCase().includes(termino) ||
@@ -551,7 +556,7 @@ export default function InventarioPage() {
     return itemsDeudaBase.filter((item) =>
       (acreedorDeudaClave === "TODOS" || identidadAcreedor(item).key === acreedorDeudaClave) &&
       (!filtrosEstadoDeudas.length || filtrosEstadoDeudas.includes(String(item.estadoActual || "").trim().toUpperCase())) &&
-      (!termino || item.imei.toLocaleLowerCase("es-CO").includes(termino) || item.referencia.toLocaleLowerCase("es-CO").includes(termino))
+      (!termino || item.imei.toLocaleLowerCase("es-CO").includes(termino) || item.referencia.toLocaleLowerCase("es-CO").includes(termino) || coincideFacturaInventario(item, termino))
     );
   }, [acreedorDeudaClave, busquedaDeudas, filtrosEstadoDeudas, itemsDeudaBase]);
   useEffect(() => {
@@ -1875,7 +1880,7 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
           <section className={styles.list} aria-labelledby="inventory-list-title">
             <div className={styles.listTop}>
               <div className={styles.listHeading}><h2 id="inventory-list-title">Equipos registrados</h2><span aria-live="polite">{vistaDisponible ? `${resultados.toLocaleString("es-CO")} resultado${resultados === 1 ? "" : "s"}` : cargandoInventario || !user && !mensaje ? "Cargando inventario…" : "Sin datos cargados"}</span></div>
-              <label className={styles.search}><DashboardIcon name="search" /><input aria-label="Buscar equipos" type="search" value={busqueda} placeholder="Buscar IMEI, referencia, color, proveedor o sede…" onChange={(event) => { setBusqueda(event.target.value); setIdsSeleccionados([]); setPagina(1); }} /></label>
+              <label className={styles.search}><DashboardIcon name="search" /><input aria-label="Buscar equipos" type="search" value={busqueda} placeholder="Buscar IMEI, referencia, factura, color, proveedor o sede…" onChange={(event) => { setBusqueda(event.target.value); setIdsSeleccionados([]); setPagina(1); }} /></label>
             </div>
             <div className={styles.filterRows}>
               <div className={styles.filterGroup}><p>Estado del equipo</p><div className={styles.filterButtons} role="group" aria-label="Estado del equipo">
