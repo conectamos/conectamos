@@ -29,7 +29,7 @@ test("SUMASPAY cuenta créditos API de IDs distintos y conserva locales sólo pa
   const reconciliation = report.financiers[0].reconciliation;
   assert.deepEqual(reconciliation, { basis: "SUMASPAY_API", financial: "SUMASPAY", api: { units: 3, amount: 3250000 },
     local: { units: 3, amount: 2500000 }, unlinkedApi: { units: 2, amount: 2250000 }, unmatchedLocal: { units: 2, amount: 1500000 },
-    delta: { units: 0, amount: 750000 }, referencesReviewed: 0, totalReferences: 3, daysReviewed: null, totalDays: null });
+    delta: { units: 0, amount: 750000 }, referencesReviewed: 0, totalReferences: 3, daysReviewed: null, totalDays: null, aliasRowsMerged: 0, identityConflicts: 0 });
   assert.match(report.financiers[0].source, /API SUMASPAY/);
 });
 

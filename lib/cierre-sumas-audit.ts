@@ -5,6 +5,7 @@ import { getSumasPaidCancellationFact, hasCierreProviderObservation, readCierreP
 type Observation = { providerCreditId: string | null; status: string; evidence: unknown };
 type AuditCredit = Observation & {
   id: string; localKey: string | null; effectiveAt: Date | null; amount: unknown; source: string;
+  documentNumber?: string | null; providerUpdatedAt?: Date | null;
 };
 type Scope = { start: Date; end: Date };
 type Metric = { units: number; amount: number; missingAmount: number };
@@ -86,7 +87,77 @@ export function isEffectiveSumasObservation(row: Observation) {
   return getEffectiveSumasObservation(row) !== null;
 }
 
-export function createCierreSumasAudit(scope?: Scope) {
+/** SUMAS returns the same numeric account with and without zero padding.
+ * Keep string arithmetic: loan numbers can exceed Number.MAX_SAFE_INTEGER.
+ * Alphanumeric account numbers and their original display values stay intact.
+ */
+export function canonicalSumasCreditId(value: string | null) {
+  return value && /^\d+$/.test(value) ? value.replace(/^0+(?=\d)/, "") : value;
+}
+
+type AliasRow = Observation & { id: string; localKey?: string | null; documentNumber?: string | null; providerUpdatedAt?: Date | null };
+type AliasConflict = "ALIAS_FINANCIAL_CONFLICT" | "ALIAS_DOCUMENT_CONFLICT" | "ALIAS_PROVIDER_STATE_CONFLICT";
+function providerFact(row: AliasRow) {
+  const retained = readCierreProviderObservation(row.evidence, "SUMASPAY", row.providerCreditId);
+  const raw = retained?.raw ?? object(row.evidence);
+  const trusted = Boolean((!hasCierreProviderObservation(row.evidence) || retained) && row.providerCreditId &&
+    raw.providerId === row.providerCreditId && SOURCES.some((source) => source === raw.source));
+  const terminal = trusted ? retained && ["ANULADO", "REVERSADO", "RECHAZADO"].includes(retained.state)
+    ? retained.state : negative(normal(raw.providerStatus)) : null;
+  // Only the provider's own revision time can establish a reopening. Local
+  // updates, sync times and the origination date never order state changes.
+  const revision = retained?.sourceUpdatedAt ? date(retained.sourceUpdatedAt) : row.providerUpdatedAt;
+  const time = revision instanceof Date && Number.isFinite(revision.getTime()) ? revision.getTime() : null;
+  return { row, terminal, time, observation: getEffectiveSumasObservation(row) };
+}
+
+/** Resolve the complete retained identity before period/state filtering.
+ * No rows or original identifiers are rewritten, and no local link is inferred.
+ */
+export function resolveSumasCreditAliases<T extends AliasRow>(rows: T[]) {
+  const grouped = new Map<string, T[]>();
+  for (const row of rows) {
+    const key = row.providerCreditId ? `API:${canonicalSumasCreditId(row.providerCreditId)}` : `LOCAL:${row.id}`;
+    const group = grouped.get(key) ?? [];
+    group.push(row); grouped.set(key, group);
+  }
+  return [...grouped.values()].map((members) => {
+    // Local supersession cannot hide a real retained provider reversal.
+    const facts = members.map(providerFact);
+    const effective = facts.filter((fact) => fact.observation !== null);
+    const terminal = facts.filter((fact) => fact.terminal !== null);
+    const preferred = (a: typeof facts[number], b: typeof facts[number]) =>
+      (b.time ?? -Infinity) - (a.time ?? -Infinity) ||
+      (b.row.providerCreditId === canonicalSumasCreditId(b.row.providerCreditId) ? 1 : 0) - (a.row.providerCreditId === canonicalSumasCreditId(a.row.providerCreditId) ? 1 : 0) ||
+      a.row.id.localeCompare(b.row.id);
+    effective.sort(preferred); terminal.sort(preferred);
+    let selected = effective[0] ?? terminal[0] ?? facts[0];
+    let conflict: AliasConflict | null = null;
+    if (effective.length > 1) {
+      const first = effective[0].observation!;
+      if (effective.some(({ observation }) => observation!.amount !== first.amount || observation!.effectiveAt.getTime() !== first.effectiveAt.getTime())) conflict = "ALIAS_FINANCIAL_CONFLICT";
+      const documents = new Set(effective.map(({ row }) => String(row.documentNumber ?? "").replace(/\D/g, "")).filter(Boolean));
+      if (documents.size > 1) conflict = "ALIAS_DOCUMENT_CONFLICT";
+    }
+    if (terminal.length && effective.length) {
+      const reopened = selected.time !== null && terminal.every((fact) => fact.time !== null && selected.time! > fact.time);
+      if (!reopened) {
+        if (selected.time === null || terminal.some((fact) => fact.time === null)) conflict = "ALIAS_PROVIDER_STATE_CONFLICT";
+        selected = terminal[0];
+      }
+    }
+    if (!conflict && selected?.observation) {
+      // Reuse an existing compatible local link for display; never attach a
+      // row to a customer, sale or branch that it did not already belong to.
+      selected = [...effective].sort((a, b) => (b.row.localKey ? 1 : 0) - (a.row.localKey ? 1 : 0) || preferred(a, b))[0];
+    }
+    return { rows: members, row: (selected?.row ?? members[0]) as T,
+      observation: conflict ? null : selected?.observation ?? null, conflict,
+      aliases: members[0].providerCreditId ? members.length - 1 : 0 };
+  });
+}
+
+function createCierreSumasRowAudit(scope?: Scope) {
   const totals = {
     ledgerEffective: empty(), localEffective: empty(), linkedEffective: empty(), localUnconfirmedEffective: empty(),
     apiObserved: empty(), apiEffectiveEvidence: empty(), apiReportable: empty(), apiUnlinked: empty(),
@@ -101,7 +172,7 @@ export function createCierreSumasAudit(scope?: Scope) {
   let duplicateProviderRows = 0;
   const inScope = (value: Date | null) => !scope || Boolean(value && value >= scope.start && value < scope.end);
   return {
-    add(row: AuditCredit) {
+    add(row: AuditCredit, aliasConflict: AliasConflict | null = null) {
       const retained = readCierreProviderObservation(row.evidence, "SUMASPAY", row.providerCreditId);
       const raw = retained ? retained.raw : object(row.evidence);
       const api = Boolean(row.providerCreditId && (row.source.includes("API") || SOURCES.some((source) => source === raw.source)));
@@ -120,7 +191,7 @@ export function createCierreSumasAudit(scope?: Scope) {
       const groupKey = `${ledgerState}:${source}:${rawState}`;
       const group = states.get(groupKey) || { ledgerState, source, apiState: rawState, ...empty() };
       add(group, apiInScope ? apiAmount : localAmount); states.set(groupKey, group);
-      const reportable = getEffectiveSumasObservation(row);
+      const reportable = aliasConflict ? null : getEffectiveSumasObservation(row);
       if (localInScope && row.status === "EFECTIVO" && localAmount !== null) {
         add(totals.ledgerEffective, localAmount);
         if (row.localKey) {
@@ -141,9 +212,9 @@ export function createCierreSumasAudit(scope?: Scope) {
         if (!reportable) add(totals.excludedApiEffectiveEvidence, apiAmount);
       }
       if (!reportable) {
-        const reason = retained && ["ANULADO", "REVERSADO", "RECHAZADO"].includes(retained.state) ? "TERMINAL_PROVIDER_STATE"
+        const reason = aliasConflict ?? (retained && ["ANULADO", "REVERSADO", "RECHAZADO"].includes(retained.state) ? "TERMINAL_PROVIDER_STATE"
           : raw.localTombstone === true || !["EFECTIVO", "PENDIENTE"].includes(row.status) ? "LOCAL_TERMINAL_PRESERVED"
-          : raw.providerId !== row.providerCreditId ? "PROVIDER_ID_CONFLICT" : classification.reason || "UNCONFIRMED_STATUS";
+          : raw.providerId !== row.providerCreditId ? "PROVIDER_ID_CONFLICT" : classification.reason || "UNCONFIRMED_STATUS");
         const metric = exclusions.get(reason) || empty(); add(metric, apiAmount); exclusions.set(reason, metric);
       }
       if (!row.localKey) {
@@ -168,6 +239,48 @@ export function createCierreSumasAudit(scope?: Scope) {
   };
 }
 
+export function createCierreSumasAudit(scope?: Scope) {
+  const rows: AuditCredit[] = [];
+  return {
+    add(row: AuditCredit) { rows.push(row); },
+    result() {
+      // Rebuild on each read so result() remains idempotent as rows arrive.
+      const audit = createCierreSumasRowAudit(scope);
+      const localTotals = { ledgerEffective: empty(), localEffective: empty(), linkedEffective: empty(), localUnconfirmedEffective: empty() };
+      const seenLocalRows = new Set<string>();
+      let aliasRowsMerged = 0, identityConflicts = 0;
+      const aliasConflictReasons: Partial<Record<AliasConflict, number>> = {};
+      for (const group of resolveSumasCreditAliases(rows)) {
+        const relevant = !scope || group.rows.some((row) => {
+          const retained = readCierreProviderObservation(row.evidence, "SUMASPAY", row.providerCreditId);
+          const effectiveAt = date((retained?.raw ?? object(row.evidence)).effectiveDate) ?? row.effectiveAt;
+          return effectiveAt && effectiveAt >= scope.start && effectiveAt < scope.end;
+        });
+        if (relevant) {
+          aliasRowsMerged += group.aliases;
+          if (group.conflict) { identityConflicts++; aliasConflictReasons[group.conflict] = (aliasConflictReasons[group.conflict] ?? 0) + 1; }
+        }
+        audit.add(group.row, group.conflict);
+        for (const row of group.rows) {
+          if (seenLocalRows.has(row.id)) continue;
+          seenLocalRows.add(row.id);
+          const localAmount = row.amount == null ? null : money(Number(row.amount));
+          if ((!scope || row.effectiveAt && row.effectiveAt >= scope.start && row.effectiveAt < scope.end) && row.status === "EFECTIVO" && localAmount !== null) {
+            add(localTotals.ledgerEffective, localAmount);
+            if (row.localKey) {
+              add(localTotals.localEffective, localAmount);
+              add(group.observation && getEffectiveSumasObservation(row) ? localTotals.linkedEffective : localTotals.localUnconfirmedEffective, localAmount);
+            }
+          }
+        }
+      }
+      const result = audit.result();
+      return { ...result, totals: { ...result.totals, ...localTotals }, duplicateProviderRows: result.duplicateProviderRows + aliasRowsMerged,
+        aliasRowsMerged, identityConflicts, aliasConflictReasons };
+    },
+  };
+}
+
 /** Administrative aggregate only. No remote I/O, identifiers or payload logs. */
 export async function readCierreSumasAudit(tx: Prisma.TransactionClient, scope: Scope) {
   const audit = createCierreSumasAudit(scope);
@@ -177,7 +290,8 @@ export async function readCierreSumasAudit(tx: Prisma.TransactionClient, scope: 
       where: { financial: "SUMASPAY", OR: [{ providerCreditId: { not: null } }, { effectiveAt: { gte: scope.start, lt: scope.end } }],
         ...(cursor === null ? {} : { id: { gt: cursor } }) },
       orderBy: { id: "asc" }, take: 500,
-      select: { id: true, providerCreditId: true, localKey: true, effectiveAt: true, amount: true, status: true, source: true, evidence: true },
+      select: { id: true, providerCreditId: true, localKey: true, effectiveAt: true, amount: true, status: true, source: true, evidence: true,
+        documentNumber: true, providerUpdatedAt: true },
     });
     for (const row of rows) audit.add(row);
     if (rows.length < 500) break;

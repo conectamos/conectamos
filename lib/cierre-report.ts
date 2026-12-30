@@ -103,11 +103,14 @@ export async function readCierreReport(params: URLSearchParams, session: Session
           : providerSync?.status === "ERROR" ? "Consultas con errores"
           : providerSync?.status === "DESACTIVADA" ? "Consultas desactivadas"
           : providerSync?.status === "SIN_REFERENCIA" ? "Sin referencia para consultar" : "Cobertura parcial";
-        const coverageLabel = reconciliation ? reconciliation.basis === "SUMASPAY_API" && pendingApi ? syncCoverageLabel
+        const identityConflicts = reconciliation?.basis === "SUMASPAY_API" ? reconciliation.identityConflicts : 0;
+        const coverageLabel = identityConflicts ? "Créditos por revisar" : reconciliation ? reconciliation.basis === "SUMASPAY_API" && pendingApi ? syncCoverageLabel
           : pendingApi ? `Consulta ${name} pendiente` : "Cobertura parcial"
           : !localComplete ? "Carga local pendiente" : complete ? "Completo" : syncCoverageLabel;
         return { key: name, name, units: units || (complete ? 0 : null), amount: amount || (complete ? 0 : null), complete,
-          providerSync, coverageLabel, limitation: CIERRE_SOURCE_LIMITATIONS[name] || "El cierre corresponde al histórico confirmado de CONECTAMOS.",
+          providerSync, coverageLabel, limitation: identityConflicts
+            ? `${identityConflicts} créditos con datos o estados contradictorios entre referencias de SUMASPAY; pendientes de revisión y excluidos del total.`
+            : CIERRE_SOURCE_LIMITATIONS[name] || "El cierre corresponde al histórico confirmado de CONECTAMOS.",
           source: reconciliation ? `API ${name} · cobertura parcial`
             : API_READERS.has(name) && consulted ? "CONECTAMOS + API (cobertura parcial)" : "CONECTAMOS · ventas confirmadas",
           reconciliation,
