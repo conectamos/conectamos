@@ -107,8 +107,7 @@ export default function ReglasIva() {
     void procesar(evento.currentTarget, false);
   }
 
-  return <section className={styles.panel}>
-    <h2>Reglas de IVA</h2>
+  return <div>
     <p>Configuración general para todas las sedes. La fecha de vigencia se evalúa en hora de Colombia.</p>
     {!reglas && !error && <p role="status">Consultando reglas…</p>}
     {!reglas && error && <>
@@ -212,5 +211,5 @@ export default function ReglasIva() {
         </div>
       </details>}
     </>}
-  </section>;
+  </div>;
 }

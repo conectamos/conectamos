@@ -10,30 +10,21 @@ import { admin, modules } from "./invoice-payments-test-helpers.mjs";
 const auditor = { rolNombre: "AUDITOR", perfilTipo: "AUDITOR" };
 const loadPanel = db => modules(db).load("lib/iva-dashboard.ts").consultarPanelIva;
 
-test("la página separa configuración central y lectura de auditoría, y advierte si faltan importes históricos", async () => {
-  let session = auditor;
-  let bolsa = {
-    facturas: 1, notas: 1, ivaFacturas: "19000", ivaNotas: "38000", mes: "-19000", acumulado: "57000",
-    ventasMes: "19000", ventasAcumulado: "19000", standsMes: "-38000", standsAcumulado: "38000",
-    primerDocumento: "02/08/2026",
-  };
+
+function cargarPaginaIva(getSession, consultarPanelIva) {
   const runtime = createRequire(import.meta.url);
   const mocks = {
     "react/jsx-runtime": runtime("react/jsx-runtime"),
     "next/navigation": { redirect(url) { throw Error(url); } },
     "next/link": "a",
-    "@/lib/auth": { getSessionUser: async () => session },
+    "@/lib/auth": { getSessionUser: async () => getSession() },
     "@/lib/access-control": modules({}).load("lib/access-control.ts"),
-    "../_components/operations-dashboard": { DashboardSidebar: () => null },
+    "../_components/operations-dashboard": { DashboardSidebar: ({ activeHref }) =>
+      runtime("react/jsx-runtime").jsx("nav", { "data-active": activeHref }) },
     "../_components/dashboard-icon": () => null,
     "./reglas": () => "Configuración central",
-    "./iva.module.css": {},
-    "@/lib/iva-dashboard": { consultarPanelIva: async () => ({
-      bolsa,
-      resumen: { ventas: 0, reversiones: 0, compras: 0, sinDesglose: 2, descontable: "0",
-        conIva: 1, sinIva: 2, sinInformacion: 3, margen: null, lotesStand: 2, ubicacionMultiple: 1 },
-      sedes: [], cobertura: "Norte", seleccion: "", periodo: { key: "2026-10", label: "octubre de 2026" },
-    }) },
+    "./iva.module.css": new Proxy({}, { get: (_, nombre) => nombre === "__esModule" ? undefined : nombre }),
+    "@/lib/iva-dashboard": { consultarPanelIva },
   };
   const source = readFileSync(new URL("../app/dashboard/iva/page.tsx", import.meta.url), "utf8");
   const js = ts.transpileModule(source, { compilerOptions: {
@@ -41,13 +32,61 @@ test("la página separa configuración central y lectura de auditoría, y advier
   } }).outputText;
   const exports = {};
   new Function("exports", "require", js)(exports, name => mocks[name]);
-  const render = async () => renderToStaticMarkup(await exports.default({ searchParams: Promise.resolve({}) }));
+  return async (filtros = {}) => renderToStaticMarkup(await exports.default({ searchParams: Promise.resolve(filtros) }));
+}
+
+const texto = html => html.replace(/<[^>]+>/g, "").trim();
+const moneda = new Intl.NumberFormat("es-CO", {
+  style: "currency", currency: "COP", minimumFractionDigits: 0, maximumFractionDigits: 2,
+});
+
+function valoresDeLista(markup) {
+  return Object.fromEntries([...markup.matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/g)]
+    .map(([, titulo, valor]) => [texto(titulo), texto(valor)]));
+}
+
+function valoresDelResumen(markup) {
+  const resumen = markup.match(/<dl\b[^>]*class="[^"]*\bresumen\b[^"]*"[^>]*>[\s\S]*?<\/dl>/);
+  assert.ok(resumen, "El resumen ocupa una única franja de indicadores");
+  return valoresDeLista(resumen[0]);
+}
+
+function detallesCerrados(markup) {
+  const detalles = [...markup.matchAll(/<details\b([^>]*)>\s*<summary\b[^>]*>([\s\S]*?)<\/summary>/g)];
+  for (const [, atributos, summary] of detalles) {
+    assert.doesNotMatch(atributos, /\bopen(?:\s|=|$)/i, `Se abrió por defecto: ${texto(summary)}`);
+  }
+  return detalles.map(([, , summary]) => texto(summary));
+}
+
+test("la página separa configuración central y lectura de auditoría, y advierte si faltan importes históricos", async () => {
+  let session = auditor;
+  let bolsa = {
+    facturas: 1, notas: 1, ivaFacturas: "19000", ivaNotas: "38000", mes: "-19000", acumulado: "57000",
+    ventasMes: "19000", ventasAcumulado: "19000", standsMes: "-38000", standsAcumulado: "38000",
+    primerDocumento: "02/08/2026",
+  };
+  const render = cargarPaginaIva(() => session, async () => ({
+    bolsa,
+    resumen: { ventas: 0, reversiones: 0, compras: 0, sinDesglose: 2, descontable: "0",
+      conIva: 1, sinIva: 2, sinInformacion: 3, margen: null, lotesStand: 2, ubicacionMultiple: 1 },
+    sedes: [], cobertura: "Norte", seleccion: "", periodo: { key: "2026-10", label: "octubre de 2026" },
+  }));
   const lectura = await render();
   assert.match(lectura, /Cobertura parcial/);
   assert.match(lectura, /IVA parcial/);
   assert.match(lectura, /validar el NIT/);
   assert.match(lectura, /ubicaciones simultáneas/);
   assert.match(lectura, /Sin desglose/);
+  assert.deepEqual(valoresDelResumen(lectura), {
+    "IVA estimado por pagar": "Sin desglose",
+    "Utilidad del mes": "Sin desglose",
+    "Margen sobre ventas netas": "No aplica",
+  });
+  assert.ok(detallesCerrados(lectura).some(titulo => titulo.startsWith("Bolsa IVA")));
+  assert.ok(detallesCerrados(lectura).includes("Cómo se calcula"));
+  assert.ok(!detallesCerrados(lectura).includes("Reglas de IVA"));
+
   assert.match(lectura, /Bolsa IVA/);
   assert.match(lectura, /IVA facturado neto del mes/);
   assert.match(lectura, /-\$\s?19\.000/);
@@ -60,7 +99,9 @@ test("la página separa configuración central y lectura de auditoría, y advier
   bolsa = null;
   assert.match(await render(), /IVA facturado no disponible/);
   session = admin;
-  assert.match(await render(), /Configuración central/);
+  const administracion = await render();
+  assert.match(administracion, /Configuración central/);
+  assert.ok(detallesCerrados(administracion).includes("Reglas de IVA"));
   session = { ...admin, perfilTipo: "SUPERVISOR_TIENDA" };
   await assert.rejects(render(), /dashboard/);
 });
@@ -190,4 +231,74 @@ test("las consultas fiscales por mes y sede solo leen datos documentados y no du
   assert.equal(devolucion.utilidad, "-100000.00");
   assert.equal(devolucion.margen, null);
   assert.deepEqual(await resumen("2027-01"), mes);
+
+  const filtrosConsultados = [];
+  const render = cargarPaginaIva(() => admin, async (user, filtros) => {
+    filtrosConsultados.push(filtros);
+    return consultar(user, filtros);
+  });
+
+  const enero = await render({ period: "2027-01", sedeId: "" });
+  assert.match(enero, /data-active="\/dashboard\/iva"/);
+  assert.deepEqual(valoresDelResumen(enero), {
+    "IVA estimado por pagar": moneda.format(56428.57),
+    "Utilidad del mes": moneda.format(150000),
+    "Margen sobre ventas netas": "7,78 %",
+  });
+  const paresEnero = valoresDeLista(enero);
+  assert.equal(paresEnero["Ventas con IVA"], moneda.format(2200000));
+  assert.equal(paresEnero["Ventas netas sin IVA"], moneda.format(1928571.43));
+  assert.equal(paresEnero["IVA generado"], moneda.format(271428.57));
+  assert.equal(paresEnero["IVA descontable en compras"], moneda.format(215000));
+  assert.equal(paresEnero["Adquiridos con IVA"], "1");
+  assert.equal(paresEnero["Adquiridos sin IVA"], "1");
+  assert.equal(paresEnero["Sin información de compra"], "2");
+  assert.match(enero, /class="[^"]*\bfilaPendiente\b[^"]*"/);
+  assert.ok(detallesCerrados(enero).includes("Cómo se calcula"));
+  assert.ok(detallesCerrados(enero).some(titulo => titulo.startsWith("Bolsa IVA")));
+  assert.ok(detallesCerrados(enero).includes("Reglas de IVA"));
+  assert.match(enero, /ubicación actual/);
+  assert.match(enero, /el costo histórico completo/);
+  const formulario = enero.match(/<form\b[^>]*>/)?.[0];
+  assert.match(formulario, /method="get"/);
+  assert.match(formulario, /action="\/dashboard\/iva"/);
+  assert.match(enero, /<input\b(?=[^>]*type="month")(?=[^>]*name="period")(?=[^>]*value="2027-01")[^>]*\brequired(?:=""|\s|>)/);
+  assert.match(enero, /<select\b[^>]*name="sedeId"/);
+  assert.match(enero, /<option\b(?=[^>]*value="")(?=[^>]*selected="")[^>]*>Todas las sedes y bodegas<\/option>/);
+  assert.match(enero, /<option\b[^>]*value="central">Compras y stock centrales<\/option>/);
+  assert.match(enero, /<option\b[^>]*value="1">Norte<\/option>/);
+  assert.match(enero, /<button\b[^>]*type="submit"[^>]*>[\s\S]*?Consultar<\/button>/);
+
+  const febrero = await render({ period: "2027-02", sedeId: "1" });
+  assert.deepEqual(valoresDelResumen(febrero), {
+    "Saldo estimado a favor": moneda.format(271428.57),
+    "Utilidad del mes": moneda.format(-100000),
+    "Margen sobre ventas netas": "No aplica",
+  });
+  assert.match(febrero, /<input\b(?=[^>]*name="period")(?=[^>]*value="2027-02")[^>]*>/);
+  assert.match(febrero, /<option\b(?=[^>]*value="1")(?=[^>]*selected="")[^>]*>Norte<\/option>/);
+  assert.match(febrero, /febrero de 2027/i);
+  assert.doesNotMatch(febrero, /class="[^"]*\bfilaPendiente\b[^"]*"/);
+  const marzo = await render({ period: "2027-03", sedeId: "1" });
+  assert.deepEqual(valoresDelResumen(marzo), {
+    "IVA estimado por pagar": moneda.format(0),
+    "Utilidad del mes": moneda.format(0),
+    "Margen sobre ventas netas": "No aplica",
+  });
+  assert.match(marzo, /Sin ventas minoristas ni compras registradas/);
+  for (const titulo of ["Adquiridos con IVA", "Adquiridos sin IVA", "Sin información de compra"]) {
+    assert.equal(valoresDeLista(marzo)[titulo], valoresDeLista(febrero)[titulo]);
+  }
+
+  const comprasCentrales = await render({ period: "2027-01", sedeId: "central" });
+  assert.match(comprasCentrales, /<option\b(?=[^>]*value="central")(?=[^>]*selected="")[^>]*>Compras y stock centrales<\/option>/);
+  assert.ok(!detallesCerrados(comprasCentrales).some(titulo => titulo.startsWith("Bolsa IVA")));
+  assert.equal(valoresDeLista(comprasCentrales)["IVA descontable en compras"], moneda.format(120000));
+  assert.equal(valoresDeLista(comprasCentrales)["Sin información de compra"], "1");
+  assert.deepEqual(filtrosConsultados, [
+    { period: "2027-01", sedeId: "" },
+    { period: "2027-02", sedeId: "1" },
+    { period: "2027-03", sedeId: "1" },
+    { period: "2027-01", sedeId: "central" },
+  ]);
 });
