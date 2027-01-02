@@ -243,6 +243,9 @@ test("el periodo inicial usa el mes de Colombia incluso cuando UTC ya cambió de
 test("la vista muestra actual, anterior, diferencia y porcentaje del servidor sin recalcularlos", async () => {
   const original = summary(), p = pageProbe(), tree = await p.ready(), content = text(tree);
   assert.ok(summaryRegion(tree)); assert.equal(figures(tree).length, 2);
+  assert.ok(controls(summaryRegion(tree), "p").some(node => text(node) === "Utilidad"));
+  assert.equal(text(controls(figures(tree)[1], "figcaption")[0]), "Utilidad");
+  assert.ok(!/utilidad antes de notas crédito/i.test(content));
   for (const value of ["1.097", "1.416", "-319", "-22,5", money(original.utilidad.actual), money(original.utilidad.anterior), money(original.utilidad.diferencia), "-21,1"]) assert.ok(content.includes(value), `Falta ${value}`);
   assert.ok(!content.includes("418.080.631,6789"));
   assert.ok(!/\$\s*[\d.,]+\s*[MK]\b/.test(content));

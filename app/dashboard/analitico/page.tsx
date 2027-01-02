@@ -210,7 +210,7 @@ export default function PanelAnaliticoPage() {
     </header>
     <main className={styles.main}>
       <div className={styles.heading}>
-        <div><nav className={styles.breadcrumb} aria-label="Ruta de navegación"><Link href="/dashboard">Inicio</Link><DashboardIcon name="arrow" /><span>Panel analítico</span></nav><h1>Panel analítico</h1><p>Comparativo mensual de ventas y utilidad antes de notas crédito.</p></div>
+        <div><nav className={styles.breadcrumb} aria-label="Ruta de navegación"><Link href="/dashboard">Inicio</Link><DashboardIcon name="arrow" /><span>Panel analítico</span></nav><h1>Panel analítico</h1><p>Comparativo mensual de ventas y utilidad.</p></div>
         <div className={styles.updateTime}><DashboardIcon name="clock" /><span>Última actualización<strong>{disponible && ultimaActualizacion ? <time dateTime={ultimaActualizacion.toISOString()}>{formatTimeLabel(ultimaActualizacion)}</time> : cargandoVista ? "Consultando…" : "Sin datos cargados"}</strong></span></div>
       </div>
       <section className={styles.filters} aria-labelledby="analysis-period-title">
@@ -225,14 +225,14 @@ export default function PanelAnaliticoPage() {
       {(errorSesion || error) && <div className={styles.notice} role="alert"><DashboardIcon name="warning" /><span>{errorSesion || error}</span><button type="button" disabled={cargandoVista || !periodoValido} onClick={() => void (user ? cargarResumen() : cargarContexto())}>Reintentar</button></div>}
       <section className={styles.summary} aria-label="Resumen del periodo" aria-busy={cargandoVista}>
         <SummaryMetric icon="sales" label="Número de ventas" metric={datos?.ventas || null} formatValue={formatoNumero} />
-        <SummaryMetric icon="trend" label="Utilidad antes de notas crédito" metric={datos?.utilidad || null} formatValue={formatoPesos} />
+        <SummaryMetric icon="trend" label="Utilidad" metric={datos?.utilidad || null} formatValue={formatoPesos} />
       </section>
       <section className={styles.panel} aria-labelledby="monthly-comparison-title">
         <div className={styles.panelHeader}><div className={styles.sectionTitle}><span className={styles.sectionIcon}><DashboardIcon name="reports" /></span><div><h2 id="monthly-comparison-title">Comparativo mensual</h2><p>{datos ? `${datos.periodoActual.label} frente a ${datos.periodoAnterior.label}` : "Ventas y utilidad del periodo consultado"}</p></div></div><details className={styles.chartHelp}><summary><DashboardIcon name="pie" />Cómo leerlo<DashboardIcon name="chevron" /></summary><p>Cada gráfico usa su propia escala. La longitud de las barras representa el valor absoluto; las etiquetas muestran el valor exacto, incluidos los negativos. Si el mes anterior es cero, no existe una base para calcular el porcentaje.</p></details></div>
         {datos ? <>
           <div className={styles.comparisons}>
             <MetricComparisonCard icon="sales" label="Número de ventas" metric={datos.ventas} formatValue={formatoNumero} actualLabel={datos.periodoActual.label} anteriorLabel={datos.periodoAnterior.label} />
-            <MetricComparisonCard icon="trend" label="Utilidad antes de notas crédito" metric={datos.utilidad} formatValue={formatoPesos} actualLabel={datos.periodoActual.label} anteriorLabel={datos.periodoAnterior.label} utility />
+            <MetricComparisonCard icon="trend" label="Utilidad" metric={datos.utilidad} formatValue={formatoPesos} actualLabel={datos.periodoActual.label} anteriorLabel={datos.periodoAnterior.label} utility />
           </div>
           <dl className={styles.context}><div><dt><DashboardIcon name="calendar" />Periodo actual</dt><dd>{datos.periodoActual.label}</dd></div><div><dt><DashboardIcon name="trend" />Comparado con</dt><dd>{datos.periodoAnterior.label}</dd></div><div><dt><DashboardIcon name="store" />Cobertura</dt><dd>{datos.cobertura}</dd></div></dl>
           {datos.ventas.actual === 0 && datos.utilidad.actual === 0 && <p className={styles.zeroState}>No se registran ventas ni utilidad en el periodo actual de esta cobertura. Se conserva la comparación con el mes anterior.</p>}

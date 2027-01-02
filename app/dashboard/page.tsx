@@ -41,7 +41,6 @@ import {
   type CommercialRankingItem,
 } from "@/lib/dashboard-commercial-summary";
 import { getDashboardCashSummary } from "@/lib/dashboard-financial-summary";
-import { consultarBolsaIva } from "@/lib/iva-dashboard";
 import { getVendorEarningsSummary } from "@/lib/vendor-earnings";
 import { getDashboardOperationalSummary } from "@/lib/dashboard-overview";
 import { getSalesRoleActivitySummary } from "@/lib/dashboard-sales-role-summary";
@@ -838,15 +837,11 @@ export default async function DashboardPage({
             !esStandSoloInventario && (esAdmin || esSupervisor),
           fechaCorte: mesActual.end,
         }),
-        puedeVerIva
-          ? consultarBolsaIva(session, mesActual, sedeDashboardId)
-          : Promise.resolve(null),
       ])
     : null;
   const resultadoComercial = resultadosDashboard?.[0] ?? null;
   const resultadoFinanciero = resultadosDashboard?.[1] ?? null;
   const resultadoOperativo = resultadosDashboard?.[2] ?? null;
-  const resultadoIva = resultadosDashboard?.[3];
   const resumenComercialDisponible = resultadoComercial?.status === "fulfilled";
   const resumenFinancieroDisponible = resultadoFinanciero?.status === "fulfilled";
   const resumenOperativoDisponible = resultadoOperativo?.status === "fulfilled";
@@ -859,9 +854,6 @@ export default async function DashboardPage({
   }
   if (resultadoOperativo?.status === "rejected") {
     console.error("ERROR CARGANDO RESUMEN OPERATIVO DEL DASHBOARD:", resultadoOperativo.reason);
-  }
-  if (resultadoIva?.status === "rejected") {
-    console.error("ERROR CARGANDO BOLSA DE IVA:", resultadoIva.reason);
   }
 
   const resumenComercialMensual = mostrarDashboardOperativo
@@ -953,7 +945,6 @@ export default async function DashboardPage({
         {esAdministradorCentral(session) && <InvoiceDueNotifications userKey={`${session.id}:${session.perfilId ?? "usuario"}`} />}
         <OperationsDashboard
           canViewIva={puedeVerIva}
-          bolsaIva={resultadoIva?.status === "fulfilled" ? resultadoIva.value : null}
           iphoneNavigation={puedeVerBodegaIphone ? bodegaIphoneNavigation : undefined}
           commercial={puedeVerModuloPayJoy
             ? resumenComercialMensual

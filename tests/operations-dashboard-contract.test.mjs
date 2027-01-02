@@ -290,7 +290,7 @@ test("CIERRE queda fuera del menú y del catálogo de supervisores, incluso con 
   }
 });
 
-test("IVA y utilidad se ofrece una vez por menú solo al administrador central", async () => {
+test("IVA y utilidad se ofrece una vez por menú solo al administrador central, sin tarjeta ni consulta de Bolsa IVA en Inicio", async () => {
   for (const [rolNombre, perfilTipo, permitido] of [
     ["ADMIN", "ADMINISTRADOR", true], ["AUDITOR", "AUDITOR", false], ["AUDITOR", null, false],
     ["ADMIN", "SUPERVISOR_TIENDA", false], ["AUDITOR", "SUPERVISOR_TIENDA", false],
@@ -298,8 +298,10 @@ test("IVA y utilidad se ofrece una vez por menú solo al administrador central",
   ]) {
     const result = await runPage({ ...baseSession, rolNombre, perfilTipo });
     const navigation = operationsNavigation(result.props);
-    assert.equal(Boolean(getCall(result, "bolsaIva")), permitido);
-    assert.equal(result.props.bolsaIva?.mes, permitido ? "19000.00" : undefined);
+    assert.equal(result.props.canViewIva, permitido);
+    assert.equal(getCall(result, "bolsaIva"), undefined);
+    assert.equal(result.props.bolsaIva, undefined);
+    assert.equal(findProps(navigation.tree, props => props["aria-label"] === "Bolsa IVA"), null);
     for (const links of [navigation.sidebar, navigation.catalog]) {
       assert.equal(links.filter(item => item.href === "/dashboard/iva").length, Number(permitido));
     }

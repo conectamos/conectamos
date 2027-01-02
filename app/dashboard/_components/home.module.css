@@ -51,28 +51,6 @@
 .metricValue { display: block; margin: 0; font-size: min(32px, calc(100cqi / (var(--value-length, 12) * .57))); letter-spacing: -.025em; line-height: 1.13; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .metricAction { border: 0; background: transparent; padding: 0; margin-top: 5px; font-size: 11px; color: #e30613; cursor: pointer; }
 .negative { color: #e30613; }
-.bolsaIva {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px 24px;
-  padding: 16px 24px;
-  margin-bottom: 14px;
-  border: 1px solid #e2e8f0;
-  border-radius: 14px;
-  background: white;
-  font-size: 14px;
-  color: #475569;
-}
-.bolsaIva h2 { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 800; color: #11161d; }
-.bolsaIva h2 svg { color: #d10511; }
-.bolsaIva div { min-width: 0; overflow-wrap: anywhere; }
-.bolsaIva strong { display: block; font-size: 21px; font-weight: 800; color: #11161d; font-variant-numeric: tabular-nums; }
-.bolsaIva a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; color: #0f172a; }
-.bolsaIva a:hover { color: #be0915; }
-.bolsaIva a:focus-visible { outline: 3px solid #e30613; outline-offset: 3px; }
-@media (max-width: 640px) { .bolsaIva { flex-direction: column; align-items: stretch; padding: 16px; } }
 .pending { display: flex; align-items: center; min-height: 54px; gap: 24px; padding: 10px 16px; border: 1px solid #ffdce1; border-radius: 8px; background: #fff0f2; margin-bottom: 14px; }
 .pendingTitle { display: flex; align-items: center; gap: 14px; font-size: 16px; font-weight: 700; white-space: nowrap; }
 .pendingTitle > span { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: #e30613; color: white; }

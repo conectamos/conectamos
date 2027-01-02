@@ -4,7 +4,6 @@ import type { CSSProperties, ReactNode } from "react";
 import type { getMonthlyCommercialSummary } from "@/lib/dashboard-commercial-summary";
 import type { getDashboardCashSummary } from "@/lib/dashboard-financial-summary";
 import type { DashboardOperationalSummary } from "@/lib/dashboard-overview";
-import type { BolsaIva } from "@/lib/iva-dashboard";
 import DashboardFilters from "./dashboard-filters";
 import DashboardIcon, { type DashboardIconName } from "./dashboard-icon";
 import DashboardUtilityGate from "./dashboard-utility-gate";
@@ -855,7 +854,6 @@ export default function OperationsDashboard({
   puedeVerPayJoy = true,
   canManageInvoices = false,
   canViewIva = false,
-  bolsaIva,
   canExportBaseDatos = false,
   canAccessCierre = false,
   canAccessCrm = false,
@@ -891,7 +889,6 @@ export default function OperationsDashboard({
   puedeVerPayJoy?: boolean;
   canManageInvoices?: boolean;
   canViewIva?: boolean;
-  bolsaIva?: BolsaIva | null;
   canExportBaseDatos?: boolean;
   canAccessCierre?: boolean;
   canAccessCrm?: boolean;
@@ -907,7 +904,7 @@ export default function OperationsDashboard({
   const datosParciales =
     esStandSoloInventario
       ? !operationalAvailable
-      : !commercialAvailable || !financialAvailable || !operationalAvailable || (canViewIva && !bolsaIva);
+      : !commercialAvailable || !financialAvailable || !operationalAvailable;
   const reportHref = esAdmin ? "/dashboard/reportes" : "/dashboard/analitico";
   const ivaLinks: NavigationItem[] = canViewIva
     ? [{ href: "/dashboard/iva", icon: "pie", label: "IVA y utilidad" }]
@@ -1213,14 +1210,6 @@ export default function OperationsDashboard({
           </>}
           <HomeMetric label="En bodega" value={operationalAvailable ? formatoNumero(operational.equiposEnBodega) : "No disponible"} icon="inventory" />
         </section>
-        {canViewIva && <section className={styles.bolsaIva} aria-label="Bolsa IVA">
-          <h2><DashboardIcon name="wallet" />Bolsa IVA</h2>
-          {bolsaIva?.primerDocumento ? <>
-            <div>IVA facturado del mes menos notas crédito<strong>{formatoPesos(Number(bolsaIva.mes))}</strong></div>
-            <div>Acumulado desde el {bolsaIva.primerDocumento}<strong>{formatoPesos(Number(bolsaIva.acumulado))}</strong></div>
-          </> : <p>{bolsaIva ? "Sin documentos aceptados registrados hasta este mes." : "IVA facturado no disponible."}</p>}
-          <Link href={`/dashboard/iva?period=${encodeURIComponent(period)}${sedeId ? `&sedeId=${sedeId}` : ""}`}>Ver IVA y utilidad</Link>
-        </section>}
         <section className={styles.pending} aria-label="Pendientes operativos">
           <div className={styles.pendingTitle}><span><DashboardIcon name="warning" /></span>Pendientes <strong>{operationalAvailable ? formatoNumero(operational.pendientesTotal) : "No disponibles"}</strong></div>
           {operationalAvailable && <>
