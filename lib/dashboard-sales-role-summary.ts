@@ -7,7 +7,7 @@ function normalizarEstado(estado: string | null | undefined) {
 
 function esRegistroPendiente(estado: string | null | undefined) {
   const normalizado = normalizarEstado(estado);
-  return normalizado !== "CONVERTIDO_EN_VENTA" && normalizado !== "CANCELADO";
+  return !["CONVERTIDO_EN_VENTA", "CANCELADO", "ANULADA", "ELIMINANDO"].includes(normalizado);
 }
 
 export async function getSalesRoleActivitySummary(

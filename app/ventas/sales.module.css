@@ -54,6 +54,11 @@
 .negative { color: #e30613 !important; }
 .notice { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 13px 16px; margin-bottom: 16px; background: white; border: 1px solid #e2e8f0; border-radius: 10px; font-size: 13px; }
 .notice button { flex-shrink: 0; background: transparent; border: 0; color: #e30613; cursor: pointer; font-weight: 600; }
+.operationSuccess { margin: 0 0 16px; padding: 14px 16px; border: 1px solid #a7f3d0; border-radius: 10px; background: #ecfdf5; color: #065f46; font-size: 14px; line-height: 1.5; }
+.operationSuccess p { margin: 0; }
+.operationSuccess a { display: inline-flex; min-height: 44px; align-items: center; color: inherit; font-weight: 700; text-decoration: underline; }
+.operationSuccess:focus { outline: 2px solid #065f46; outline-offset: 3px; }
+.detailActions > .deleteSale { min-height: 44px; border-color: #fecdd3; background: #fff1f2; color: #be123c; }
 .list { background: white; border: 1px solid #e2e8f0; border-radius: 13px; overflow: hidden; min-width: 0; }
 .listHeader { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 18px 20px; min-height: 90px; }
 .listHeading { flex-shrink: 0; }

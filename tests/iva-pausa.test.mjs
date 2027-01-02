@@ -58,12 +58,15 @@ test("PostgreSQL local omite las pausadas antes del límite de lote, muestra el 
   await db.exec(`
     CREATE TABLE "RegistroVendedorVenta" (id int PRIMARY KEY, "ventaIdRelacionada" int, "eliminadoEn" timestamp,
       "numeroFactura" text, "siigoInvoiceId" text, "siigoCreditNoteId" text, "siigoOmitidaPorPausa" boolean,
-      "estadoFacturacion" text, "siigoInvoiceError" text, "plataformaCredito" text);
+      "estadoFacturacion" text, "siigoInvoiceError" text, "plataformaCredito" text,
+      "estadoVentaRegistro" text NOT NULL DEFAULT 'CONVERTIDO_EN_VENTA');
     CREATE TABLE "VentaFiscal" ("ventaId" int PRIMARY KEY, "registroId" int, total numeric, detalle jsonb);
     CREATE TABLE "ReversionFiscal" ("ventaId" int PRIMARY KEY);
     INSERT INTO "RegistroVendedorVenta" (id, "ventaIdRelacionada", "siigoOmitidaPorPausa", "estadoFacturacion")
-      SELECT i,i,i=4,'PENDIENTE' FROM generate_series(1,8) i;
+      SELECT i,i,i=4,'PENDIENTE' FROM generate_series(1,10) i;
     UPDATE "RegistroVendedorVenta" SET "plataformaCredito" = ' contado claro ' WHERE id IN (3, 5);
+    UPDATE "RegistroVendedorVenta" SET "estadoVentaRegistro" = 'ANULADA' WHERE id=9;
+    UPDATE "RegistroVendedorVenta" SET "estadoVentaRegistro" = 'ELIMINANDO' WHERE id=10;
     INSERT INTO "VentaFiscal" VALUES
       (1,1,1999999,'{"pausaFacturacion":"Venta de contado","contado":true,"lineas":[]}'),
       (2,2,2500000.01,'{"lineas":[]}'),
@@ -71,7 +74,9 @@ test("PostgreSQL local omite las pausadas antes del límite de lote, muestra el 
       (4,4,1900000,'{"lineas":[]}'),
       (5,5,2500000,'{"pausaFacturacion":null,"contado":false,"lineas":[]}'),
       (7,7,2100000,'{"pausaFacturacion":"Total superior a $2.000.000","contado":false,"lineas":[]}'),
-      (8,8,2100000,'{"pausaFacturacion":null,"contado":false,"lineas":[]}');
+      (8,8,2100000,'{"pausaFacturacion":null,"contado":false,"lineas":[]}'),
+      (9,9,1700000,'{"pausaFacturacion":null,"contado":false,"lineas":[]}'),
+      (10,10,1700000,'{"pausaFacturacion":null,"contado":false,"lineas":[]}');
   `);
   const elegidas = [];
   const prisma = {
@@ -94,13 +99,16 @@ test("PostgreSQL local omite las pausadas antes del límite de lote, muestra el 
     "@/lib/vendor-profile-schema": {ensureVendorProfilesSchema:async () => {}},
     "@/lib/vendor-sale-records": {normalizarTextoCorto: s => s.trim()},
     "@/lib/ventas-personal": {}, "@/lib/vendor-sale-inventory": {},
-    "@/lib/siigo": {}, "@/lib/siigo-fiscal": {},
+    "@/lib/siigo": {
+      getSiigoErrorMessage: error => error.message,
+      getSiigoErrorStatus: () => 500,
+    }, "@/lib/siigo-fiscal": {},
     "@/lib/siigo-sales-billing": {leerFacturacionVentasSiigo: async () => true},
   }});
   const siigo = rutas.load("app/api/facturador/siigo/route.ts");
   const registros = rutas.load("app/api/facturador/registros/route.ts");
   const lote = await siigo.POST({json: async () => ({modo:"FACTURAR_PENDIENTES", limit:1})});
-  assert.equal(lote.status, 200);
+  assert.equal(lote.status, 200, JSON.stringify(await lote.clone().json()));
   assert.deepEqual(elegidas, [5]);
   elegidas.length = 0;
   await siigo.POST({json: async () => ({modo:"FACTURAR_PENDIENTES", limit:20})});

@@ -1,6 +1,6 @@
 "use client";
 
-import { puedeAccederCierre } from "@/lib/access-control";
+import { esAdministradorCentral, puedeAccederCierre } from "@/lib/access-control";
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -11,6 +11,7 @@ import {
 } from "@/app/dashboard/_components/operations-dashboard";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import { SalesMetric, SalesProfile, SaleRows, formatoPesos, type Sale } from "./_components/sales-dashboard-parts";
+import SaleDeleteDialog, { type SaleDeletionPlan } from "./_components/sale-delete-dialog";
 import styles from "./sales.module.css";
 import {
   getBogotaDateKey,
@@ -65,10 +66,23 @@ export default function VentasPage() {
   const [cajaScope, setCajaScope] = useState<string | null>(null);
   const [pagina, setPagina] = useState(1);
   const [detallesAbiertos, setDetallesAbiertos] = useState<number[]>([]);
+  const [ventaEliminar, setVentaEliminar] = useState<Venta | null>(null);
+  const [planEliminacion, setPlanEliminacion] = useState<SaleDeletionPlan | null>(null);
+  const [motivoEliminacion, setMotivoEliminacion] = useState("");
+  const [preparandoEliminacion, setPreparandoEliminacion] = useState(false);
+  const [eliminandoVenta, setEliminandoVenta] = useState(false);
+  const [errorEliminacion, setErrorEliminacion] = useState("");
+  const [mensajeOperacion, setMensajeOperacion] = useState("");
+  const [constanciaVentaId, setConstanciaVentaId] = useState<number | null>(null);
+  const solicitudEliminacion = useRef(0);
+  const eliminacionEnCurso = useRef(false);
+  const solicitudEliminarId = useRef("");
+  const mensajeOperacionRef = useRef<HTMLDivElement | null>(null);
   const solicitudVentas = useRef(0);
   const solicitudCaja = useRef(0);
   const rolActual = user?.rolNombre?.toUpperCase() || "";
   const esAdmin = ["ADMIN", "AUDITOR"].includes(rolActual);
+  const puedeEliminarVentas = esAdministradorCentral(user);
   const consultaScope = esAdmin ? `admin:${vistaSedeId}` : `sede:${user?.sedeId ?? ""}`;
 
   const cargarUsuario = async () => {
@@ -153,6 +167,84 @@ export default function VentasPage() {
       setErrorSedes("No se pudieron actualizar las sedes disponibles.");
     }
   }, []);
+
+  const actualizarTrasEliminar = async (ventaId: number, mensaje: string) => {
+    ++solicitudEliminacion.current;
+    setVentaEliminar(null);
+    setVentas((actuales) => actuales.filter((venta) => venta.id !== ventaId));
+    setDetallesAbiertos((actuales) => actuales.filter((id) => id !== ventaId));
+    setMensajeOperacion(mensaje);
+    setConstanciaVentaId(ventaId);
+    await Promise.all([cargarVentas(), cargarCajaResumen()]);
+    mensajeOperacionRef.current?.focus();
+  };
+
+  const cargarPlanEliminacion = async (venta: Venta) => {
+    const solicitud = ++solicitudEliminacion.current;
+    setPreparandoEliminacion(true);
+    setErrorEliminacion("");
+    try {
+      const respuesta = await fetch(`/api/ventas/eliminacion?id=${venta.id}`, { cache: "no-store" });
+      const datos = await respuesta.json();
+      if (solicitud !== solicitudEliminacion.current) return;
+      if (!respuesta.ok || datos?.ok !== true) throw new Error(datos?.error || "No se pudo revisar la venta.");
+      if (datos.venta?.id !== venta.id || (datos.venta?.total !== null && !Number.isFinite(datos.venta?.total)) || typeof datos.requiereNotaCredito !== "boolean")
+        throw new Error("La revisión de la venta está incompleta. Intenta nuevamente.");
+      if (datos.yaEliminada) {
+        await actualizarTrasEliminar(venta.id, "La venta ya estaba eliminada. Se actualizó el listado.");
+        return;
+      }
+      setPlanEliminacion(datos);
+    } catch (error) {
+      if (solicitud === solicitudEliminacion.current) {
+        setPlanEliminacion(null);
+        setErrorEliminacion(error instanceof Error ? error.message : "No se pudo revisar la venta.");
+      }
+    } finally {
+      if (solicitud === solicitudEliminacion.current) setPreparandoEliminacion(false);
+    }
+  };
+
+  const abrirEliminacion = (venta: Venta) => {
+    if (!puedeEliminarVentas || eliminacionEnCurso.current) return;
+    solicitudEliminarId.current = crypto.randomUUID();
+    setVentaEliminar(venta);
+    setPlanEliminacion(null);
+    setMotivoEliminacion("");
+    setMensajeOperacion("");
+    return cargarPlanEliminacion(venta);
+  };
+
+  const cerrarEliminacion = () => {
+    if (eliminacionEnCurso.current) return;
+    ++solicitudEliminacion.current;
+    setVentaEliminar(null);
+    setPreparandoEliminacion(false);
+  };
+
+  const confirmarEliminacion = async () => {
+    if (!puedeEliminarVentas || !ventaEliminar || !planEliminacion || preparandoEliminacion ||
+        eliminacionEnCurso.current || planEliminacion.bloqueo || motivoEliminacion.trim().length < 3) return;
+    const venta = ventaEliminar;
+    eliminacionEnCurso.current = true;
+    setEliminandoVenta(true);
+    setErrorEliminacion("");
+    try {
+      const respuesta = await fetch(`/api/ventas?id=${venta.id}`, {
+        method: "DELETE", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ motivo: motivoEliminacion.trim(), confirmar: true,
+          requestId: solicitudEliminarId.current, expectedUpdatedAt: planEliminacion.venta.updatedAt }),
+      });
+      const datos = await respuesta.json();
+      if (!respuesta.ok || datos?.ok !== true) throw new Error(datos?.error || "No se pudo confirmar la eliminación.");
+      await actualizarTrasEliminar(venta.id, datos.mensaje || "Venta eliminada correctamente.");
+    } catch (error) {
+      setErrorEliminacion(error instanceof Error ? error.message : "No se pudo confirmar la eliminación. Actualiza la revisión antes de reintentar.");
+    } finally {
+      eliminacionEnCurso.current = false;
+      setEliminandoVenta(false);
+    }
+  };
 
   useEffect(() => {
     void cargarUsuario();
@@ -324,13 +416,14 @@ export default function VentasPage() {
             </div>
           </header>
           {errores.length > 0 && <div className={styles.notice} role="alert"><div>{errores.map((error) => <p key={error}>{error}</p>)}{ventasDisponibles && errorVentas && <p>Se muestran las últimas ventas cargadas para esta cobertura.</p>}{cajaDisponible && errorCaja && <p>La caja acumulada conserva el último saldo cargado para esta cobertura.</p>}</div><button type="button" onClick={reintentar}>Reintentar</button></div>}
+          {mensajeOperacion && <div ref={mensajeOperacionRef} tabIndex={-1} className={styles.operationSuccess} role="status"><p>{mensajeOperacion}</p>{constanciaVentaId && <Link href={`/ventas/editar/${constanciaVentaId}`}>Consultar historial de la venta</Link>}</div>}
           <section className={styles.summary} aria-labelledby="resumen-dia">
             <div className={styles.summaryHeader}><h2 id="resumen-dia">Hoy · {fechaHoy}</h2><span>Cobertura: {coberturaActual}</span></div>
             <div className={styles.metrics}>
               <SalesMetric icon="sales" label="Ventas" value={valorMetrica(ventasHoy.length)} primary />
               <SalesMetric icon="trend" label="Ingresos" value={valorMetrica(formatoPesos(totalIngresosHoy))} negative={totalIngresosHoy < 0} />
               <SalesMetric icon="cash" label="Caja" value={valorMetrica(formatoPesos(totalCajaHoy))} negative={totalCajaHoy < 0} />
-              <SalesMetric icon="reports" label="Utilidad antes de notas crédito" value={valorMetrica(formatoPesos(totalUtilidadHoy))} negative={totalUtilidadHoy < 0} />
+              <SalesMetric icon="reports" label="Utilidad" value={valorMetrica(formatoPesos(totalUtilidadHoy))} negative={totalUtilidadHoy < 0} />
             </div>
           </section>
           <section className={`${styles.summary} ${styles.accumulated}`} aria-labelledby="resumen-acumulado">
@@ -357,7 +450,7 @@ export default function VentasPage() {
                 <caption className="sr-only">Ventas de {coberturaActual}. {vista === "HOY" ? `Hoy, ${fechaHoy}` : vista === "FECHA" ? `Fecha: ${fechaFiltro}` : "Todas las fechas"}.</caption>
                 <thead><tr><th scope="col">Venta / Fecha</th><th scope="col">Equipo / IMEI</th><th scope="col">Asesores</th><th scope="col">Cobro</th><th scope="col">Financieras</th><th scope="col">Resultado</th><th scope="col">Sede</th><th scope="col"><span className="sr-only">Acciones</span></th></tr></thead>
                 <tbody>
-                  {ventasPaginadas.map((venta) => <SaleRows key={venta.id} sale={venta} expanded={detallesAbiertos.includes(venta.id)} esAdmin={esAdmin} onToggle={() => alternarDetalle(venta.id)} />)}
+                  {ventasPaginadas.map((venta) => <SaleRows key={venta.id} sale={venta} expanded={detallesAbiertos.includes(venta.id)} esAdmin={esAdmin} puedeEliminar={puedeEliminarVentas} eliminando={eliminandoVenta} onDelete={() => abrirEliminacion(venta)} onToggle={() => alternarDetalle(venta.id)} />)}
                   {!ventasPaginadas.length && <tr><td colSpan={8} className={styles.empty}>{!ventasDisponibles ? <><strong>{errorVentas || errorUsuario ? "No se pudo completar la consulta" : "Cargando ventas…"}</strong><span>{errorVentas || errorUsuario ? "Reintenta para consultar los datos de esta cobertura." : "Preparando el resumen y los registros de la cobertura autorizada."}</span></> : <><strong>Sin resultados</strong><span>No hay ventas que coincidan con los filtros aplicados.</span></>}</td></tr>}
                 </tbody>
               </table>
@@ -375,6 +468,11 @@ export default function VentasPage() {
           </section>
         </main>
       </div>
+      {ventaEliminar && <SaleDeleteDialog sale={ventaEliminar} plan={planEliminacion} reason={motivoEliminacion}
+        loading={preparandoEliminacion} busy={eliminandoVenta} error={errorEliminacion}
+        onReason={setMotivoEliminacion} onCancel={cerrarEliminacion}
+        onRetry={() => { if (ventaEliminar && !eliminacionEnCurso.current) void cargarPlanEliminacion(ventaEliminar); }}
+        onConfirm={() => void confirmarEliminacion()} />}
     </div>
   );
 }

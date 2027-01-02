@@ -64,6 +64,12 @@ function whereSql(where, values) {
     if (field === "OR" || field === "AND") return `(${rule.map(item => whereSql(item, values)).join(` ${field} `)})`;
     if (rule === null) return `${ident(field)} IS NULL`;
     if (rule && typeof rule === "object" && !(rule instanceof Date)) {
+      if (Object.hasOwn(rule, "not")) {
+        const value = rule.not;
+        const scalar = value === null || value instanceof Date || ["string", "number", "bigint", "boolean"].includes(typeof value);
+        if (!scalar || Object.keys(rule).length !== 1) throw new Error(`Filtro no simulado en ${field}`);
+        return value === null ? `${ident(field)} IS NOT NULL` : `${ident(field)} <> ${param(value)}`;
+      }
       if ("in" in rule) return rule.in.length ? `${ident(field)} IN (${rule.in.map(param).join(",")})` : "FALSE";
       if (rule.mode === "insensitive") return `lower(${ident(field)}) = lower(${param(rule.equals)})`;
       throw new Error(`Filtro no simulado en ${field}`);

@@ -343,6 +343,7 @@ export async function POST(req: Request) {
         WHERE a."ventaId" IS NULL AND r."eliminadoEn" IS NULL AND r."numeroFactura" IS NULL
           AND r."siigoInvoiceId" IS NULL AND r."siigoCreditNoteId" IS NULL AND NOT r."siigoOmitidaPorPausa"
           AND r."estadoFacturacion" = 'PENDIENTE' AND r."siigoInvoiceError" IS NULL
+          AND COALESCE(r."estadoVentaRegistro",'') NOT IN ('ANULADA','ELIMINANDO')
           AND f."total" <= ${LIMITE_FACTURACION_VENTA}
           AND f."detalle"->>'pausaFacturacion' IS NULL
           AND NOT COALESCE((f."detalle"->>'contado')::boolean,

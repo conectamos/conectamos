@@ -47,7 +47,7 @@ function esAccesoTotal(session: Awaited<ReturnType<typeof getSessionUser>>) {
 function estadoVentaAbierto(estadoVentaRegistro: unknown) {
   const estado = normalizar(estadoVentaRegistro);
 
-  return estado !== "CONVERTIDO_EN_VENTA" && estado !== "CANCELADO";
+  return !["CONVERTIDO_EN_VENTA", "CANCELADO", "ANULADA", "ELIMINANDO"].includes(estado);
 }
 
 function serializarFecha(valor: Date | null | undefined) {

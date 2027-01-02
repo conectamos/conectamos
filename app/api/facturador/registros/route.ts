@@ -331,6 +331,9 @@ export async function PATCH(req: Request) {
     }
 
     const registroConvertido = esRegistroConvertidoParaFacturar(existente);
+    if (["ANULADA", "ELIMINANDO"].includes(String(existente.estadoVentaRegistro).toUpperCase())) {
+      return NextResponse.json({ error: "El registro conserva la eliminación de la venta y es de solo lectura." }, { status: 409 });
+    }
 
     if (modo === "LIBERAR_SIIGO" || modo === "QUITAR_FACTURA_BORRADA" ||
         existente.siigoInvoiceId || existente.numeroFactura || existente.siigoCreditNoteId ||

@@ -28,6 +28,7 @@ import { guardarVentaFiscal, reglaVigente } from "@/lib/iva-server";
 import { costoContableInventario } from "@/lib/iva-compras";
 import { ensureSiigoSalesBillingConfig, leerFacturacionVentasSiigo } from "@/lib/siigo-sales-billing";
 import { valorCajaOperativa } from "@/lib/cash-sede-policy";
+import { eliminarVenta, leerVentaArchivada, VentaEliminacionError } from "@/lib/venta-eliminacion";
 
 type VentaInput = {
   confirmoEfectivoRecibido: boolean;
@@ -854,13 +855,18 @@ export async function GET(req: Request) {
         return NextResponse.json({ error: "La venta no es valida" }, { status: 400 });
       }
 
-      const venta = await getVentaById(ventaId);
+      const activa = await getVentaById(ventaId);
+      const archivada = activa ? null : await leerVentaArchivada(ventaId);
+      const venta = activa ?? archivada?.venta;
 
       if (!venta || (!esAdmin && venta.sedeId !== user.sedeId)) {
         return NextResponse.json({ error: "Venta no encontrada" }, { status: 404 });
       }
 
-      return NextResponse.json(ventaConCajaOperativa(venta));
+      return NextResponse.json({
+        ...ventaConCajaOperativa(venta),
+        ...(archivada ? { eliminada: true, eliminacion: archivada.eliminacion } : {}),
+      });
     }
 
     const ventas = await prisma.venta.findMany({
@@ -1026,7 +1032,7 @@ export async function POST(req: Request) {
       if (
         input.registroVendedorId &&
         (!registroVendedor ||
-          ["CANCELADO", "CONVERTIDO_EN_VENTA"].includes(
+          ["CANCELADO", "CONVERTIDO_EN_VENTA", "ANULADA", "ELIMINANDO"].includes(
             String(registroVendedor.estadoVentaRegistro || "").trim().toUpperCase()
           ))
       ) {
@@ -1338,4 +1344,22 @@ async function impedirReescritura(eliminar: boolean) {
 }
 
 export async function PUT() { return impedirReescritura(false); }
-export async function DELETE() { return impedirReescritura(true); }
+export async function DELETE(req: Request) {
+  try {
+    const session = await requireSessionUser();
+    if (!session.ok) return session.response;
+    if (!esAdministradorCentral(session.user))
+      return NextResponse.json({ error: "Solo ADMIN puede eliminar ventas." }, { status: 403 });
+    const id = Number(new URL(req.url).searchParams.get("id"));
+    const input = await req.json().catch(() => ({}));
+    return NextResponse.json(await eliminarVenta(session.user, id, input));
+  } catch (error) {
+    if (error instanceof VentaEliminacionError)
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    const status = getSiigoErrorStatus(error);
+    console.error("ERROR DELETE VENTAS:", getSiigoErrorMessage(error));
+    return NextResponse.json({ error: status === 500
+      ? "No se pudo eliminar la venta. Se conserva para reintentar y conciliar."
+      : getSiigoErrorMessage(error) }, { status });
+  }
+}

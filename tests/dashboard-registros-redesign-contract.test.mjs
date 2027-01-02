@@ -337,10 +337,14 @@ test("filtros se combinan sobre todos los registros antes de paginar y los indic
 });
 
 test("acciones de fila mantienen restricciones de conversión, facturación, soporte y eliminación", () => {
+  const convertida = {
+    ...record, estadoVentaRegistro: "CONVERTIDO_EN_VENTA", creditoAutorizado: 1_700_000,
+    facturacion: { totalVenta: 1_900_000, totalFactura: 1_700_000, inicialPendiente: { total: 200_000 } },
+  };
   const stock = [
     record,
-    { ...record, id: 102, estadoVentaRegistro: "CONVERTIDO_EN_VENTA", ventaIdRelacionada: 7 },
-    { ...record, id: 103, estadoVentaRegistro: "CONVERTIDO_EN_VENTA", ventaIdRelacionada: 8, numeroFactura: "FV-0000123", estadoFacturacion: "FACTURADO", siigoInvoiceId: "siigo-103", siigoInvoiceName: "FV-0000123", siigoInvoiceUrl: "https://qa.test/fv123" },
+    { ...convertida, id: 102, ventaIdRelacionada: 7 },
+    { ...convertida, id: 103, ventaIdRelacionada: 8, numeroFactura: "FV-0000123", estadoFacturacion: "FACTURADO", siigoInvoiceId: "siigo-103", siigoInvoiceName: "FV-0000123", siigoInvoiceUrl: "https://qa.test/fv123" },
     { ...record, id: 104, estadoFacturacion: "NOTA_CREDITO", siigoCreditNoteId: "nc-104", siigoCreditNoteName: "NC-0000123" },
     { ...record, id: 106, fiscal: null, ventaIdRelacionada: 10 },
     { ...record, id: 105, creditoAutorizado: 2_500_000, cuotaInicial: 100_000, ventaIdRelacionada: 9, pausaFacturacion: "Total superior a $2.500.000" },
@@ -366,7 +370,13 @@ test("acciones de fila mantienen restricciones de conversión, facturación, sop
       assert.match(textOf(rowFor(tree, id)), id === 105 ? /2\.500\.000/ : /contado/);
     }
     assert.equal(findButton(rowFor(tree, 106), "Solo consulta").props.disabled, true);
-    assert.match(textOf(rowFor(tree, 102)), /IVA 19%/);
+    for (const [id, estado] of [[102, "Pendiente"], [103, "Facturado"]]) {
+      const celda = visibleCells(rowFor(tree, id)).find(td => elements(td).some(node =>
+        node?.props?.["aria-label"] === "Número de factura del registro " + id));
+      assert.ok(celda);
+      assert.ok(textOf(celda).includes(estado));
+      assert.doesNotMatch(textOf(celda), /Base gravable|IVA|Equipo|Inicial en caja|Venta en CONECTAMOS|Factura Siigo|\$/i);
+    }
     assert.equal(findButton(rowFor(tree, 104), "Modificar"), undefined);
     assert.equal(current.calls.length, 0);
   }
@@ -461,5 +471,111 @@ test("un documento sin aceptación DIAN se consulta por ID sin emitir otra factu
     assert.equal(requests.length, 1);
     assert.equal(requests[0].url, "/api/facturador/siigo");
     assert.deepEqual(JSON.parse(requests[0].options.body), { id: 101, modo: "CONSULTAR_ESTADO" });
+  }
+});
+
+test("anulaciones con desglose y venta vinculada conservan su estado y bloquean cambios y emisión", () => {
+  const cerradas = [
+    { ...record, id: 201, estadoVentaRegistro: "ANULADA", estadoFacturacion: "ANULADA", ventaIdRelacionada: 7 },
+    { ...record, id: 202, estadoVentaRegistro: "ELIMINANDO", estadoFacturacion: "PENDIENTE", ventaIdRelacionada: 8 },
+    { ...record, id: 203, estadoVentaRegistro: "ANULADA", estadoFacturacion: "NOTA_CREDITO",
+      ventaIdRelacionada: 9, siigoInvoiceId: "fv-original-203", siigoCreditNoteId: "nc-aceptada-203",
+      siigoCreditNoteName: "NC-QA-203", siigoCreditNoteStatus: "Accepted" },
+  ];
+  const antes = structuredClone(cerradas);
+  for (const rolNombre of ["ADMIN", "AUDITOR", "FACTURADOR"]) {
+    const actual = probe({
+      user: { ...session, rolNombre, perfilTipo: rolNombre === "FACTURADOR" ? "FACTURADOR" : "" },
+      initial: { registros: [record, ...cerradas], estadoFacturacionSiigo: true, modoSoporteSiigo: true },
+    });
+    let tree = actual.render();
+    for (const [id, etiqueta] of [[201, "Anulada"], [202, "Eliminando"]]) {
+      const row = rowFor(tree, id);
+      assert.ok(row);
+      assert.match(textOf(row), new RegExp(etiqueta));
+      assert.ok(cerradas.find(registro => registro.id === id).fiscal.length > 0);
+      assert.equal(findButton(row, "Enviar a Siigo").props.disabled, true, rolNombre + " no puede emitir " + etiqueta);
+      assert.equal(findButton(row, "Modificar").props.disabled, true, rolNombre + " no puede editar " + etiqueta);
+      const numero = elements(row).find(node => node?.type === "input" &&
+        node.props["aria-label"] === "Número de factura del registro " + id);
+      assert.ok(numero);
+      assert.equal(numero.props.disabled, true, "La anulación no permite asignar un número manual");
+      for (const accion of ["Guardar factura", "Emitir NC", "Eliminar"])
+        assert.equal(findButton(row, accion), undefined, accion + " no debe habilitarse para " + etiqueta);
+    }
+    assert.match(textOf(rowFor(tree, 203)), /Nota credito/);
+    assert.equal(findButton(rowFor(tree, 203), "Modificar"), undefined);
+    assert.equal(findButton(rowFor(tree, 203), "Enviar a Siigo"), undefined);
+    assert.equal(actual.view.conteosFiltro.PENDIENTES, 1);
+    assert.equal(actual.view.conteosFiltro.ANULADAS, 2);
+    assert.equal(actual.view.conteosFiltro.NC, 1);
+    actual.state.filtroActivo = "ANULADAS";
+    tree = actual.render();
+    assert.deepEqual(actual.view.registrosFiltrados.map(registro => registro.id), [201, 202]);
+    assert.ok(rowFor(tree, 201));
+    assert.ok(rowFor(tree, 202));
+    assert.equal(rowFor(tree, 101), undefined);
+    assert.equal(rowFor(tree, 203), undefined);
+    actual.state.filtroActivo = "NC";
+    tree = actual.render();
+    assert.deepEqual(actual.view.registrosFiltrados.map(registro => registro.id), [203]);
+    assert.match(textOf(rowFor(tree, 203)), /Nota credito/);
+    assert.deepEqual(actual.calls, [], "Consultar y filtrar estados cerrados no envía solicitudes");
+    assert.deepEqual(cerradas, antes, "La interfaz no modifica la operación ni su desglose");
+  }
+});
+
+test("los contadores y las aprobaciones excluyen anuladas y eliminaciones en curso de los pendientes", async () => {
+  const periodo = { key: "2027-01", start: new Date("2027-01-01T05:00:00Z"), end: new Date("2027-02-01T05:00:00Z") };
+  let grupos = [
+    [null, 1], ["PENDIENTE", 2], ["VALIDANDO", 3], ["CONVERTIDO_EN_VENTA", 4],
+    ["CANCELADO", 5], ["ANULADA", 6], [" eliminando ", 7],
+  ].map(([estadoVentaRegistro, cantidad]) => ({ estadoVentaRegistro, _count: { _all: cantidad } }));
+  const consultas = [];
+  const prisma = {
+    registroVendedorVenta: { groupBy: async args => { consultas.push(args); return grupos; } },
+    inventarioSede: { count: async ({ where }) => where.estadoActual === "BODEGA" ? 50 : 2 },
+    inventarioPrincipal: { count: async () => 4 },
+    prestamoSede: { count: async ({ where }) => where.estado.in.includes("APROBADO") ? 1 : 3 },
+  };
+  const rol = loadSource("lib/dashboard-sales-role-summary.ts", {
+    "@/lib/prisma": { __esModule: true, default: prisma },
+    "@/lib/ventas-utils": { getCurrentBogotaMonthRange: () => periodo },
+  });
+  const operativo = loadSource("lib/dashboard-overview.ts", {
+    "@/lib/prisma": { __esModule: true, default: prisma },
+    "@/lib/inventario-pagos-proveedor": { contarSolicitudesPagoProveedorPendientes: async () => 2 },
+  });
+  assert.deepEqual(await rol.getSalesRoleActivitySummary(23), {
+    periodo, registrosPeriodo: 28, pendientes: 6, convertidos: 4,
+  });
+  assert.deepEqual(consultas[0].where, {
+    perfilVendedorId: 23, eliminadoEn: null, createdAt: { gte: periodo.start, lt: periodo.end },
+  });
+  const resumen = await operativo.getDashboardOperationalSummary({
+    sedeId: 2, incluirBodegaPrincipal: true, puedeVerAprobacionesVenta: true,
+  });
+  assert.deepEqual(resumen, {
+    equiposEnBodega: 54, aprobacionesPendientes: 11, prestamosActivos: 1,
+    inventarioAtencion: 2, pendientesTotal: 14,
+    detalleAprobaciones: { prestamos: 3, ventas: 6, pagosProveedor: 2 },
+  });
+  assert.equal(consultas[1].where.sedeId, 2);
+  assert.equal(consultas[1].where.eliminadoEn, null);
+  assert.equal(consultas[1].where.ventaIdRelacionada, null);
+  grupos = grupos.filter(grupo => ["ANULADA", " eliminando ", "CANCELADO", "CONVERTIDO_EN_VENTA"].includes(grupo.estadoVentaRegistro));
+  assert.equal((await rol.getSalesRoleActivitySummary(23)).pendientes, 0);
+  assert.equal((await operativo.getDashboardOperationalSummary({ puedeVerAprobacionesVenta: true })).detalleAprobaciones.ventas, 0);
+
+  for (const ruta of ["app/api/dashboard/aprobaciones/route.ts", "app/api/ventas/aprobaciones/route.ts"]) {
+    const parsed = parseSource(ruta);
+    const normalizar = descendants(parsed.sourceFile, node => ts.isFunctionDeclaration(node) && node.name?.text === "normalizar");
+    const estado = functionOrVariableNamed(parsed, "estadoVentaAbierto");
+    const codigo = [...normalizar, estado].map(node => node.getText(parsed.sourceFile)).join("\n") + "\nexport { estadoVentaAbierto };";
+    const { estadoVentaAbierto } = loadSource(ruta, {}, {}, codigo);
+    for (const valor of ["ANULADA", "ELIMINANDO", " eliminando ", "anulada", "CANCELADO", "CONVERTIDO_EN_VENTA"])
+      assert.equal(estadoVentaAbierto(valor), false, ruta + " no debe considerar pendiente " + valor);
+    for (const valor of ["PENDIENTE", "VALIDANDO", null])
+      assert.equal(estadoVentaAbierto(valor), true, ruta + " conserva el estado abierto");
   }
 });

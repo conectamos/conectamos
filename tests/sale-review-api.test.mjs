@@ -134,6 +134,13 @@ function serverProbe({ user = ADMIN, database = databaseProbe() } = {}) {
     "@/lib/prisma": { __esModule: true, default: database.db },
     "@/lib/auth": { getSessionUser: async () => user },
     "@/lib/access-control": access,
+    "@/lib/venta-eliminacion": {
+      // La integración de eliminación tiene sus propios casos transaccionales.
+      // Este harness de aprobación falla si se intenta eliminar o consultar un archivo.
+      eliminarVenta: async () => assert.fail("La aprobación no debe eliminar una venta"),
+      leerVentaArchivada: async () => assert.fail("La aprobación no debe consultar una venta eliminada"),
+      VentaEliminacionError: class extends Error {},
+    },
     "@/lib/ventas-financieras": financieras,
     "@/lib/ventas-personal": { obtenerCatalogoPersonalVenta: async () => ({ financieras: [
       { id: 1, nombre: "PAYJOY", aplicaIntermediacion: false },

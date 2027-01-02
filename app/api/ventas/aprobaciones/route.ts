@@ -35,7 +35,7 @@ async function requireSalesApprovalAccess() {
 
 function estadoVentaAbierto(estadoVentaRegistro: unknown) {
   const estado = String(estadoVentaRegistro || "").trim().toUpperCase();
-  return estado !== "CONVERTIDO_EN_VENTA" && estado !== "CANCELADO";
+  return !["CONVERTIDO_EN_VENTA", "CANCELADO", "ANULADA", "ELIMINANDO"].includes(estado);
 }
 
 function financierasRegistro(registro: {

@@ -168,6 +168,7 @@ type FiltroRegistro =
   | "PAUSADAS"
   | "FACTURADOS"
   | "NC"
+  | "ANULADAS"
   | "ERRORES_SIIGO"
   | "HISTORICOS";
 
@@ -180,6 +181,7 @@ const FILTROS_REGISTROS: Array<{
   { value: "PAUSADAS", label: "En pausa" },
   { value: "FACTURADOS", label: "Facturados" },
   { value: "NC", label: "Notas crédito" },
+  { value: "ANULADAS", label: "Anulaciones" },
   { value: "ERRORES_SIIGO", label: "Errores Siigo" },
   { value: "HISTORICOS", label: "Históricos sin desglose" },
 ];
@@ -356,6 +358,9 @@ function filtroRegistro(registro: RegistroFacturacion): FiltroRegistro {
     return "NC";
   }
 
+  if (["ANULADA", "ELIMINANDO"].includes(registro.estadoVentaRegistro || "") || registro.estadoFacturacion === "ANULADA")
+    return "ANULADAS";
+
   if (
     resolveEstadoBadge(registro.estadoFacturacion, registro.numeroFactura)
       .label === "Facturado"
@@ -373,7 +378,7 @@ function filtroRegistro(registro: RegistroFacturacion): FiltroRegistro {
   return "PENDIENTES";
 }
 
-function resolveEstadoBadge(estadoFacturacion: string | null, numeroFactura: string | null) {
+function resolveEstadoBadge(estadoFacturacion: string | null, numeroFactura: string | null, estadoVentaRegistro?: string | null) {
   const estado = String(estadoFacturacion || "").trim().toUpperCase();
 
   if (estado === "NOTA_CREDITO") {
@@ -384,6 +389,16 @@ function resolveEstadoBadge(estadoFacturacion: string | null, numeroFactura: str
       inputClass:
         "border-amber-300 bg-white text-amber-950 focus:border-amber-500 focus:ring-2 focus:ring-amber-100",
       buttonClass: "bg-amber-600 text-white hover:bg-amber-500",
+    };
+  }
+
+  if (estado === "ANULADA" || estadoVentaRegistro === "ANULADA" || estadoVentaRegistro === "ELIMINANDO") {
+    return {
+      label: estadoVentaRegistro === "ELIMINANDO" ? "Eliminando" : "Anulada",
+      rowClass: "bg-slate-50 text-slate-700",
+      pillClass: "border-slate-200 bg-slate-100 text-slate-600",
+      inputClass: "border-slate-200 bg-slate-100 text-slate-600",
+      buttonClass: "bg-slate-400 text-white",
     };
   }
 
@@ -610,6 +625,7 @@ export default function FacturadorRegistrosWorkspace({
       PAUSADAS: 0,
       FACTURADOS: 0,
       NC: 0,
+      ANULADAS: 0,
       ERRORES_SIIGO: 0,
       HISTORICOS: 0,
     };
@@ -1653,7 +1669,8 @@ export default function FacturadorRegistrosWorkspace({
                   registrosPaginados.map((registro) => {
                     const estado = resolveEstadoBadge(
                       registro.estadoFacturacion,
-                      registro.numeroFactura
+                      registro.numeroFactura,
+                      registro.estadoVentaRegistro
                     );
                     const draft = facturasDraft[registro.id] ?? registro.numeroFactura ?? "";
                     const financieras = resolveFinancieras(registro);
@@ -1669,17 +1686,19 @@ export default function FacturadorRegistrosWorkspace({
                       registro.siigoCreditNoteId
                     );
                     const registroCerradoConNotaCredito = notaCreditoSiigoEmitida;
-                    const sinDocumento = convertido && tieneDesglose && !registro.numeroFactura &&
+                    const ventaCerrada = ["ANULADA", "ELIMINANDO"].includes(registro.estadoVentaRegistro || "");
+                    const sinDocumento = !ventaCerrada && convertido && tieneDesglose && !registro.numeroFactura &&
                       !registro.siigoInvoiceId && !registro.siigoCreditNoteId && !registro.siigoInvoiceAttempt;
                     const puedeGuardarNumero = sinDocumento && !registro.pausaFacturacion;
-                    const puedeModificarRegistro = !convertido || (esAdmin && sinDocumento);
+                    const puedeModificarRegistro = !ventaCerrada && (!convertido || (esAdmin && sinDocumento));
                     const puedeEmitirNotaCreditoManual =
                       esAdmin &&
+                      !ventaCerrada &&
                       modoSoporteSiigo &&
                       tieneDesglose && facturaSiigoEmitida &&
                       !notaCreditoSiigoEmitida;
                     const puedeEmitirSiigo =
-                      !revision && !registro.pausaFacturacion && facturacionDisponible &&
+                      !ventaCerrada && !revision && !registro.pausaFacturacion && facturacionDisponible &&
                       convertido &&
                       !facturaSiigoEmitida &&
                       !notaCreditoSiigoEmitida &&
@@ -1825,24 +1844,6 @@ export default function FacturadorRegistrosWorkspace({
                           >
                             {estado.label}
                           </span>
-                          {registro.facturacion && (
-                            <div className="mt-2 space-y-1 text-xs tabular-nums text-slate-700">
-                              <p>Venta en CONECTAMOS {formatMoney(registro.facturacion.totalVenta)}</p>
-                              {registro.facturacion.inicialPendiente.total > 0 && (
-                                <p>Inicial en caja · pendiente de facturar {formatMoney(registro.facturacion.inicialPendiente.total)}</p>
-                              )}
-                              <p className="font-semibold">Factura Siigo {formatMoney(registro.facturacion.totalFactura)}</p>
-                            </div>
-                          )}
-                          {registro.fiscal?.map((linea, indice) => (
-                            <div key={indice} className="mt-2 min-w-48 space-y-1 text-xs tabular-nums text-slate-700">
-                              <strong>{linea.descripcion}</strong>
-                              {linea.descuento > 0 && <p>Descuento {formatMoney(linea.descuento)}</p>}
-                              <p>Base gravable {formatMoney(linea.base)}</p>
-                              <p>{linea.tratamiento === "GRAVADO" ? `IVA ${linea.porcentaje}%` : linea.tratamiento} · {formatMoney(linea.iva)}</p>
-                              <p className="font-bold">Total {formatMoney(linea.total)}</p>
-                            </div>
-                          ))}
                           <input
                             aria-label={`Número de factura del registro ${registro.id}`}
                             value={draft}

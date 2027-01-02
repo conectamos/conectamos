@@ -38,6 +38,10 @@ const salesParts = loadTypeScript("app/ventas/_components/sales-dashboard-parts.
   "@/lib/monthly-reports-view": loadTypeScript("lib/monthly-reports-view.ts"),
   "@/lib/ventas-utils": utils, "@/lib/ventas-financieras": financieras,
 });
+const saleDeleteDialog = loadTypeScript("app/ventas/_components/sale-delete-dialog.tsx", {
+  react: { useRef: (initial) => ({ current: initial }), useEffect() {} },
+  "./sales-dashboard-parts": salesParts,
+});
 const baselineMode = Boolean(process.env.SALES_DASHBOARD_TEST_SOURCE);
 const session = { id: 10, nombre: "Ana Pérez", usuario: "ana", sedeId: 2, sedeNombre: "SEDE 2", rolId: 1, rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR" };
 const sales = [
@@ -70,6 +74,7 @@ function pageProbe(initialState = {}, responses = {}, confirm = true) {
     "totalCajaGeneral", "totalCajaAcumulada", "totalIngresos", "cargarVentas", "cargarCajaResumen", "navigationItems",
     "cargarUsuario", "cargarSedes", "ventasDisponibles", "cajaDisponible", "valorMetrica", "valorCajaAcumulada",
     "totalResultados", "totalPaginas", "paginaActual", "ventasPaginadas", "cambiarVista", "alternarDetalle", "reintentar", "consultaScope",
+    "puedeEliminarVentas", "abrirEliminacion", "cargarPlanEliminacion", "cerrarEliminacion", "confirmarEliminacion",
   ].filter((name) => declaredNames.includes(name));
   const state = { ventas: sales, cajaNetaMovimientos: -75.25, user: session, sedesReporte: [{ id: 2, nombre: "SEDE 2" }, { id: 3, nombre: "SEDE 3" }], ventasCargadas: true, cajaResumenCargada: true, ventasScope: "admin:TODAS", cajaScope: "admin:TODAS", ...initialState };
   const calls = [];
@@ -97,9 +102,11 @@ function pageProbe(initialState = {}, responses = {}, confirm = true) {
     "@/app/dashboard/_components/dashboard-icon": nullComponent,
     "@/app/dashboard/_components/logout-button": nullComponent,
     "./_components/sales-dashboard-parts": salesParts,
+    "./_components/sale-delete-dialog": saleDeleteDialog,
   }, {
     __capture: (value) => { captured = value; },
     window: { confirm: () => confirm },
+    crypto: { randomUUID: () => "00000000-0000-4000-8000-000000000001" },
     fetch: async (url, options) => {
       calls.push({ name: "fetch", url, options });
       const configured = responses[url];
@@ -236,15 +243,15 @@ test("filas reales conservan cobros, IMEI, financieras históricas, comisión, s
     financierasDetalle: [...sales[3].financierasDetalle, { nombre: "FINANCIERA HISTÓRICA", nombreNormalizado: "FINANCIERA HISTÓRICA", valorBruto: 90.5, valorNeto: 81.45, aplicaIntermediacion: true, porcentajeIntermediacion: 10 }],
   };
   for (const rolNombre of ["ADMIN", "AUDITOR", "SUPERVISOR"]) {
-    const row = salesParts.SaleRows({ sale: fixture, expanded: true, esAdmin: rolNombre !== "SUPERVISOR", puedeEliminar: rolNombre === "ADMIN", deleting: false, onToggle() {}, onDelete() {} });
+    const row = salesParts.SaleRows({ sale: fixture, expanded: true, esAdmin: rolNombre !== "SUPERVISOR", puedeEliminar: rolNombre === "ADMIN", eliminando: false, onToggle() {}, onDelete() {} });
     const nodes = elements(row);
     const text = textOf(row);
     for (const expected of ["V-001", "17/09/2026 00:00", "001234567890123", "JALADOR Carlos", "CERRADOR Luisa", "PAYJOY", "SUMASPAY", "FINANCIERA HISTÓRICA", "$ 90,50", "$ 81,45", "-$ 50,25", "$ 100,50", "Comisión", "$ 25,50", "Salida", "$ 10", "EFECTIVO: $ 500 | TRANSFERENCIA: $ 500,25", "NEGRO"]) assert.ok(text.includes(expected), `${rolNombre}: falta ${expected}`);
     const edit = nodes.find((node) => node?.type === "a" && node.props.href === "/ventas/editar/1");
-    const deletion = nodes.find((node) => node?.type === "button" && node.props.children === "Eliminar");
+    const deletion = nodes.find((node) => node?.type === "button" && node.props.children === "Eliminar venta");
     assert.equal(Boolean(edit), rolNombre !== "SUPERVISOR");
     if (edit) assert.match(text, /Consultar venta/);
-    assert.equal(Boolean(deletion), false);
+    assert.equal(Boolean(deletion), rolNombre === "ADMIN");
     assert.equal(text.includes("Costo del equipo"), rolNombre !== "SUPERVISOR");
   }
   const profile = elements(salesParts.SalesProfile({ name: session.nombre, role: session.rolNombre }));
@@ -302,8 +309,189 @@ test("detalle monetario preserva dos ingresos, financieras múltiples histórica
   assert.equal(utils.formatoFechaHoraVenta(sales[3].fecha, sales[3].hora), "17/09/2026 00:00");
 });
 
+const deletionPlan = {
+  ok: true, venta: { id: 1, idVenta: "V-001", serial: sales[3].serial, sedeNombre: "SEDE 2", total: 1700000, updatedAt: "2027-01-01T20:00:00.000Z" },
+  requiereNotaCredito: true, factura: "FV-QA-1", bloqueo: null, yaEliminada: false,
+};
+const deleteButton = tree => elements(tree).find(node => node?.type === "button" && node.props.children === "Confirmar eliminación");
+
+test("eliminar está disponible solo para ADMIN central y conserva la consulta del auditor", { skip: baselineMode }, async () => {
+  for (const [user, permitido] of [[session, true], [{ ...session, perfilTipo: null }, true],
+    [{ ...session, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" }, false],
+    [{ ...session, perfilTipo: "VENDEDOR" }, false], [{ ...session, perfilTipo: "FACTURADOR" }, false],
+    [{ ...session, rolNombre: "SUPERVISOR", perfilTipo: "SUPERVISOR_TIENDA" }, false], [null, false]]) {
+    const probe = pageProbe({ user, detallesAbiertos: [1] }, { "/api/ventas/eliminacion?id=1": { ok: true, data: deletionPlan } });
+    assert.equal(probe.view.puedeEliminarVentas, permitido);
+    await probe.view.abrirEliminacion(sales[3]);
+    assert.equal(probe.calls.filter(call => call.name === "fetch").length, permitido ? 1 : 0);
+    assert.equal(Boolean(probe.state.ventaEliminar), permitido);
+    assert.equal(probe.calls.some(call => call.options?.method === "DELETE"), false);
+  }
+});
+
+test("abrir y cancelar la confirmación solo consulta la revisión y conserva la venta", { skip: baselineMode }, async () => {
+  const probe = pageProbe({ detallesAbiertos: [1] }, { "/api/ventas/eliminacion?id=1": { ok: true, data: deletionPlan } });
+  await probe.view.abrirEliminacion(sales[3]);
+  const tree = probe.render().tree;
+  const dialog = elements(tree).find(node => node?.type === "dialog");
+  assert.equal(dialog.props["aria-labelledby"], "delete-sale-title-1");
+  assert.match(textOf(dialog), /Eliminar venta.*V-001/);
+  assert.match(textOf(dialog), /1\.700\.000/);
+  assert.match(textOf(dialog), /FV-QA-1/);
+  assert.match(textOf(dialog), /nota crédito en Siigo/);
+  assert.equal(deleteButton(tree).props.disabled, true);
+  probe.view.cerrarEliminacion();
+  probe.render();
+  assert.equal(probe.state.ventaEliminar, null);
+  assert.equal(probe.state.ventas.length, sales.length);
+  assert.deepEqual(probe.calls.filter(call => call.name === "fetch").map(call => call.url), ["/api/ventas/eliminacion?id=1"]);
+});
+
+test("una revisión tardía cancelada no vuelve a abrir el diálogo ni habilita eliminar", { skip: baselineMode }, async () => {
+  const pending = deferred();
+  const probe = pageProbe({}, { "/api/ventas/eliminacion?id=1": () => pending.promise });
+  const abrir = probe.view.abrirEliminacion(sales[3]);
+  let tree = probe.render().tree;
+  assert.equal(deleteButton(tree).props.disabled, true);
+  assert.match(textOf(tree), /Revisando la venta/);
+  await probe.view.confirmarEliminacion();
+  probe.view.cerrarEliminacion();
+  pending.resolve({ ok: true, data: deletionPlan });
+  await abrir;
+  tree = probe.render().tree;
+  assert.equal(probe.state.ventaEliminar, null);
+  assert.equal(elements(tree).some(node => node?.type === "dialog"), false);
+  assert.equal(probe.calls.some(call => call.options?.method === "DELETE"), false);
+});
+
+test("confirmar exige motivo y emite una sola eliminación aunque haya doble clic", { skip: baselineMode }, async () => {
+  const pending = deferred();
+  const remaining = sales.filter(sale => sale.id !== 1);
+  const probe = pageProbe({ detallesAbiertos: [1] }, {
+    "/api/ventas/eliminacion?id=1": { ok: true, data: deletionPlan },
+    "/api/ventas?id=1": () => pending.promise,
+    "/api/ventas": { ok: true, data: remaining },
+    "/api/caja?resumen=1&limit=0": { ok: true, data: { resumen: { saldo: 10 } } },
+  });
+  await probe.view.abrirEliminacion(sales[3]);
+  let tree = probe.render().tree;
+  await probe.view.confirmarEliminacion();
+  assert.equal(probe.calls.some(call => call.options?.method === "DELETE"), false);
+  elements(tree).find(node => node?.type === "textarea").props.onChange({ target: { value: "  Corrección solicitada  " } });
+  tree = probe.render().tree;
+  assert.equal(deleteButton(tree).props.disabled, false);
+  const first = probe.view.confirmarEliminacion();
+  const second = probe.view.confirmarEliminacion();
+  probe.view.cerrarEliminacion();
+  tree = probe.render().tree;
+  assert.equal(probe.state.ventaEliminar.id, 1);
+  assert.equal(probe.state.eliminandoVenta, true);
+  const requests = probe.calls.filter(call => call.options?.method === "DELETE");
+  assert.equal(requests.length, 1);
+  assert.deepEqual(JSON.parse(requests[0].options.body), { motivo: "Corrección solicitada", confirmar: true,
+    requestId: "00000000-0000-4000-8000-000000000001", expectedUpdatedAt: deletionPlan.venta.updatedAt });
+  pending.resolve({ ok: true, data: { ok: true, mensaje: "Venta eliminada y nota crédito confirmada." } });
+  await Promise.all([first, second]);
+  probe.render();
+  assert.equal(probe.state.ventaEliminar, null);
+  assert.equal(probe.state.eliminandoVenta, false);
+  assert.deepEqual(probe.state.ventas, remaining);
+  assert.deepEqual(probe.state.detallesAbiertos, []);
+  assert.equal(probe.view.ventasHoy.length, 1);
+  assert.equal(probe.view.totalCajaHoy, 200);
+  assert.equal(probe.view.totalCajaAcumulada, 160);
+  assert.equal(probe.state.mensajeOperacion, "Venta eliminada y nota crédito confirmada.");
+  assert.equal(probe.state.constanciaVentaId, 1);
+  assert.equal(probe.calls.filter(call => call.name === "fetch" && call.url === "/api/ventas").length, 1);
+  assert.equal(probe.calls.filter(call => call.name === "fetch" && call.url.startsWith("/api/caja")).length, 1);
+});
+
+test("error del servidor conserva motivo, datos y venta para conciliar antes de reintentar", { skip: baselineMode }, async () => {
+  const probe = pageProbe({}, {
+    "/api/ventas/eliminacion?id=1": { ok: true, data: deletionPlan },
+    "/api/ventas?id=1": { ok: false, data: { error: "Revisa la nota crédito pendiente en Siigo." } },
+  });
+  await probe.view.abrirEliminacion(sales[3]);
+  probe.state.motivoEliminacion = "Cliente solicitó anulación";
+  probe.render();
+  await probe.view.confirmarEliminacion();
+  const tree = probe.render().tree;
+  assert.equal(probe.state.ventaEliminar.id, 1);
+  assert.equal(probe.state.motivoEliminacion, "Cliente solicitó anulación");
+  assert.deepEqual(probe.state.ventas, sales);
+  assert.equal(probe.state.eliminandoVenta, false);
+  assert.match(textOf(tree), /Revisa la nota crédito pendiente en Siigo/);
+  assert.equal(probe.calls.some(call => call.url === "/api/ventas"), false);
+});
+
+test("los bloqueos de conciliación y una revisión incompleta impiden DELETE sin inventar importes", { skip: baselineMode }, async () => {
+  for (const plan of [{ ...deletionPlan, bloqueo: "Consulta el estado de la factura." }, { ...deletionPlan, venta: { ...deletionPlan.venta, id: 999 } }]) {
+    const probe = pageProbe({}, { "/api/ventas/eliminacion?id=1": { ok: true, data: plan } });
+    await probe.view.abrirEliminacion(sales[3]);
+    probe.state.motivoEliminacion = "Corrección";
+    const tree = probe.render().tree;
+    assert.equal(deleteButton(tree).props.disabled, true);
+    await probe.view.confirmarEliminacion();
+    assert.equal(probe.calls.some(call => call.options?.method === "DELETE"), false);
+  }
+  const legacy = pageProbe({}, { "/api/ventas/eliminacion?id=1": { ok: true, data: { ...deletionPlan, venta: { ...deletionPlan.venta, total: null }, requiereNotaCredito: false, factura: null } } });
+  await legacy.view.abrirEliminacion(sales[3]);
+  legacy.state.motivoEliminacion = "Corrección";
+  const tree = legacy.render().tree;
+  assert.equal(deleteButton(tree).props.disabled, false);
+  assert.match(textOf(tree), /Valor de la ventaNo disponible/);
+  assert.doesNotMatch(textOf(elements(tree).find(node => node?.type === "dialog")), /nota crédito en Siigo/);
+});
+
+test("la consulta de una venta eliminada conserva el original y muestra la constancia según la cobertura", { skip: baselineMode }, async () => {
+  const archived = {
+    venta: { ...sales[3], fecha: "2027-01-01T18:00:00.000Z", sedeId: 2,
+      sede: { id: 2, nombre: "SEDE 2", soloInventarioPorCobrar: false },
+      inventarioSede: null, usuario: { id: 10, nombre: "Administrador QA" } },
+    eliminacion: { fecha: "2027-01-02T18:00:00.000Z", autor: "Administrador QA", motivo: "Corrección solicitada", notaCreditoId: "nc-qa", notaCreditoNombre: "NC-QA-1" },
+    yaEliminada: true,
+  };
+  for (const [user, permitido] of [[session, true], [{ ...session, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" }, true],
+    [{ ...session, rolNombre: "SUPERVISOR", perfilTipo: "SUPERVISOR_TIENDA" }, true],
+    [{ ...session, rolNombre: "SUPERVISOR", perfilTipo: "SUPERVISOR_TIENDA", sedeId: 3 }, false]]) {
+    const calls = [];
+    const Component = loadTypeScript("app/ventas/editar/[id]/page.tsx", {
+      "next/link": { __esModule: true, default: ({ children, ...props }) => jsxRuntime.jsx("a", { ...props, children }) },
+      "next/navigation": { notFound: () => { throw Error("NOT_FOUND"); } },
+      "@/lib/access-control": access,
+      "@/lib/page-access": { requireNonVendorPage: async () => user },
+      "@/lib/prisma": { __esModule: true, default: { venta: { findFirst: async args => { calls.push(args); return null; } }, $queryRaw: async () => { calls.push("fiscal"); return []; } } },
+      "@/lib/venta-eliminacion": { leerVentaArchivada: async id => { assert.equal(id, 1); return archived; } },
+    }).default;
+    if (!permitido) {
+      await assert.rejects(Component({ params: Promise.resolve({ id: "1" }) }), /NOT_FOUND/);
+      assert.equal(calls.includes("fiscal"), false);
+      continue;
+    }
+    const tree = await Component({ params: Promise.resolve({ id: "1" }) });
+    const text = textOf(tree);
+    for (const expected of ["Venta eliminada", "Administrador QA", "Corrección solicitada", "NC-QA-1", "V-001", "001234567890123", "Utilidad original"]) assert.ok(text.includes(expected), expected);
+    assert.match(text, /Utilidad original-\$\s*50,25/);
+    assert.equal(elements(tree).some(node => node?.type === "input" || node?.type === "textarea" || node?.type === "button"), false);
+    assert.deepEqual(calls[0].where, user.rolNombre === "SUPERVISOR" ? { id: 1, sedeId: 2 } : { id: 1 });
+  }
+});
+
 function apiProbe(user, row = { ...sales[3], sedeId: 2, inventarioSede: { id: 12, estadoActual: "VENDIDO", referencia: "TECNO SPARK", costo: 500 } }, list = sales) {
   const calls = [];
+  class VentaEliminacionError extends Error {
+    constructor(message, status = 409) { super(message); this.status = status; }
+  }
+  const eliminacion = {
+    VentaEliminacionError,
+    leerVentaArchivada: async () => null,
+    eliminarVenta: async (actor, id, input) => {
+      calls.push({ name: "delete-service", args: { actor, id, input } });
+      if (input.confirmar !== true)
+        throw new VentaEliminacionError("Confirma la eliminación de la venta.", 400);
+      return { ok: true, yaEliminada: false, mensaje: "Venta eliminada. Se conserva el historial." };
+    },
+  };
   const record = (name, result) => async (args) => { calls.push({ name, args }); return result; };
   const transaction = {
     venta: { delete: record("delete", {}) }, inventarioSede: { update: record("inventory-update", {}) },
@@ -324,6 +512,7 @@ function apiProbe(user, row = { ...sales[3], sedeId: 2, inventarioSede: { id: 12
     "@/app/generated/prisma/client": { Prisma: { JsonNull: null } },
     "@/lib/ventas-financieras": financieras, "@/lib/ventas-personal": {},
     "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: record("ensure-schema", undefined) },
+    "@/lib/venta-eliminacion": eliminacion,
     "@/lib/iva": loadTypeScript("lib/iva.ts"), "@/lib/iva-server": {}, "@/lib/iva-compras": {}, "@/lib/siigo-fiscal": {}, "@/lib/siigo": {}, "@/lib/siigo-sales-billing": {},
   };
   let calculation;
@@ -462,12 +651,20 @@ test("detalle de venta ajena no es visible para supervisor; ADMIN/AUDITOR pueden
   }
 });
 
-test("las ventas confirmadas no se eliminan ni revalúan, tampoco por ADMIN", async () => {
+test("ADMIN conserva consulta y no revalúa ventas; eliminar exige confirmación y delega al archivo auditado", async () => {
   const probe = apiProbe(session);
-  for (const method of ["PUT", "DELETE"]) {
-    const response = await probe.ventasApi[method](new Request("http://qa.test/api/ventas?id=1", { method }));
-    assert.equal(response.status, 409);
-    assert.match((await response.json()).error, /nota crédito/);
-  }
-  assert.deepEqual(probe.calls, []);
+  const put = await probe.ventasApi.PUT(new Request("http://qa.test/api/ventas?id=1", { method: "PUT" }));
+  assert.equal(put.status, 409);
+  assert.match((await put.json()).error, /nota crédito/);
+  const withoutConfirmation = await probe.ventasApi.DELETE(new Request("http://qa.test/api/ventas?id=1", { method: "DELETE" }));
+  assert.equal(withoutConfirmation.status, 400);
+  assert.match((await withoutConfirmation.json()).error, /Confirma/);
+  const input = { confirmar: true, motivo: "Corrección de un registro duplicado", requestId: "12345678-1234-4123-8123-123456789abc" };
+  const response = await probe.ventasApi.DELETE(new Request("http://qa.test/api/ventas?id=1", {
+    method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+  }));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ok, true);
+  assert.deepEqual(probe.calls.filter(c => c.name === "delete-service").at(-1).args, { actor: session, id: 1, input });
+  assert.equal(probe.calls.some(c => ["delete", "inventory-update", "movement", "registration-update"].includes(c.name)), false);
 });

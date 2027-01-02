@@ -434,6 +434,7 @@ async function buscarRegistroDuplicado(params: {
       documentoNumero: params.documentoNumero,
       serialImei: params.serialImei,
       eliminadoEn: null,
+      estadoVentaRegistro: { not: "ANULADA" },
       ...(params.excluirId ? { id: { not: params.excluirId } } : {}),
     },
     select: REGISTRO_DUPLICADO_SELECT,
@@ -1488,6 +1489,9 @@ export async function PATCH(req: Request) {
       );
     }
 
+    if (["ANULADA", "ELIMINANDO"].includes(String(existente.estadoVentaRegistro).toUpperCase())) {
+      return NextResponse.json({ error: "El registro conserva la eliminación de la venta y es de solo lectura." }, { status: 409 });
+    }
     const registroConvertido =
       existente.ventaIdRelacionada ||
       String(existente.estadoVentaRegistro || "").trim().toUpperCase() ===

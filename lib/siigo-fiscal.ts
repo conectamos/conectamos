@@ -163,6 +163,7 @@ async function reservar(registro: Registro, canal: Canal, autor: string) {
         direccion: true, whatsapp: true, barrio: true, ciudad: true, plataformaCredito: true,
         ventaIdRelacionada: true, numeroFactura: true, siigoInvoiceId: true, siigoOmitidaPorPausa: true,
         siigoCreditNoteId: true, estadoFacturacion: true, siigoInvoiceName: true,
+        estadoVentaRegistro: true,
         siigoInvoiceCreatedAt: true, updatedAt: true,
       },
     });
@@ -171,6 +172,8 @@ async function reservar(registro: Registro, canal: Canal, autor: string) {
       actual.ventaIdRelacionada === venta.ventaId && registro.ventaIdRelacionada === venta.ventaId,
       "No hay una venta fiscal vinculada. Los registros históricos no se pueden facturar automáticamente.");
     const nota = canal === "NC";
+    exigir(actual.estadoVentaRegistro !== "ANULADA", "La venta fue eliminada. Se conserva su documento original.");
+    exigir(nota || actual.estadoVentaRegistro !== "ELIMINANDO", "La venta está en proceso de eliminación. No se emite otra factura.");
     exigir(!actual.siigoCreditNoteId && actual.estadoFacturacion !== "NOTA_CREDITO", "La venta ya tiene nota crédito.");
     if (nota) {
       exigir(!requiereConsultaDian(actual.estadoFacturacion), "Revisa la aceptación de la factura antes de emitir la nota.");

@@ -27,7 +27,7 @@ function alcancePrestamos(sedeId?: number | null) {
 
 function esVentaAbierta(estado: string | null | undefined) {
   const normalizado = String(estado || "").trim().toUpperCase();
-  return normalizado !== "CONVERTIDO_EN_VENTA" && normalizado !== "CANCELADO";
+  return !["CONVERTIDO_EN_VENTA", "CANCELADO", "ANULADA", "ELIMINANDO"].includes(normalizado);
 }
 
 export async function getDashboardOperationalSummary(
