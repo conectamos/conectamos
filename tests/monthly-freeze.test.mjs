@@ -31,6 +31,10 @@ async function fixture(t) {
     INSERT INTO dashboard_financial_monthly_snapshots VALUES
       ('2026-11','2026-12-01 05:00+00',4,'2027-01-01 05:00:02+00','{"valorBodega":550000,"cajaDisponible":11000}'),
       ('2026-11','2026-12-01 05:00+00',0,'2026-12-01 17:09:10+00','{"valorBodega":550000,"cajaDisponible":11000}');
+    CREATE TABLE "Sede" (id int PRIMARY KEY, nombre text);
+    INSERT INTO "Sede" VALUES (4,'SEDE 3'),(7,'BODEGA PRINCIPAL'),(8,'SEDE 7');
+    CREATE TABLE "PrestamoSede" (id int PRIMARY KEY, imei text, estado text, costo float8,
+      "sedeOrigenId" int, "sedeDestinoId" int, "createdAt" timestamp, "updatedAt" timestamp, "fechaAprobacionPago" timestamp);
     CREATE TABLE "InventarioSede" (id int, imei text, "sedeId" int, "estadoActual" text, "estadoAnterior" text,
       "estadoFinanciero" text, costo float8, "createdAt" timestamp, "fechaMovimiento" timestamp, "updatedAt" timestamp);
     INSERT INTO "InventarioSede" VALUES
@@ -41,7 +45,7 @@ async function fixture(t) {
       "createdAt" timestamp,costo float8,"estadoFinanciero" text,observacion text);
     INSERT INTO "MovimientoInventario" VALUES (1,'qa',4,'PAGO_PRESTAMO_APROBADO_LOTE','2026-12-27',550000,'PAGO',NULL);
   `);
-  const sedes = [{ id: 4, nombre: "SEDE 3" }, { id: 7, nombre: "SEDE 6" }, { id: 8, nombre: "SEDE 7" }];
+  const sedes = (await db.query('SELECT id,nombre FROM "Sede" ORDER BY id')).rows;
   const sale = (sede, at, utilidad) => ({
     sede, fecha: new Date(at), createdAt: new Date(at), utilidad, cajaOficina: 12_000, payjoy: 600_000,
   });
@@ -61,7 +65,10 @@ async function fixture(t) {
       assert.equal(options.isolationLevel, "RepeatableRead");
       return callback({
         ...raw(tx),
-        sede: { findMany: async () => { reads++; return sedes; }, findFirst: async () => null },
+        sede: {
+          findMany: async () => { reads++; return sedes; },
+          findFirst: async ({ where }) => sedes.find(s => s.nombre === where.nombre.equals) ?? null,
+        },
         venta: {
           findMany: list,
           aggregate: args => {
@@ -98,7 +105,7 @@ test("captura noviembre y diciembre, preserva el original y lee cada cierre sin 
   await assert.rejects(captureMonthlyReports("2027-01"), /abierto/);
   for (const key of ["2026-12", "2026-11"]) {
     assert.equal((await captureMonthlyReports(key)).busy, false);
-    assert.equal((await stored(key)).audit.version, 2);
+    assert.equal((await stored(key)).audit.version, 3);
   }
   const nov = await readAll("2026-11");
   const dec = await readAll("2026-12");
@@ -164,7 +171,7 @@ test("repara una vez el inventario de noviembre v1, conserva la auditoría y dej
     SET summary_json = jsonb_set(summary_json, '{cajaDisponible}', '999999')`);
   for (const key of ["2026-12", "2026-11"]) assert.equal((await captureMonthlyReports(key)).busy, false);
   const repaired = await stored("2026-11");
-  assert.equal(repaired.audit.version, 2);
+  assert.equal(repaired.audit.version, 3);
   assert.deepEqual(repaired.audit.previousFreeze.reports, before.reports);
   assert.deepEqual(repaired.audit.previousFreeze.audit, before.audit);
   assert.equal(Date.parse(repaired.audit.previousFreeze.capturedAt), before.captured_at.getTime());
@@ -181,4 +188,83 @@ test("repara una vez el inventario de noviembre v1, conserva la auditoría y dej
   for (const key of ["2026-11", "2026-12"]) assert.equal((await captureMonthlyReports(key)).busy, false);
   assert.deepEqual(await stored("2026-11"), repaired);
   assert.deepEqual(await stored("2026-12"), december);
+});
+
+test("noviembre v2 recupera una sola vez el préstamo de Bodega Principal cancelado en diciembre sin duplicarlo en el consolidado", async t => {
+  const { db, sales, captureMonthlyReports, stored, readAll } = await fixture(t);
+  await db.exec(`
+    INSERT INTO "PrestamoSede" VALUES
+      (1,'qa-retorno','CANCELADO',100000,7,4,'2026-11-20 14:00','2026-12-05 14:00',NULL);
+    INSERT INTO "MovimientoInventario" VALUES
+      (2,'qa-retorno',4,'SALIDA_PRINCIPAL_A_SEDE','2026-11-20 14:00',100000,'DEUDA',NULL),
+      (3,'qa-retorno',7,'CORRECCION_RETORNO_PRINCIPAL','2026-12-05 14:00',100000,'PAGO',NULL);
+    UPDATE dashboard_financial_monthly_snapshots
+      SET summary_json = jsonb_set(summary_json, '{prestamosPorCobrar}', '100000')
+      WHERE period_key='2026-11' AND sede_scope=0;
+  `);
+  await captureMonthlyReports("2026-11");
+  // The v2 consolidated balance already counted the loan. The original
+  // branch computation missed it because its status had changed by then.
+  await db.exec(`
+    UPDATE dashboard_monthly_report_freezes
+      SET captured_at = '2027-01-01 05:00:06+00',
+          audit = jsonb_set(audit, '{version}', '2'),
+          reports = jsonb_set(jsonb_set(jsonb_set(reports,
+            '{7,financiero,prestamosPorCobrar}', '0'), '{7,totales,activos}', '0'),
+            '{7,totales,resultadoNeto}', '0')
+      WHERE period_key='2026-11';
+  `);
+  const before = await stored("2026-11");
+  assert.equal(before.audit.version, 2);
+  assert.equal(before.reports[0].financiero.prestamosPorCobrar, 100_000);
+  assert.equal(before.reports[7].financiero.prestamosPorCobrar, 0);
+  sales[0].utilidad = 10_000;
+  sales[0].cajaOficina = 90_000;
+  await db.exec('UPDATE "InventarioSede" SET costo=777');
+  assert.equal((await captureMonthlyReports("2026-11")).busy, false);
+  const repaired = await stored("2026-11");
+  assert.equal(repaired.audit.version, 3);
+  assert.deepEqual(repaired.audit.previousFreeze.reports, before.reports);
+  assert.deepEqual(repaired.audit.previousFreeze.audit, before.audit);
+  assert.equal(Date.parse(repaired.audit.previousFreeze.capturedAt), before.captured_at.getTime());
+  for (const scope of [0, 4, 7, 8]) {
+    const { financiero, totales, mensual, rankings } = before.reports[scope];
+    const diff = scope === 7 ? 100_000 : 0;
+    const result = repaired.reports[scope];
+    assert.deepEqual(result.financiero, { ...financiero, prestamosPorCobrar: financiero.prestamosPorCobrar + diff });
+    assert.deepEqual(result.totales, { ...totales, activos: totales.activos + diff, resultadoNeto: totales.resultadoNeto + diff });
+    assert.deepEqual(result.mensual, mensual);
+    assert.deepEqual(result.rankings, rankings);
+  }
+  const views = await readAll("2026-11");
+  assert.deepEqual(views.map(v => v.financiero.prestamosPorCobrar), [0, 100_000, 0, 100_000]);
+  await captureMonthlyReports("2026-11");
+  assert.deepEqual(await stored("2026-11"), repaired);
+});
+
+test("restaura solo el cambio de costo comprobado y deja una diferencia sin soporte en revisión", async t => {
+  const { db, captureMonthlyReports, stored } = await fixture(t);
+  await captureMonthlyReports("2026-11");
+  await db.exec(`
+    INSERT INTO "PrestamoSede" VALUES
+      (2,'qa-costo','PAGADO',460000,7,4,'2026-11-20','2026-12-27','2026-12-27');
+    INSERT INTO "MovimientoInventario" VALUES
+      (4,'qa-costo',4,'SALIDA_PRINCIPAL_A_SEDE','2026-11-20',480000,'DEUDA',NULL),
+      (5,'qa-costo',NULL,'EDICION_PRINCIPAL','2026-12-08',460000,NULL,NULL);
+  `);
+  for (const globalAmount of [490000,480000]) {
+    await db.query(`
+      UPDATE dashboard_monthly_report_freezes
+      SET audit = '{"version":2}', reports=jsonb_set(jsonb_set(jsonb_set(reports,
+        '{7,financiero,prestamosPorCobrar}', '460000'), '{0,needsReview}', 'false'),
+        '{0,financiero,prestamosPorCobrar}', to_jsonb($1::int))
+      WHERE period_key='2026-11'
+    `, [globalAmount]);
+    await captureMonthlyReports("2026-11");
+    const { reports, audit } = await stored("2026-11");
+    assert.equal(reports[0].financiero.prestamosPorCobrar, globalAmount);
+    assert.equal(reports[0].needsReview, globalAmount !== 480000);
+    assert.equal(reports[7].financiero.prestamosPorCobrar, globalAmount === 480000 ? 480000 : 460000);
+    if (globalAmount === 480000) assert.equal(audit.warehouseLoans.repriced, 20000);
+  }
 });

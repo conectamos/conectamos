@@ -6,6 +6,7 @@ import {
   type FinancialDashboardSummary,
 } from "./dashboard-financial-summary";
 import { inventoryAtClose } from "./monthly-inventory-history";
+import { NOMBRE_SEDE_BODEGA } from "@/lib/prestamos";
 import type { MonthlyReportsView } from "./monthly-reports-view";
 import { ORDEN_CATALOGO_SEDES } from "./sedes";
 import { getBogotaMonthRangeFromInput } from "./ventas-utils";
@@ -87,6 +88,57 @@ async function commercialAtClose(tx: Tx, period: string, sedeId: number | null) 
   };
 }
 
+// The November consolidated receivable was saved before December's returns.
+// Principal was captured later, when those loans were already cancelled or
+// repriced. Reconcile the original shipment and the first subsequent event.
+async function reconcileNovemberLoans(tx: Tx, end: Date, reports: Record<string, StoredReport>) {
+  const total = reports[0].financiero.prestamosPorCobrar;
+  const branches = Object.entries(reports).reduce((sum, [scope, report]) =>
+    scope === "0" ? sum : sum + report.financiero.prestamosPorCobrar, 0);
+  if (Math.abs(total - branches) < 0.005) return;
+  const rows = await tx.$queryRaw<{
+    origin: number; returns: number; edits: number; reinstated: number; repriced: number;
+  }[]>`
+    WITH boundary AS (SELECT ${end.toISOString()}::timestamptz AT TIME ZONE 'UTC' AS cut),
+    prior AS (
+      SELECT DISTINCT ON (m.imei) m.* FROM "MovimientoInventario" m, boundary
+      WHERE m."createdAt" < cut ORDER BY m.imei, m."createdAt" DESC, m.id DESC
+    ), following AS (
+      SELECT DISTINCT ON (m.imei) m.* FROM "MovimientoInventario" m, boundary
+      WHERE m."createdAt" >= cut ORDER BY m.imei, m."createdAt", m.id
+    ), loans AS (
+      SELECT p."sedeOrigenId" AS origin, p.estado='CANCELADO' AS returned,
+        h.costo AS original, p.costo AS current_cost
+      FROM "PrestamoSede" p JOIN "Sede" s ON s.id=p."sedeOrigenId"
+      JOIN prior h ON h.imei=p.imei AND h."sedeId"=p."sedeDestinoId" AND h."createdAt">=p."createdAt"
+      JOIN following a ON a.imei=p.imei CROSS JOIN boundary
+      WHERE upper(trim(s.nombre))=${NOMBRE_SEDE_BODEGA}
+        AND p."createdAt"<cut AND p."updatedAt">=cut
+        AND (p."fechaAprobacionPago" IS NULL OR p."fechaAprobacionPago">=cut)
+        AND h."estadoFinanciero"='DEUDA' AND h.costo IS NOT NULL
+        AND ((p.estado='CANCELADO' AND a."tipoMovimiento"='CORRECCION_RETORNO_PRINCIPAL'
+              AND a."sedeId"=p."sedeOrigenId")
+          OR (p.estado IN ('APROBADO','PAGO_PENDIENTE_APROBACION','PAGADO')
+              AND a."tipoMovimiento"='EDICION_PRINCIPAL' AND p.costo<>h.costo))
+    )
+    SELECT origin, count(*) FILTER (WHERE returned)::int AS returns,
+      count(*) FILTER (WHERE NOT returned)::int AS edits,
+      sum(CASE WHEN returned THEN original ELSE 0 END)::float8 AS reinstated,
+      sum(CASE WHEN returned THEN 0 ELSE original-current_cost END)::float8 AS repriced
+    FROM loans GROUP BY origin
+  `;
+  const [row] = rows;
+  if (rows.length !== 1 || !reports[row.origin]
+    || Math.abs(branches + row.reinstated + row.repriced - total) >= 0.005) {
+    reports[0].needsReview = true;
+    return { unresolved: total - branches };
+  }
+  const warehouse = reports[row.origin];
+  warehouse.financiero.prestamosPorCobrar += row.reinstated + row.repriced;
+  warehouse.totales = calcularTotalesFinancieros(warehouse.financiero);
+  return row;
+}
+
 export async function captureMonthlyReports(key: string) {
   const period = getBogotaMonthRangeFromInput(key);
   if (!period || key < "2026-11" || period.end.getTime() > Date.now()) {
@@ -102,15 +154,16 @@ export async function captureMonthlyReports(key: string) {
              transaction_timestamp() AS started
     `;
     if (!lock.locked || !lock.closed) return { busy: true };
-    // Only the first November reconstruction predates the fixes for returns
-    // and cost edits. Do not re-open other periods, even on a restart.
+    // The second November edition has reconciled inventory. Only its
+    // warehouse receivable needs revision. Other periods stay immutable.
     const [existing] = await tx.$queryRaw<PreviousFreeze[]>`
       SELECT audit->>'version' AS version, captured_at AS saved,
-        CASE WHEN period_key='2026-11' AND audit->>'version'='1' THEN sedes END AS sedes,
-        CASE WHEN period_key='2026-11' AND audit->>'version'='1' THEN reports END AS reports
+        CASE WHEN period_key='2026-11' AND audit->>'version' IN ('1','2') THEN sedes END AS sedes,
+        CASE WHEN period_key='2026-11' AND audit->>'version' IN ('1','2') THEN reports END AS reports
       FROM dashboard_monthly_report_freezes WHERE period_key=${key}
     `;
-    if (existing && (key !== "2026-11" || existing.version !== "1")) return { busy: false };
+    if (existing && (key !== "2026-11" || !["1","2"].includes(existing.version))) return { busy: false };
+    const onlyLoans = existing?.version === "2";
 
     const sedes = existing?.sedes ?? await tx.sede.findMany({
       where: { createdAt: { lt: period.end } },
@@ -118,14 +171,18 @@ export async function captureMonthlyReports(key: string) {
     });
     if (!sedes.length) throw new Error("No hay sedes para el cierre");
     const originals = await originalBalances(tx, key, period.end);
-    const history = await inventoryAtClose(tx, period.end);
+    const history = onlyLoans ? undefined : await inventoryAtClose(tx, period.end);
     const reconstructed = key <= "2026-12" || lock.started.getTime() - period.end.getTime() > 60_000;
     const reports: Record<string, StoredReport> = {};
-    const uncertain = new Set(history.uncertainSedes);
+    const uncertain = new Set(history?.uncertainSedes);
     for (const sedeId of [...sedes.map(sede => sede.id), null]) {
       const scope = sedeId ?? 0;
       const saved = existing?.reports[scope];
       if (existing && !saved) throw new Error("Falta una sede en el cierre anterior");
+      if (onlyLoans && saved) {
+        reports[scope] = saved;
+        continue;
+      }
       const { mensual, rankings } = saved ?? await commercialAtClose(tx, key, sedeId);
       const calculated = await getFinancialDashboardSummary({ sedeId, fechaCorte: period.end, capture: tx, history });
       const original = originals.get(scope);
@@ -141,6 +198,7 @@ export async function captureMonthlyReports(key: string) {
       };
     }
 
+    const warehouseLoans = key === "2026-11" ? await reconcileNovemberLoans(tx, period.end, reports) : undefined;
     const branches = sedes.map(s => reports[s.id]);
     const all = reports[0];
     if (branches.reduce((sum, b) => sum + b.mensual.ventas, 0) !== all.mensual.ventas ||
@@ -153,24 +211,24 @@ export async function captureMonthlyReports(key: string) {
     // Bodega iPhone has its own internal settlements at consolidated level.
     if (inventoryFields.some(field => (key === "2026-11" || field !== "deudaEquipos") &&
         Math.abs(inventoryDelta[field]) >= 0.005)) all.needsReview = true;
-    const baseline = existing?.reports[0].financiero ?? originals.get(0)?.summary;
+    const baseline = originals.get(0)?.summary ?? existing?.reports[0].financiero;
     const audit = {
-      version: 2, started: lock.started.toISOString(), previous: originals.size,
-      changed: history.changes.size, restored: history.removed.length,
-      uncertainSedes: [...uncertain], inventoryDelta,
+      version: 3, started: lock.started.toISOString(), previous: originals.size,
+      changed: history?.changes.size, restored: history?.removed.length,
+      uncertainSedes: history ? [...uncertain] : undefined, inventoryDelta, warehouseLoans,
       originalDelta: baseline && Object.fromEntries(inventoryFields.map(field => [
         field, all.financiero[field] - baseline[field],
       ])),
     };
-    // Preserve the entire first edition in the same atomic write. A crash
+    // Preserve the entire prior edition in the same atomic write. A crash
     // before commit leaves both the old data and the retry condition intact.
     const inserted = existing ? await tx.$executeRaw`
       UPDATE dashboard_monthly_report_freezes
       SET reports=${JSON.stringify(reports)}::jsonb,
-          audit=${JSON.stringify(audit)}::jsonb || jsonb_build_object('previousFreeze',
+          audit=(audit - 'previousFreeze') || ${JSON.stringify(audit)}::jsonb || jsonb_build_object('previousFreeze',
             jsonb_build_object('reports',reports,'audit',audit,'capturedAt',captured_at)),
           captured_at=clock_timestamp()
-      WHERE period_key='2026-11' AND audit->>'version'='1' AND cutoff=${period.end}::timestamptz
+      WHERE period_key='2026-11' AND audit->>'version'=${existing.version} AND cutoff=${period.end}::timestamptz
     ` : await tx.$executeRaw`
       INSERT INTO dashboard_monthly_report_freezes (period_key,cutoff,reconstructed,sedes,reports,audit)
       VALUES (${key}, ${period.end}, ${reconstructed}, ${JSON.stringify(sedes)}::jsonb,
