@@ -501,7 +501,7 @@ function SalesUtilityChart({
         {mostrarUtilidad &&
           utilidadPoints.map(({ x, y }, index) => (
             <circle key={`utilidad-${data[index].fecha}`} cx={x} cy={y} r="2.8" fill="#159455">
-              <title>{`${data[index].fecha}: utilidad antes de notas crédito ${formatoPesos(data[index].utilidad)}`}</title>
+              <title>{`${data[index].fecha}: utilidad ${formatoPesos(data[index].utilidad)}`}</title>
             </circle>
           ))}
       </svg>
@@ -568,7 +568,7 @@ function PerformancePanel({ items, mostrarSoloVentas, context, ingresos, detaile
     })}</div>}
     <div className={styles.salesDetail}><HomeDetailDialog title="Detalle de ventas y rankings" context={context} buttonLabel="Ver detalle y rankings">
       {!mostrarSoloVentas && <p className="mb-4 text-sm">Cobros directos netos <strong>{formatoPesos(ingresos)}</strong></p>}
-      <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Sede</th><th>Ventas</th>{!mostrarSoloVentas && <><th>Cobros directos netos</th><th>Utilidad antes de notas crédito</th></>}</tr></thead><tbody>{ordenados.map((item) => <tr key={item.sedeId}><td>{item.nombre}</td><td>{formatoNumero(item.ventas)}</td>{!mostrarSoloVentas && <><td className={item.ingresos < 0 ? styles.negative : undefined}>{formatoPesos(item.ingresos)}</td><td className={item.utilidad < 0 ? styles.negative : undefined}>{formatoPesos(item.utilidad)}</td></>}</tr>)}</tbody></table></div>
+      <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Sede</th><th>Ventas</th>{!mostrarSoloVentas && <><th>Cobros directos netos</th><th>Utilidad</th></>}</tr></thead><tbody>{ordenados.map((item) => <tr key={item.sedeId}><td>{item.nombre}</td><td>{formatoNumero(item.ventas)}</td>{!mostrarSoloVentas && <><td className={item.ingresos < 0 ? styles.negative : undefined}>{formatoPesos(item.ingresos)}</td><td className={item.utilidad < 0 ? styles.negative : undefined}>{formatoPesos(item.utilidad)}</td></>}</tr>)}</tbody></table></div>
       {detailedRankings}
     </HomeDetailDialog></div>
   </>;
@@ -1207,7 +1207,7 @@ export default function OperationsDashboard({
       {esStandSoloInventario ? <StandInventoryContent coverageLabel={coverageLabel} operational={operational} operationalAvailable={operationalAvailable} quickActions={quickActions} toolGroups={toolGroups} usuario={usuario} storageUserKey={storageUserKey} /> : <>
         <section className={styles.metrics} aria-label="Indicadores principales">
           <HomeMetric label="Ventas" value={commercialAvailable ? formatoNumero(commercial.ventas) : "No disponible"} icon="sales" />
-          {esAdmin ? <><HomeMetric label="Utilidad antes de notas crédito" value={commercialAvailable ? formatoPesos(commercial.utilidad) : "No disponible"} icon="loans" negative={commercialAvailable && commercial.utilidad < 0} /><HomeMetric label="Caja" value={financialAvailable && financial ? formatoPesos(financial.cajaDisponible) : "No disponible"} icon="cash" negative={!!financial && financial.cajaDisponible < 0} /></> : <>
+          {esAdmin ? <><HomeMetric label="Utilidad" value={commercialAvailable ? formatoPesos(commercial.utilidad) : "No disponible"} icon="loans" negative={commercialAvailable && commercial.utilidad < 0} /><HomeMetric label="Caja" value={financialAvailable && financial ? formatoPesos(financial.cajaDisponible) : "No disponible"} icon="cash" negative={!!financial && financial.cajaDisponible < 0} /></> : <>
             <DashboardUtilityGate key={context} coverageLabel={coverageLabel} requiereClave period={period} periodLabel={periodLabel} showCashCard={!modoSupervisorSinMontos} variant="home" />
             {modoSupervisorSinMontos && <HomeMetric label="Caja" value={financialAvailable && financial ? formatoPesos(financial.cajaDisponible) : "No disponible"} icon="cash" negative={!!financial && financial.cajaDisponible < 0} />}
           </>}
@@ -1232,7 +1232,7 @@ export default function OperationsDashboard({
         </section>
         <section className={styles.analytics} aria-label="Actividad comercial">
           <OperationsTabs sales={commercialAvailable ? <PerformancePanel items={commercial.rendimientoPorSede} mostrarSoloVentas={modoSupervisorSinMontos} context={context} ingresos={commercial.ingresos} detailedRankings={detailedRankings} /> : unavailable}
-            evolution={commercialAvailable ? <><p className="mb-3 text-xs text-slate-500">{context} · Ventas por día{esAdmin ? " y utilidad antes de notas crédito" : ""}</p><SalesUtilityChart data={commercial.tendenciaDiaria} mostrarUtilidad={esAdmin} /></> : unavailable}
+            evolution={commercialAvailable ? <><p className="mb-3 text-xs text-slate-500">{context} · Ventas por día{esAdmin ? " y utilidad" : ""}</p><SalesUtilityChart data={commercial.tendenciaDiaria} mostrarUtilidad={esAdmin} /></> : unavailable}
             financial={commercialAvailable ? <FinancialTab financieras={commercial.topFinancieras} ocultarMonto={modoSupervisorSinMontos} /> : unavailable} />
           <div className={styles.leader}>{commercialAvailable ? <><LeadingFinancialPanel financieras={commercial.topFinancieras} ocultarMonto={modoSupervisorSinMontos} />{esAdmin && puedeVerPayJoy && <PayJoyAdvisorsPanel asesores={commercial.topAsesoresPayJoy} context={context} />}</> : <><p className={styles.leaderLabel}>Financiera líder</p>{unavailable}</>}</div>
         </section>

@@ -1445,7 +1445,7 @@ export default async function DashboardPage({
         {esAdmin && resumenComercialMensual ? (
           <section className="mt-6 grid gap-4 md:grid-cols-2 2xl:grid-cols-4">
             <MetricCard
-              label="Utilidad antes de notas crédito"
+              label="Utilidad"
               value={formatoPesos(Number(resumenComercialMensual.utilidad || 0))}
               detail={`Acumulado de ${mesActual.label}.`}
               valueClassName="text-emerald-600"

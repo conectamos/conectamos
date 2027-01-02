@@ -218,6 +218,8 @@ test("el perfil con PAYJOY oculto conserva sus otros módulos y las cifras comer
     assert.equal(result.props.commercial.topFinancieras[0].nombre, "PAYJOY");
     assert.equal(result.props.commercial.topAsesoresPayJoy.length, payjoyOculto ? 0 : 1);
     assert.equal(result.props.esAdmin, true);
+    assert.equal(findProps(navigation.tree, props => props.label === "Utilidad")?.value, String(result.props.commercial.utilidad));
+    assert.equal(findProps(navigation.tree, props => props.label === "Utilidad antes de notas crédito"), null);
   }
 });
 
