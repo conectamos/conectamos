@@ -145,7 +145,7 @@ export default async function PanelIva({ searchParams }: {
               <summary>Cómo se calcula <DashboardIcon name="chevron" className={styles.seccionChevron} /></summary>
               <p>El saldo estima la diferencia entre IVA generado y descontable de las operaciones registradas.
                 Las reversiones se restan en su fecha. El descontable se asigna al lugar de compra, incluso si el equipo se trasladó.
-                Los pagos de IVA registrados en cartera se descuentan del saldo acumulado en el panel financiero.</p>
+                El panel financiero aplica la reserva operativa que excluye contado e iPhone y descuenta los pagos registrados en cartera.</p>
               <p>La utilidad real incluye las notas crédito confirmadas según su fecha de emisión. Descuenta el costo contable, las comisiones y los gastos registrados en cada venta.
                 Si falta el desglose de compra, se conserva el costo histórico completo.</p>
             </details>

@@ -362,7 +362,7 @@ export default function PanelFinancieroPage() {
           <section className={styles.balance} aria-label="Balance financiero" aria-busy={!resumen}>
             <div className={styles.netResult}>
               <h2>Balance operativo</h2><p className={summaryValue(resultadoNeto)}>{resumen ? formatoPesos(resultadoNeto) : "—"}</p>
-              <p className={styles.resultDescription}>Activos menos pasivos, incluido el IVA estimado</p>
+              <p className={styles.resultDescription}>Activos menos pasivos, incluida la reserva operativa de IVA</p>
               {resumen && <span className="sr-only">{resultadoNeto >= 0 ? "Balance saludable" : "Balance bajo presión"}</span>}
             </div>
             <div className={styles.balanceItem}><h2>Activos</h2><p className={summaryValue(activos)}>{resumen ? formatoPesos(activos) : "—"}</p></div>
@@ -403,7 +403,7 @@ export default function PanelFinancieroPage() {
                       onClick={abrirAbonoIva}>Abonar a cartera</button>} />
                 </dl>
                 {Number(resumen.ivaSaldoAFavor ?? 0) > 0 && (
-                  <p className={styles.menuStatus}>Saldo a favor de IVA {formatoPesos(Number(resumen.ivaSaldoAFavor))} · valor informativo</p>
+                  <p className={styles.menuStatus}>Saldo a favor de la reserva de IVA {formatoPesos(Number(resumen.ivaSaldoAFavor))} · valor informativo</p>
                 )}
                 <div className={styles.detailLinks}>
                   <Link href="/dashboard/financiero/abonos/detalle">Detalle de abonos<DashboardIcon name="arrow" className="h-4 w-4" /></Link>
