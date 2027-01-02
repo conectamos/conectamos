@@ -6,6 +6,7 @@ import { modules } from "./invoice-payments-test-helpers.mjs";
 
 const { load } = modules({});
 const { liquidarLinea, fechaBogota, validarRegla, liquidarVenta, esBienIva19 } = load("lib/iva.ts");
+const { prepararFacturacionVenta } = load("lib/iva-facturacion.ts");
 const regla = { id: 1, categoria: "TELEFONIA", desde: "2027-01-01", tratamiento: "GRAVADO",
   porcentaje: 19, impuestoSiigoId: 2131, codigoSiigo: "001", motivo: "Prueba de vigencia" };
 const venta = { precioFinal: 1700000, descripcion: "Móvil de prueba", servicio: 0,
@@ -135,7 +136,9 @@ test("PostgreSQL aislado conserva históricos, reglas sucesivas, soporte, venta 
     ivaProveedor: "0", ivaDescontable: "0", soporte: "QA-1" }, 1190000);
   await inventario.registrarCompras(tx, { origen:"SEDE", sedeId:1, usuarioId:7, proveedor:"Proveedor de prueba",
     equipos:[{id:6, imei:"000000000000001"}], compra:soporte });
-  const datos = { ...liquidarVenta(venta, original), ventaId:2, registroId:19, fecha:"2090-01-03", serial:"000000000000001" };
+  const datos = prepararFacturacionVenta({ ...liquidarVenta(venta, original), pagos: venta.pagos,
+    financieras: venta.financieras, descripcion: venta.descripcion,
+    ventaId:2, registroId:19, fecha:"2090-01-03", serial:"000000000000001" });
   await server.guardarVentaFiscal(tx, datos, 1, "QA");
   await assert.rejects(server.guardarVentaFiscal(tx, datos, 1, "QA"), /duplicate key/);
   await assert.rejects(db.exec('UPDATE "VentaFiscal" SET iva = 0'), /inmutable/);

@@ -42,5 +42,6 @@ export function financierasPrueba(porcentajePayjoy = 0) {
     { id:1, nombre:"ALCANOS", aplicaIntermediacion:false, porcentajeIntermediacion:0 },
     { id:2, nombre:"ADDI", aplicaIntermediacion:true, porcentajeIntermediacion:5 },
     { id:4, nombre:"PAYJOY", aplicaIntermediacion:porcentajePayjoy>0, porcentajeIntermediacion:porcentajePayjoy },
+    { id:5, nombre:"SUMASPAY", aplicaIntermediacion:false, porcentajeIntermediacion:0 },
   ];
 }

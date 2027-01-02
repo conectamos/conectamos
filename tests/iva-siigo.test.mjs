@@ -15,6 +15,7 @@ function load(name, imports = {}, fetch = () => assert.fail("Sin conexión exter
   }).outputText;
   const result = {};
   new Function("exports", "require", "fetch", "process", output)(result, (id) => {
+    if (id === "@/lib/iva-facturacion") return load("iva-facturacion", { "@/lib/iva": iva });
     assert.ok(id in imports, `Dependencia inesperada ${id}`);
     return imports[id];
   }, fetch, { env });

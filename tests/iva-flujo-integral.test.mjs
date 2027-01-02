@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { iniciar,fecha } from "./iva-flujo-base.mjs";
+import { iniciar,fecha as fechaBase } from "./iva-flujo-base.mjs";
 import { emisores,financierasPrueba,perfiles,online } from "./iva-sedes-local.mjs";
 import { comprarYDespachar } from "./iva-flujo-compra.mjs";
 import { registrarCliente } from "./iva-flujo-registro.mjs";
 import { comprobarCierreIva } from "./iva-flujo-cierre.mjs";
+import { modules } from "./invoice-payments-test-helpers.mjs";
 
 const imei = "000000000000001";
 const efectivo = valor => ({ tipo:"EFECTIVO", valor });
@@ -15,10 +16,11 @@ async function recorrer(t, {
   conIva=true, descontable=190000, pagos=[efectivo(300000)], creditos=doble, encendido=true,
   total=1700000, base=1428571.43, iva=271428.57, costo=1190000, gasto=15000, comisionFinanciera=50000,
   utilidad=363571.43, caja=285000, emitir=true, perfil=emisores[0],
-  historico=false, referencia="TECNO QA", porcentajePayjoy=0, compraEsperada, verificarLimite=false,
+  historico=false, referencia="TECNO QA", porcentajePayjoy=0, compraEsperada, verificarLimite=false, fecha=fechaBase,
 }={}) {
   const financieras = financierasPrueba(porcentajePayjoy);
-  const {pg,db,aprobar,activar,consultar,interruptor,local,sede,emisor} = await iniciar(t,perfil,financieras);
+  const {pg,db,aprobar,activar,consultar,consultarFacturador,interruptor,local,sede,emisor} =
+    await iniciar(t,perfil,financieras,fecha);
   assert.equal(perfil.codigo,"001");
   if (!encendido) await interruptor(false);
   let inventario;
@@ -114,19 +116,41 @@ async function recorrer(t, {
     assert.equal(Number((fiscal.neto-fiscal.costoContable).toFixed(2)),compraEsperada?.bruto ?? 139369.75);
     assert.deepEqual([fiscal.comision,fiscal.salida,fiscal.comisionMedios],[10000,5000,0]);
   }
-  assert.equal(desembolso,creditos.reduce((s,f)=>s+f.valor,0)-comisionFinanciera);
+  const creditoBruto = creditos.reduce((s,f)=>s+f.valor,0);
+  assert.equal(desembolso,creditoBruto-comisionFinanciera);
+  // Un único equipo gravado. El importe a enviar se calcula desde el registro
+  // original y se contrasta con la respuesta de Siigo y la bolsa persistida.
+  const soloCredito = fecha.startsWith("2027-01") && creditos.length > 0;
+  const facturado = soloCredito ? creditoBruto : total;
+  const baseFactura = Math.round(facturado*10000/119)/100;
+  const ivaFactura = Number((facturado-baseFactura).toFixed(2));
+  const {facturacion} = fiscal;
+  assert.deepEqual([facturacion.version,facturacion.total,facturacion.neto,facturacion.iva],
+    [1,facturado,baseFactura,ivaFactura]);
+  assert.deepEqual(facturacion.pagos.filter(p=>p.valor>0),soloCredito ? [] : pagos);
+  assert.deepEqual(facturacion.pendienteInicial.pagos.filter(p=>p.valor>0),soloCredito ? pagos : []);
   assert.equal(local.envios.length,Number(emitir));
   const llamadas = local.api.createSiigoInvoiceForRegistro.mock.calls;
   assert.equal(llamadas.length,Number(emitir));
   if (emitir) {
-    const usada = llamadas[0].arguments[0].sede;
+    const entrada = llamadas[0].arguments[0];
+    const usada = entrada.sede;
     assert.deepEqual([usada.id,usada.nombre,usada.siigoItemCode],[emisor.id,emisor.nombre,"001"]);
-    const {items,payments,document,number,cost_center,seller} = local.envios[0].solicitud;
+    assert.deepEqual([entrada.clienteNombre,entrada.tipoDocumento,entrada.documentoNumero],
+      [previo.clienteNombre,previo.tipoDocumento,previo.documentoNumero]);
+    const {customer,items,payments,document,number,cost_center,seller} = local.envios[0].solicitud;
+    assert.deepEqual(customer,{identification:previo.documentoNumero,branch_office:0});
+    for (const {nombre,valor} of creditos) {
+      assert.ok(local.envios[0].solicitud.observations.includes(nombre+" COP "+valor.toFixed(2)));
+    }
     assert.deepEqual([document.id,number,cost_center,seller],[emisor.fv,emisor.automatico ? undefined:80421,emisor.centro,103]);
-    assert.deepEqual([items.length,items[0].code,items[0].taxes[0].id],[1,"001",2131]);
-    const banco = pagos.find(p=>p.tipo==="TRANSFERENCIA")?.valor ?? 0;
+    assert.deepEqual([items.length,items[0].code,items[0].quantity,items[0].taxes[0].id],[1,"001",1,2131]);
+    assert.equal(items[0].taxed_price,facturado);
+    assert.deepEqual([local.original.total,local.original.items[0].price,local.original.items[0].taxes[0].value],
+      [facturado,baseFactura,ivaFactura]);
+    const banco = soloCredito ? 0 : pagos.find(p=>p.tipo==="TRANSFERENCIA")?.valor ?? 0;
     assert.deepEqual(payments.map(p=>[p.id,p.value,p.due_date]).sort(),
-      [[910,total-banco,undefined],...(banco ? [[915,banco,undefined]]:[])]);
+      [[910,facturado-banco,undefined],...(banco ? [[915,banco,undefined]]:[])]);
   } else {
     assert.deepEqual(local.historial,[]);
     assert.equal((await pg.query('SELECT * FROM "SiigoEventoFiscal"')).rows.length,0);
@@ -148,16 +172,21 @@ async function recorrer(t, {
   assert.deepEqual([Number(resumen.descontable),Number(central.resumen.descontable),Number(porSede.resumen.descontable),
     Number(resumen.saldo)],[descontable,descontable,0,Number((iva-descontable).toFixed(2))]);
   assert.deepEqual([bolsa.facturas,Number(bolsa.mes),Number(porSede.bolsa.mes)],
-    [Number(emitir),emitir ? iva:0,emitir ? iva:0]);
+    [Number(emitir),emitir ? ivaFactura:0,emitir ? ivaFactura:0]);
   const {arqueo,diario,mensual} = await comprobarCierreIva({
     pg,venta,registro,fecha,sede,cajaEsperada:caja,utilidadEsperada:utilidad,
   });
+  const {rows:documentos} = await pg.query('SELECT tipo, "ventaId", "sedeId", iva FROM "IvaFacturado"');
+  assert.deepEqual(documentos.map(d=>[d.tipo,d.ventaId,d.sedeId,Number(d.iva)]),
+    emitir ? [["FV",venta.id,sede.id,ivaFactura]] : []);
+  assert.deepEqual((await pg.query('SELECT detalle FROM "VentaFiscal"')).rows,[{detalle:fiscal}]);
   t.diagnostic(JSON.stringify({sede:sede.nombre,emisor:emitir ? emisor.nombre:null,
     fv:local.envios[0]?.solicitud.document.id,centro:local.envios[0]?.solicitud.cost_center,
     referencia,creditos,costo,historico,baseCompra:compraEsperada?.base,ivaProveedor:compraEsperada?.iva,
     costoContable:fiscal.costoContable,comisionFinanciera,comision:fiscal.comision,salida:fiscal.salida,
     total,base,iva,descontable,saldo:resumen.saldo,bolsa:bolsa.mes,desembolso,
     utilidad,margen:resumen.margen,arqueo,diario,mensual}));
+  return {venta,diario,mensual,fiscal,solicitud:local.envios[0]?.solicitud,respuesta:local.original,bolsa,consultarFacturador};
 }
 
 test("IVA integral · compra gravada → despacho → asesor → dos financieras → caja → utilidad", t=>recorrer(t));
@@ -179,6 +208,49 @@ test("IVA integral · crédito de un millón sin inicial, comisión del 5 % y ca
   costo:833000,descontable:133000,creditos:[{nombre:"ADDI",valor:1000000}],pagos:[],gasto:0,
   total:1000000,base:840336.13,iva:159663.87,utilidad:90336.13,caja:0,
 }));
+for (const [fecha,facturado,base,iva] of [
+  ["2027-01-31",1000000,840336.13,159663.87],
+  ["2027-02-01",1100000,924369.75,175630.25],
+]) {
+  test("NOTE 17 · SUMASPAY · "+fecha+" · comprador final, caja y crédito sin duplicar ingresos", async t=>{
+    const {venta,diario,mensual,fiscal,solicitud,respuesta,bolsa,consultarFacturador} = await recorrer(t,{
+      fecha,referencia:"NOTE 17",historico:true,conIva:false,descontable:0,costo:785000,
+      pagos:[efectivo(100000)],creditos:[{nombre:"SUMASPAY",valor:1000000}],comisionFinanciera:0,
+      total:1100000,base:924369.75,iva:175630.25,utilidad:124369.75,caja:85000,
+    });
+    assert.match(solicitud.observations,/NOTE 17/);
+    assert.ok(solicitud.observations.includes(imei));
+    assert.match(solicitud.observations,/SUMASPAY/);
+    assert.deepEqual([solicitud.date,solicitud.items[0].taxed_price,solicitud.payments[0].value],[fecha,facturado,facturado]);
+    const [impuesto] = respuesta.items[0].taxes;
+    assert.deepEqual([impuesto.percentage,impuesto.base_value,impuesto.value,Number(bolsa.mes)],[19,base,iva,iva]);
+    const {facturacion, ...historica} = fiscal;
+    const pendiente = facturacion.pendienteInicial;
+    assert.deepEqual([pendiente.total,pendiente.neto,pendiente.iva],
+      fecha==="2027-01-31" ? [100000,84033.62,15966.38] : [0,0,0]);
+    // Una operación de la misma fecha guardada antes del cambio carece de
+    // este desglose. Su lectura debe respetar los importes originales.
+    const {documentoFacturableVenta} = modules({}).load("lib/iva-facturacion.ts");
+    const original = structuredClone(historica);
+    const anterior = documentoFacturableVenta(historica);
+    assert.deepEqual([anterior.total,anterior.lineas[0].iva,anterior.pagos[0].valor],[1100000,175630.25,100000]);
+    assert.deepEqual(historica,original);
+    assert.deepEqual(venta.financierasDetalle.map(f=>[f.nombre,Number(f.valorBruto)]),[["SUMASPAY",1000000]]);
+    assert.deepEqual([venta.ingreso1,Number(venta.primerValor),Number(venta.segundoValor)],["EFECTIVO",100000,0]);
+    for (const cierre of [diario,mensual]) {
+      assert.deepEqual([cierre.ventas,cierre.cobrosDirectos,cierre.financieras,cierre.caja],[1,100000,1000000,85000]);
+    }
+    const listado = await consultarFacturador();
+    assert.equal(listado.status,200);
+    const {registros} = await listado.json();
+    assert.equal(registros.length,1);
+    const [fila] = registros;
+    assert.deepEqual([fila.ventaIdRelacionada,fila.documentoNumero,fila.cuotaInicial],
+      [venta.id,solicitud.customer.identification,100000]);
+    assert.deepEqual(fila.facturacion,{totalVenta:1100000,totalFactura:facturado,inicialPendiente:pendiente});
+    assert.deepEqual(fila.fiscal.map(l=>[l.total,l.base,l.iva,l.porcentaje]),[[facturado,base,iva,19]]);
+  });
+}
 // La inicial en efectivo de $300.000 forma parte del precio con IVA. Incluso
 // en el caso pausado, los créditos juntos quedan por debajo de $2.500.000.
 for (const [total,alcanos,base,iva,utilidad,emitir] of [

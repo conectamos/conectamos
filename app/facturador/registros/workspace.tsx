@@ -112,6 +112,10 @@ type RegistroFacturacion = {
   siigoOmitidaPorPausa: boolean;
   pausaFacturacion?: string | null;
   siigoInvoiceAttempt?: number;
+  facturacion?: {
+    totalVenta: number; totalFactura: number;
+    inicialPendiente: { total: number; neto: number; iva: number };
+  } | null;
   fiscal?: Array<{
     descripcion: string; tratamiento: string; porcentaje: number;
     base: number; iva: number; descuento: number; total: number;
@@ -1821,6 +1825,15 @@ export default function FacturadorRegistrosWorkspace({
                           >
                             {estado.label}
                           </span>
+                          {registro.facturacion && (
+                            <div className="mt-2 space-y-1 text-xs tabular-nums text-slate-700">
+                              <p>Venta en CONECTAMOS {formatMoney(registro.facturacion.totalVenta)}</p>
+                              {registro.facturacion.inicialPendiente.total > 0 && (
+                                <p>Inicial en caja · pendiente de facturar {formatMoney(registro.facturacion.inicialPendiente.total)}</p>
+                              )}
+                              <p className="font-semibold">Factura Siigo {formatMoney(registro.facturacion.totalFactura)}</p>
+                            </div>
+                          )}
                           {registro.fiscal?.map((linea, indice) => (
                             <div key={indice} className="mt-2 min-w-48 space-y-1 text-xs tabular-nums text-slate-700">
                               <strong>{linea.descripcion}</strong>

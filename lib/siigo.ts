@@ -26,11 +26,16 @@ type SiigoAuthConfig = Pick<
 >;
 
 type SiigoCustomerLookupResponse = {
+  pagination?: { total_results?: number };
   results?: Array<{
     id?: string;
+    id_type?: string | number | { code?: string | number };
     identification?: string;
+    check_digit?: string | number;
     branch_office?: number;
     active?: boolean;
+    name?: string | string[];
+    commercial_name?: string;
   }>;
 };
 
@@ -759,6 +764,32 @@ function resolveSiigoPersonType(tipoDocumento: unknown) {
     : "Person";
 }
 
+type CompradorSiigo = Pick<RegistroSiigoInput,
+  "clienteNombre" | "tipoDocumento" | "documentoNumero" | "plataformaCredito" | "fiscal">;
+
+function claveNombreTercero(nombre: unknown) {
+  return normalizeCatalogText(nombre)
+    .replace(/\s+(?:S\.?\s*A\.?(?:\s*S\.?)?|LTDA\.?)$/, "")
+    .replace(/[^A-Z0-9]/g, "");
+}
+
+function verificarNombreComprador(registro: CompradorSiigo, nombre: string) {
+  const clave = claveNombreTercero(nombre);
+  const financiadores = [registro.plataformaCredito, ...(registro.fiscal?.financieras ?? []).map(f => f.nombre)];
+  if (clave && financiadores.some(f => claveNombreTercero(f) === clave)) {
+    throw new SiigoValidationError("El comprador final no puede ser la financiera. Revisa los datos del cliente.");
+  }
+}
+
+export function validarCompradorFinalSiigo(registro: CompradorSiigo) {
+  const tipo = String(registro.tipoDocumento ?? "").trim().toUpperCase();
+  const { identification } = getSiigoIdentificationData(tipo, registro.documentoNumero);
+  if (!["CC", "CE", "PPT", "NIT"].includes(tipo) || !identification || !claveNombreTercero(registro.clienteNombre)) {
+    throw new SiigoValidationError("Verifica el nombre, tipo y número de documento del comprador final.");
+  }
+  verificarNombreComprador(registro, registro.clienteNombre);
+}
+
 function splitPersonName(value: unknown) {
   const parts = String(value || "")
     .replace(/\s+/g, " ")
@@ -816,13 +847,21 @@ function buildInvoiceCustomerPayload(
   registro: RegistroSiigoInput,
   customer: SiigoCustomer
 ): Record<string, unknown> {
-  return {
-    identification: getSiigoIdentificationData(
-      registro.tipoDocumento,
-      registro.documentoNumero
-    ).identification,
-    branch_office: customer.branch_office ?? 0,
-  };
+  // La respuesta del tercero puede venir de una consulta, de un alta o de su reintento.
+  // En todos los casos la identificación debe constar en la respuesta de Siigo.
+  const { identification, checkDigit } = getSiigoIdentificationData(registro.tipoDocumento, registro.documentoNumero);
+  const tipo = typeof customer?.id_type === "object" ? customer.id_type?.code : customer?.id_type;
+  if (String(customer?.identification ?? "").trim() !== identification ||
+      (tipo != null && String(tipo).trim() !== resolveSiigoIdType(registro.tipoDocumento)) ||
+      (checkDigit && customer.check_digit != null && String(customer.check_digit) !== checkDigit) ||
+      (customer.branch_office != null && Number(customer.branch_office) !== 0) || customer.active === false) {
+    throw new SiigoValidationError("El tercero de Siigo no coincide con la identificación, tipo o sucursal del comprador. Requiere conciliación.");
+  }
+  if (!/^CSTAND\d+N1$/.test(claveFiscal(registro))) {
+    verificarNombreComprador(registro, Array.isArray(customer.name) ? customer.name.join(" ") : customer.name ?? "");
+    verificarNombreComprador(registro, customer.commercial_name ?? "");
+  }
+  return { identification, branch_office: 0 };
 }
 
 function buildCustomerCreatePayload(
@@ -915,19 +954,22 @@ function buildCustomerCreatePayload(
   };
 }
 
-function buildObservations(registro: RegistroSiigoInput) {
+function buildObservations(registro: RegistroSiigoInput, incluirPagos = false) {
   if (String(registro.siigoObservaciones || "").trim()) {
     return String(registro.siigoObservaciones).trim().slice(0, 4000);
   }
 
+  const pagosFinanciados = (incluirPagos ? registro.fiscal?.financieras ?? [] : [])
+    .filter(f => f.valorBruto > 0 && f.nombre?.trim())
+    .map(f => `${f.nombre} COP ${f.valorBruto.toFixed(2)}`);
   return [
     `Registro CONECTAMOS #${registro.id}`,
     registro.puntoVenta ? `Sede/punto: ${registro.puntoVenta}` : null,
     registro.referenciaEquipo ? `Referencia: ${registro.referenciaEquipo}` : null,
     registro.serialImei ? `IMEI: ${registro.serialImei}` : null,
-    registro.plataformaCredito
-      ? `Forma comercial: ${registro.plataformaCredito}`
-      : null,
+    pagosFinanciados.length
+      ? `Pago por financiera: ${pagosFinanciados.join(", ")}`
+      : registro.plataformaCredito ? `Forma comercial: ${registro.plataformaCredito}` : null,
   ]
     .filter(Boolean)
     .join(" | ")
@@ -944,7 +986,7 @@ async function findCustomerByIdentification(
     active: "true",
     type: "Customer",
     page: "1",
-    page_size: "1",
+    page_size: "100",
   });
   const response = await siigoFetch<SiigoCustomerLookupResponse>(
     config,
@@ -954,7 +996,17 @@ async function findCustomerByIdentification(
     }
   );
 
-  return response.results?.[0] ?? null;
+  // Siigo puede devolver otras sucursales aunque se consulte la principal.
+  // Solo una respuesta realmente vacía autoriza intentar el alta de un tercero.
+  const resultados = response.results ?? [];
+  if (!resultados.length && !response.pagination?.total_results) return null;
+  const principales = resultados.filter(c =>
+    String(c?.identification ?? "").trim() === identification && Number(c.branch_office ?? 0) === 0
+  );
+  if (principales.length !== 1 || (response.pagination?.total_results ?? 0) > resultados.length) {
+    throw new SiigoValidationError("Siigo no identificó una única sucursal principal del comprador. Requiere conciliación.");
+  }
+  return principales[0];
 }
 
 async function createCustomer(
@@ -993,12 +1045,7 @@ async function ensureCustomerForInvoice(
   }
 
   try {
-    const customer = await createCustomer(config, registro);
-    return {
-      ...customer,
-      identification: customer.identification || identification,
-      branch_office: customer.branch_office ?? 0,
-    };
+    return await createCustomer(config, registro);
   } catch (error) {
     if (error instanceof SiigoApiError && [400, 409].includes(error.status)) {
       const customer = await findCustomerByIdentification(
@@ -1012,14 +1059,9 @@ async function ensureCustomerForInvoice(
 
       if (isSiigoCustomerDataError(error)) {
         try {
-          const fallbackCustomer = await createCustomer(config, registro, {
+          return await createCustomer(config, registro, {
             minimal: true,
           });
-          return {
-            ...fallbackCustomer,
-            identification: fallbackCustomer.identification || identification,
-            branch_office: fallbackCustomer.branch_office ?? 0,
-          };
         } catch (fallbackError) {
           const customerAfterFallback = await findCustomerByIdentification(
             config,
@@ -2656,7 +2698,7 @@ function buildInvoicePayload(
     seller: config.sellerId,
     observations: [
       `Tipo de producto: ${getInvoiceProductType(registro)}`,
-      buildObservations(registro),
+      buildObservations(registro, true),
     ]
       .filter(Boolean)
       .join(" | ").slice(0, 4000),
@@ -2928,6 +2970,7 @@ export async function createSiigoInvoiceForRegistro(
     : motivoPausaVenta(fiscal, registro.plataformaCredito);
   if (pausa) throw new SiigoValidationError(pausa);
   if (stand) validarCodigoLoteSiigo(fiscal, registro.sede?.siigoItemCode);
+  else validarCompradorFinalSiigo(registro);
   if (!config.stampSend) {
     throw new SiigoConfigurationError(["envío electrónico a la DIAN habilitado en la sede para evitar borradores"]);
   }

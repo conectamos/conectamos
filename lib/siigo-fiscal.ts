@@ -1,3 +1,4 @@
+import { documentoFacturableVenta } from "@/lib/iva-facturacion";
 import type { Prisma } from "@/app/generated/prisma/client";
 import prisma from "@/lib/prisma";
 import { fechaBogota, liquidarLinea, motivoPausaVenta, type ReglaIva, type VentaFiscal } from "@/lib/iva";
@@ -13,6 +14,7 @@ import {
   getSiigoErrorMessage,
   getSiigoInvoiceLabel,
   SiigoValidationError,
+  validarCompradorFinalSiigo,
   type ControlSiigo,
   type DocumentoFiscalSiigo,
   type RegistroSiigoInput,
@@ -128,7 +130,9 @@ export async function registrarIvaFacturado(
   const filas = await tx.$executeRaw`
     WITH origen AS (
       SELECT "sedeId", "ventaId", NULL::int AS "loteId" FROM "VentaFiscal"
-      WHERE "ventaId" = ${origen.ventaId ?? null}::int AND "iva" = ${iva} AND "total" = ${fiscal.total}
+      WHERE "ventaId" = ${origen.ventaId ?? null}::int
+        AND COALESCE(("detalle"->'facturacion'->>'iva')::numeric, "iva") = ${iva}
+        AND COALESCE(("detalle"->'facturacion'->>'total')::numeric, "total") = ${fiscal.total}
       UNION ALL
       SELECT "sedeId", NULL::int, id FROM "FacturaInventarioStand"
       WHERE id = ${origen.loteId ?? null}::int AND total = ${fiscal.total}
@@ -155,6 +159,8 @@ async function reservar(registro: Registro, canal: Canal, autor: string) {
     const actual = await tx.registroVendedorVenta.findFirst({
       where: { id: registro.id, eliminadoEn: null },
       select: {
+        clienteNombre: true, tipoDocumento: true, documentoNumero: true, correo: true,
+        direccion: true, whatsapp: true, barrio: true, ciudad: true, plataformaCredito: true,
         ventaIdRelacionada: true, numeroFactura: true, siigoInvoiceId: true, siigoOmitidaPorPausa: true,
         siigoCreditNoteId: true, estadoFacturacion: true, siigoInvoiceName: true,
         siigoInvoiceCreatedAt: true, updatedAt: true,
@@ -171,12 +177,13 @@ async function reservar(registro: Registro, canal: Canal, autor: string) {
       exigir(actual.siigoInvoiceId && actual.siigoInvoiceId === registro.siigoInvoiceId,
         "No se encontró la factura original de esta venta.");
     } else {
-      const pausa = motivoPausaVenta(venta, registro.plataformaCredito);
+      const pausa = motivoPausaVenta(venta, actual.plataformaCredito ?? registro.plataformaCredito);
       if (pausa) throw new SiigoValidationError(pausa);
       exigir(canal === "MANUAL" || !actual.siigoOmitidaPorPausa, "Venta omitida por pausa. Requiere revisión manual.");
 
       exigir(!actual.siigoInvoiceId && !actual.numeroFactura && actual.estadoFacturacion !== "FACTURADO",
         "La venta ya tiene factura.");
+      validarCompradorFinalSiigo({ ...registro, ...actual, fiscal: detalleVenta(venta) });
     }
     const estado = nota ? "EMITIENDO_NC" : "EMITIENDO_FV";
     exigir(actual.estadoFacturacion !== estado || Date.now() - actual.updatedAt.getTime() > 600_000,
@@ -193,12 +200,10 @@ async function reservar(registro: Registro, canal: Canal, autor: string) {
 }
 
 function detalleVenta(venta: VentaFiscal): DocumentoFiscalSiigo {
+  const facturable = documentoFacturableVenta(venta);
   return {
-    total: venta.total,
-    contado: venta.contado,
-    pagos: venta.pagos,
-    financieras: venta.financieras,
-    lineas: venta.lineas.map((linea, i) => ({
+    ...facturable,
+    lineas: facturable.lineas.map((linea, i) => ({
       ...linea,
       descripcion: i === 0 && venta.serial ? `${linea.descripcion} - IMEI ${venta.serial}` : linea.descripcion,
     })),
@@ -209,7 +214,7 @@ async function emitir(registro: Registro, canal: Canal, autor: string) {
   const { clave, venta, actual, estado, intento } = await reservar(registro, canal, autor);
   const nota = canal === "NC";
   const doc = {
-    ...registro, fiscal: detalleVenta(venta), serialImei: venta.serial,
+    ...registro, ...actual, fiscal: detalleVenta(venta), serialImei: venta.serial,
     referenciaEquipo: venta.descripcion, tipoProducto: venta.lineas[0].regla.categoria, siigoIdempotencyKey: clave,
     guardarControl: (control: ControlSiigo) => guardarControlSiigo(clave, autor, control),
   };
@@ -232,7 +237,7 @@ async function emitir(registro: Registro, canal: Canal, autor: string) {
         confirmada = await findSiigoCreditNoteForInvoice({ ...datos, control: await leerControlSiigo(clave) });
         exigir(!confirmada || confirmada.id === creada.id, "La nota consultada difiere de la emitida.");
       }
-      exigir(confirmada && confirmada.total === venta.total,
+      exigir(confirmada && confirmada.total === doc.fiscal.total,
         "La nota crédito total aún no se ha confirmado en Siigo. La venta permanece sin reversar.");
       exigir(confirmada.fecha, "La nota crédito requiere una fecha de emisión verificable.");
       respuesta = confirmada.documento;
@@ -247,7 +252,7 @@ async function emitir(registro: Registro, canal: Canal, autor: string) {
     }
     const nombre = getSiigoInvoiceLabel(respuesta);
     exigir(respuesta.id && nombre, "Siigo requiere conciliación del documento.");
-    if (Number(respuesta.total) !== venta.total) observacion = "El total devuelto por Siigo requiere conciliación.";
+    if (Number(respuesta.total) !== doc.fiscal.total) observacion = "El total devuelto por Siigo requiere conciliación.";
     const factura = datosFactura(respuesta, observacion);
     const pendiente = !nota && factura.siigoInvoiceError;
     await prisma.$transaction(async (tx) => {
@@ -266,10 +271,12 @@ async function emitir(registro: Registro, canal: Canal, autor: string) {
       const confirmado = pendiente ? null : await registrarIvaFacturado(
         tx, { ventaId: venta.ventaId }, respuesta, doc.fiscal, autor, nota ? "NC" : "FV"
       );
-      if (nota) await registrarReversionFiscal(tx, registro.id, autor, `Nota crédito Siigo ${nombre}`, respuesta.date);
+      if (nota && doc.fiscal.total === venta.total)
+        await registrarReversionFiscal(tx, registro.id, autor, `Nota crédito Siigo ${nombre}`, respuesta.date);
       await auditarSiigo(tx, clave, autor, pendiente ? factura.estadoFacturacion : "CONFIRMADO", {
         canal, ventaId: venta.ventaId, registroId: registro.id, id: respuesta.id,
-        nombre, total: venta.total, estado: respuesta.stamp?.status ?? respuesta.status, fecha: respuesta.date, ...confirmado,
+        nombre, total: doc.fiscal.total, totalVenta: venta.total,
+        inicialPendiente: venta.facturacion?.pendienteInicial.total ?? 0, estado: respuesta.stamp?.status ?? respuesta.status, fecha: respuesta.date, ...confirmado,
       });
     });
     if (pendiente) throw new DocumentoRegistrado(pendiente);

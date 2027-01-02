@@ -47,13 +47,13 @@ function adaptar(pg) {
   return db;
 }
 
-export async function iniciar(t, perfil = emisores[0], financieras = financierasPrueba()) {
+export async function iniciar(t, perfil = emisores[0], financieras = financierasPrueba(), fechaVenta = fecha) {
   assert.equal(perfil.lote,false,"El recorrido comercial requiere una sede de ventas");
   const sede = {id:perfil.id,nombre:perfil.nombre};
   const emisor = perfil.nombre === "Stand Solutions" ? online : perfil;
   // Fijar el reloj antes de inicializar PostgreSQL mantiene la vigencia,
   // los timestamps de la base y el día de Bogotá sincronizados.
-  t.mock.timers.enable({apis:["Date"],now:Date.parse("2027-01-17T17:00:00Z")});
+  t.mock.timers.enable({apis:["Date"],now:Date.parse(fechaVenta+"T17:00:00Z")-86400000});
   const pg = new PGlite();
   t.after(() => pg.close());
   await pg.exec(sql("./fixtures/iva-flujo.sql"));
@@ -77,7 +77,7 @@ export async function iniciar(t, perfil = emisores[0], financieras = financieras
   // Los datos de Stand Solutions coinciden con ONLINE. Observar el emisor
   // que llegó al cliente permite detectar si la ruta dejó de sustituirlo.
   t.mock.method(local.api,"createSiigoInvoiceForRegistro");
-  local.fecha(fecha);
+  local.fecha(fechaVenta);
   const db = adaptar(pg);
   const { load } = modules(db,{session:{...admin,nombre:"QA",sedeNombre:"BODEGA PRINCIPAL",sedeId:99}, mocks:{
     "next/server":{NextResponse:Response},
@@ -97,15 +97,16 @@ export async function iniciar(t, perfil = emisores[0], financieras = financieras
   const activar = async () => {
     const respuesta = await load("app/api/iva/reglas/route.ts").POST(new Request("https://ventas.invalid/api/iva/reglas",{
       method:"POST",headers:{"content-type":"application/json"},
-      body:JSON.stringify({categoria:"TELEFONIA",desde:fecha,tratamiento:"GRAVADO",porcentaje:19,
+      body:JSON.stringify({categoria:"TELEFONIA",desde:fechaVenta,tratamiento:"GRAVADO",porcentaje:19,
         impuestoSiigoId:2131,codigoSiigo:"001",motivo:"Prueba local de la vigencia"}),
     }));
     const datos = await respuesta.json();
     assert.equal(respuesta.status,201,JSON.stringify(datos));
-    assert.equal(datos.reglas[0].desde,fecha);
+    assert.equal(datos.reglas[0].desde,fechaVenta);
     assert.equal(datos.reglas[0].autor,admin.id+" · "+admin.perfilNombre);
   };
-  const consultar = sedeId => load("lib/iva-dashboard.ts").consultarPanelIva(admin,{period:"2027-01",sedeId});
+  const consultar = sedeId => load("lib/iva-dashboard.ts").consultarPanelIva(admin,{period:fechaVenta.slice(0,7),sedeId});
+  const consultarFacturador = () => load("app/api/facturador/registros/route.ts").GET();
   const interruptor = valor => load("lib/siigo-sales-billing.ts").guardarFacturacionVentasSiigo(valor,"QA");
-  return {pg,db,local,aprobar,activar,consultar,interruptor,sede,emisor};
+  return {pg,db,local,aprobar,activar,consultar,consultarFacturador,interruptor,sede,emisor};
 }

@@ -1,3 +1,4 @@
+import { prepararFacturacionVenta } from "@/lib/iva-facturacion";
 import type { Prisma } from "@/app/generated/prisma/client";
 import { fechaBogota, type ReglaIva, type VentaFiscal } from "@/lib/iva";
 
@@ -22,10 +23,11 @@ export async function listarReglas(tx: Db) {
 }
 
 export async function guardarVentaFiscal(tx: Db, venta: VentaFiscal, sedeId: number, autor: string) {
+  const detalle = prepararFacturacionVenta(venta);
   await tx.$executeRaw`
     INSERT INTO "VentaFiscal" ("ventaId","registroId","sedeId","fecha","total","neto","iva","utilidad","detalle","autor")
     VALUES (${venta.ventaId},${venta.registroId},${sedeId},${venta.fecha}::date,
-            ${venta.total},${venta.neto},${venta.iva},${venta.utilidad},${JSON.stringify(venta)}::jsonb,${autor})
+            ${venta.total},${venta.neto},${venta.iva},${venta.utilidad},${JSON.stringify(detalle)}::jsonb,${autor})
   `;
 }
 

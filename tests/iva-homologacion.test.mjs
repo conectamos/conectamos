@@ -222,14 +222,14 @@ test("venta, consulta y anulación en otro mes pasan por el adaptador y el SQL d
   await ruta.consultarEstadoFiscal({...r, ...await estado()}, "QA");
   const enero = await bolsa(1,1);
   assert.equal(enero.facturas,1);
-  assert.equal(Number(enero.mes),271428.57);
+  assert.equal(Number(enero.mes),223529.41);
   assert.equal(Number((await bolsa(1,2)).mes),0);
-  assert.equal(Number((await bolsa(2)).acumulado),271428.57);
+  assert.equal(Number((await bolsa(2)).acumulado),223529.41);
   await assert.rejects(ruta.consultarEstadoFiscal({...r, ...await estado()}, "QA"),/pendiente/);
   await ruta.emitirNotaFiscal({...r, ...await estado()}, "QA");
   const febrero = await bolsa(2);
   assert.equal(febrero.notas,1);
-  assert.equal(Number(febrero.mes),-271428.57);
+  assert.equal(Number(febrero.mes),-223529.41);
   assert.equal(Number(febrero.acumulado),0);
   assert.deepEqual(await bolsa(1,1),enero);
   assert.equal((await estado()).siigoCreditNoteId,notaId);
@@ -237,9 +237,11 @@ test("venta, consulta y anulación en otro mes pasan por el adaptador y el SQL d
   assert.deepEqual(l.envios.map(e=>e.clave), ["CONECTAMOSFVV51","CONECTAMOSNCV51"]);
   const docs = (await pg.query('SELECT tipo,fecha::text,iva::text FROM "IvaFacturado" ORDER BY fecha')).rows;
   assert.deepEqual(docs, [
-    { tipo:"FV", fecha:"2027-01-31", iva:"271428.57" },
-    { tipo:"NC", fecha:"2027-02-01", iva:"271428.57" },
+    { tipo:"FV", fecha:"2027-01-31", iva:"223529.41" },
+    { tipo:"NC", fecha:"2027-02-01", iva:"223529.41" },
   ]);
-  assert.equal((await pg.query('SELECT fecha::text FROM "ReversionFiscal"')).rows[0].fecha, "2027-02-01");
+  assert.deepEqual((await pg.query('SELECT fecha::text FROM "ReversionFiscal"')).rows, []);
+  const [conservada] = (await pg.query('SELECT total::float8, iva::float8, utilidad::float8 FROM "VentaFiscal"')).rows;
+  assert.deepEqual(conservada, { total: r.fiscal.total, iva: r.fiscal.iva, utilidad: r.fiscal.utilidad });
   t.diagnostic("En memoria · " + JSON.stringify(docs));
 });

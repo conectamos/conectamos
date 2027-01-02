@@ -226,9 +226,9 @@ export async function GET() {
       },
     });
 
-    const fiscales = await prisma.$queryRaw<(Pick<VentaFiscal, "registroId" | "pausaFacturacion" | "contado" | "total"> &
+    const fiscales = await prisma.$queryRaw<(Pick<VentaFiscal, "registroId" | "pausaFacturacion" | "contado" | "total" | "facturacion"> &
       { lineas: LineaFiscal[]; plataformaCredito: string | null })[]>`
-      SELECT f."registroId", f."detalle"->'lineas' AS "lineas",
+      SELECT f."registroId", f."detalle"->'lineas' AS "lineas", f."detalle"->'facturacion' AS "facturacion",
              r."plataformaCredito", f.total::float8, (f."detalle"->>'contado')::boolean AS contado,
              f."detalle"->>'pausaFacturacion' AS "pausaFacturacion" FROM "VentaFiscal" f
       JOIN "RegistroVendedorVenta" r ON r."id" = f."registroId" AND f."ventaId" = r."ventaIdRelacionada"
@@ -237,7 +237,11 @@ export async function GET() {
     const porRegistro = new Map(fiscales.map((fila) => [
       fila.registroId, {
         pausaFacturacion: motivoPausaVenta(fila, fila.plataformaCredito),
-        fiscal: fila.lineas.map(({ regla, descripcion, base, iva, total, descuento }) => ({
+        facturacion: fila.facturacion ? {
+          totalVenta: fila.total, totalFactura: fila.facturacion.total,
+          inicialPendiente: fila.facturacion.pendienteInicial,
+        } : null,
+        fiscal: (fila.facturacion?.lineas ?? fila.lineas).map(({ regla, descripcion, base, iva, total, descuento }) => ({
           porcentaje: regla.porcentaje, tratamiento: regla.tratamiento, descripcion, base, iva, total, descuento,
         })),
       },
@@ -248,6 +252,7 @@ export async function GET() {
         const detalle = porRegistro.get(r.id);
         return {
           ...serializarRegistro(r), fiscal: detalle?.fiscal ?? null,
+          facturacion: detalle?.facturacion ?? null,
           pausaFacturacion: r.numeroFactura || r.siigoInvoiceId || r.siigoCreditNoteId
             ? null : detalle?.pausaFacturacion ?? null,
         };

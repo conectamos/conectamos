@@ -34,12 +34,23 @@ export type LineaFiscal = {
   neto: number;
 };
 
+export type FacturacionVenta = {
+  version: 1;
+  total: number;
+  iva: number;
+  neto: number;
+  lineas: LineaFiscal[];
+  pagos: ValoresVenta["pagos"];
+  pendienteInicial: { total: number; iva: number; neto: number; pagos: ValoresVenta["pagos"] };
+};
+
 export type VentaFiscal = {
   // Las instantáneas anteriores no traen estos campos.
   contado?: boolean;
   pausaFacturacion?: string | null;
   pagos?: ValoresVenta["pagos"];
   financieras?: ValoresVenta["financieras"];
+  facturacion?: FacturacionVenta;
   ventaId: number;
   registroId: number;
   fecha: string;
@@ -167,7 +178,7 @@ export type ValoresVenta = {
   costoBruto: number;
   costoContable: number;
   pagos: { tipo: string; valor: number }[];
-  financieras: { valorBruto: number; valorNeto: number }[];
+  financieras: { nombre?: string; nombreNormalizado?: string; valorBruto: number; valorNeto: number }[];
   comision: number;
   salida: number;
 };
