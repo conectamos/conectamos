@@ -1,4 +1,6 @@
 import prisma from "@/lib/prisma";
+import type { Prisma } from "@/app/generated/prisma/client";
+import type { inventoryAtClose } from "@/lib/monthly-inventory-history";
 import { obtenerCobroIphoneParaBalance } from "@/lib/bodega-iphone-balance";
 import { valorCajaOperativa, whereCajaOperativa, whereCajaMovimientoOperativa, whereMovimientoCajaBodegaIphone } from "@/lib/cash-sede-policy";
 import {
@@ -184,7 +186,7 @@ function parseJsonColumn<T>(value: unknown, fallback: T): T {
   return value as T;
 }
 
-function normalizeFinancialSummary(value: unknown): FinancialDashboardSummary {
+export function normalizeFinancialSummary(value: unknown): FinancialDashboardSummary {
   const record = parseJsonColumn<Record<string, unknown>>(value, {});
   const financierasRecord = isRecord(record.financieras)
     ? record.financieras
@@ -557,7 +559,10 @@ async function readCashSummary(options: {
 export async function getFinancialDashboardSummary(options?: {
   sedeId?: number | null;
   fechaCorte?: Date | null;
+  capture?: Prisma.TransactionClient;
+  history?: Awaited<ReturnType<typeof inventoryAtClose>>;
 }): Promise<FinancialDashboardSummary> {
+  const db = options?.capture ?? prisma;
   const fechaCorte = options?.fechaCorte ?? null;
   const whereSede = options?.sedeId ? { sedeId: options.sedeId } : {};
   const whereFechaVenta = fechaCorte
@@ -567,7 +572,7 @@ export async function getFinancialDashboardSummary(options?: {
     ? { createdAt: { lt: fechaCorte } }
     : {};
   const sedeCoberturaId = options?.sedeId ?? null;
-  const sedeBodegaPrincipal = await prisma.sede.findFirst({
+  const sedeBodegaPrincipal = await db.sede.findFirst({
     where: {
       nombre: {
         equals: NOMBRE_SEDE_BODEGA,
@@ -607,7 +612,7 @@ export async function getFinancialDashboardSummary(options?: {
     prestamosActivosPorCobrar,
     movimientosPagoDespuesDelCorte,
   ] = await Promise.all([
-    prisma.venta.findMany({
+    db.venta.findMany({
       where: {
         ...whereSede,
         ...whereFechaVenta,
@@ -634,7 +639,7 @@ export async function getFinancialDashboardSummary(options?: {
         gora: true,
       },
     }),
-    prisma.cajaMovimiento.findMany({
+    db.cajaMovimiento.findMany({
       where: {
         ...whereCajaMovimientoOperativa(options?.sedeId),
         ...whereFechaCreacion,
@@ -647,7 +652,7 @@ export async function getFinancialDashboardSummary(options?: {
         valor: true,
       },
     }),
-    prisma.inventarioSede.findMany({
+    db.inventarioSede.findMany({
       where: {
         ...whereSede,
         ...whereFechaCreacion,
@@ -663,7 +668,7 @@ export async function getFinancialDashboardSummary(options?: {
         estadoFinanciero: true,
       },
     }),
-    prisma.abonoFinanciero.findMany({
+    db.abonoFinanciero.findMany({
       where: {
         ...whereSede,
         ...whereFechaCreacion,
@@ -674,7 +679,7 @@ export async function getFinancialDashboardSummary(options?: {
         valor: true,
       },
     }),
-    prisma.gastoCartera.findMany({
+    db.gastoCartera.findMany({
       where: {
         ...whereSede,
         ...whereFechaCreacion,
@@ -683,7 +688,7 @@ export async function getFinancialDashboardSummary(options?: {
         valor: true,
       },
     }),
-    prisma.prestamoSede.findMany({
+    db.prestamoSede.findMany({
       where: wherePrestamosPorCobrar,
       select: {
         id: true,
@@ -694,7 +699,7 @@ export async function getFinancialDashboardSummary(options?: {
       },
     }),
     fechaCorte
-      ? prisma.movimientoInventario.findMany({
+      ? db.movimientoInventario.findMany({
           where: {
             ...(options?.sedeId ? { sedeId: options.sedeId } : {}),
             createdAt: {
@@ -712,10 +717,10 @@ export async function getFinancialDashboardSummary(options?: {
       : Promise.resolve([]),
   ]);
 
-  const cobroIphone = await obtenerCobroIphoneParaBalance(prisma, sedeCoberturaId, fechaCorte);
+  const cobroIphone = await obtenerCobroIphoneParaBalance(db, sedeCoberturaId, fechaCorte);
   const sedesOrigenPrestamos =
-    prestamosActivosPorCobrar.length > 0
-      ? await prisma.sede.findMany({
+    !fechaCorte && prestamosActivosPorCobrar.length > 0
+      ? await db.sede.findMany({
           where: {
             id: {
               in: Array.from(
@@ -735,8 +740,8 @@ export async function getFinancialDashboardSummary(options?: {
       : [];
 
   const inventarioDestinoPrestamos =
-    prestamosActivosPorCobrar.length > 0
-      ? await prisma.inventarioSede.findMany({
+    !fechaCorte && prestamosActivosPorCobrar.length > 0
+      ? await db.inventarioSede.findMany({
           where: {
             OR: prestamosActivosPorCobrar.map((prestamo) => ({
               imei: prestamo.imei,
@@ -801,22 +806,28 @@ export async function getFinancialDashboardSummary(options?: {
       .filter((item) => item.imei && item.sedeId)
       .map((item) => `${item.imei}:${item.sedeId}`)
   );
-  const deudaEquipos = inventarioSede
-    .filter(
-      (i) =>
-        !cobroIphone.inventariosInternos.has(i.id) &&
-        estadoFinancieroAlCorte(i, pagosDespuesDelCorte) === "DEUDA"
-    )
-    .reduce((acc, i) => acc + n(i.costo), cobroIphone.porPagar);
-  const valorPendiente = inventarioSede
-    .filter((i) => estadoInventarioAlCorte(i, fechaCorte) === "PENDIENTE")
-    .reduce((acc, i) => acc + n(i.costo), 0);
-  const valorGarantia = inventarioSede
-    .filter((i) => estadoInventarioAlCorte(i, fechaCorte) === "GARANTIA")
-    .reduce((acc, i) => acc + n(i.costo), 0);
-  const valorBodega = inventarioSede
-    .filter((i) => estadoInventarioAlCorte(i, fechaCorte) === "BODEGA")
-    .reduce((acc, i) => acc + n(i.costo), 0);
+  let deudaEquipos = cobroIphone.porPagar;
+  let valorPendiente = 0;
+  let valorGarantia = 0;
+  let valorBodega = 0;
+  function incluir(state: string, financial: string, cost: number, interno = false) {
+    if (!interno && financial === "DEUDA") deudaEquipos += cost;
+    if (state === "PENDIENTE") valorPendiente += cost;
+    if (state === "GARANTIA") valorGarantia += cost;
+    if (state === "BODEGA") valorBodega += cost;
+  }
+  for (const item of inventarioSede) {
+    const atClose = options?.history?.changes.get(item.id);
+    incluir(
+      atClose?.state ?? estadoInventarioAlCorte(item, fechaCorte),
+      atClose?.financial ?? estadoFinancieroAlCorte(item, pagosDespuesDelCorte),
+      atClose?.cost ?? n(item.costo),
+      cobroIphone.inventariosInternos.has(item.id)
+    );
+  }
+  for (const item of options?.history?.removed ?? []) {
+    if (!sedeCoberturaId || sedeCoberturaId === item.sedeId) incluir(item.state, item.financial, item.cost);
+  }
   const totalGastosCartera = gastosCartera.reduce(
     (acc, item) => acc + n(item.valor),
     0

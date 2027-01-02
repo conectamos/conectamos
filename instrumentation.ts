@@ -1,4 +1,4 @@
-// Optional in-process scheduler for the existing standalone Node deployment.
+// In-process schedulers for the existing standalone Node deployment.
 // Multi-replica safety and progress live in PostgreSQL, not in this timer.
 export async function register() {
   if (process.env.NEXT_PHASE === "phase-production-build") return;
@@ -6,6 +6,10 @@ export async function register() {
   // Next awaits register before serving requests; additive schema precedes Prisma model reads.
   const { ensureVendorProfilesSchema } = await import("@/lib/vendor-profile-schema");
   await ensureVendorProfilesSchema();
+  if (process.env.NODE_ENV === "production") {
+    const { startMonthlyReportWorker } = await import("@/lib/monthly-report-worker");
+    startMonthlyReportWorker();
+  }
   // Invoice reminders run on the server even with no browser open. Their
   // durable delivery claims are independent of the credit-sync scheduler.
   if (process.env.INVOICE_REMINDERS_ENABLED === "1") {

@@ -16,6 +16,8 @@ export class MonthlyReportsAccessError extends Error {
   }
 }
 
+export class MonthlyReportPendingError extends Error {}
+
 export async function getMonthlyReportsView(
   session: { nombre?: string | null; usuario?: string | null; rolNombre: string } | null,
   options?: { period?: string | null; sedeId?: string | number | null }
@@ -31,6 +33,20 @@ export async function getMonthlyReportsView(
   if (!periodoCorte) throw new Error("No se pudo resolver el periodo del reporte");
   // Ambos lectores reciben el mismo periodo aplicado, incluso si el parámetro original era inválido.
   const periodoSeleccionado = periodoCorte.key;
+  if (periodoSeleccionado >= "2026-11" && Date.now() >= periodoCorte.end.getTime()) {
+    const { readMonthlyFreeze } = await import("@/lib/monthly-report-freeze");
+    const frozen = await readMonthlyFreeze(periodoSeleccionado, Number(options?.sedeId || 0));
+    if (!frozen) throw new MonthlyReportPendingError("Cierre no disponible");
+    const { sede, ...datos } = frozen;
+    return {
+      ...datos,
+      usuario: { nombre: session.nombre || session.usuario || "Admin", rolNombre: session.rolNombre },
+      consulta: {
+        period: periodoSeleccionado, periodLabel: periodoCorte.label,
+        sedeId: sede ? String(sede.id) : "", cobertura: sede?.nombre ?? "Todas las sedes",
+      },
+    };
+  }
   const sedes = await prisma.sede.findMany({
     select: { id: true, nombre: true },
     orderBy: ORDEN_CATALOGO_SEDES,

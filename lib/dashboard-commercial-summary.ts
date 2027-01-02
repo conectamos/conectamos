@@ -1,4 +1,5 @@
 import prisma from "@/lib/prisma";
+import type { Prisma } from "@/app/generated/prisma/client";
 import {
   getBogotaDateKey,
   getBogotaMonthRangeFromInput,
@@ -187,15 +188,20 @@ export async function getMonthlyCommercialSummary(options?: {
   period?: string | null;
   sedeId?: number | null;
   sedesDetalleMarcas?: BrandSalesSede[];
+  capture?: Prisma.TransactionClient;
 }) {
+  const db = options?.capture ?? prisma;
   const periodo =
     (options?.period
       ? getBogotaMonthRangeFromInput(options.period)
       : null) ?? getCurrentBogotaMonthRange();
-  const scope = options?.sedeId ? { sedeId: options.sedeId } : {};
+  const scope = {
+    ...(options?.sedeId ? { sedeId: options.sedeId } : {}),
+    ...(options?.capture ? { createdAt: { lt: periodo.end } } : {}),
+  };
 
   const [ventas, ventasDetalle, movimientosCaja] = await Promise.all([
-    prisma.venta.aggregate({
+    db.venta.aggregate({
       where: {
         fecha: {
           gte: periodo.start,
@@ -211,7 +217,7 @@ export async function getMonthlyCommercialSummary(options?: {
         id: true,
       },
     }),
-    prisma.venta.findMany({
+    db.venta.findMany({
       where: {
         fecha: {
           gte: periodo.start,
@@ -256,7 +262,7 @@ export async function getMonthlyCommercialSummary(options?: {
         gora: true,
       },
     }),
-    prisma.cajaMovimiento.groupBy({
+    db.cajaMovimiento.groupBy({
       by: ["tipo"],
       where: {
         createdAt: {
