@@ -1015,7 +1015,7 @@ export default function NuevaVentaPage() {
                 </div>
                 <div><span>Pagos y créditos brutos</span><strong>{formatoPesos(totalMedios)}</strong></div>
                 <div><span>Costo contable</span><strong>{formatoPesos(costoContable)}</strong></div>
-                <div><span>Comisiones de medios y financieras</span><strong>{proyeccion.fiscal ?
+                <div><span>Intermediación</span><strong>{proyeccion.fiscal ?
                   formatoPesos(Math.round((proyeccion.fiscal.comisionMedios + proyeccion.fiscal.comisionFinanciera) * 100) / 100) : "—"}</strong></div>
               </div>
               {esAdministradorCentral(sessionActual) && <details className={styles.taxOptions}>
