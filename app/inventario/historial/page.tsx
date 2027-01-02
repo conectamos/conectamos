@@ -656,7 +656,7 @@ export default async function HistorialInventarioPage(props: {
         { label: "Sede", value: venta.sede?.nombre || sedeNombre(venta.sedeId) },
         { label: "Servicio", value: venta.servicio },
         { label: "Ingreso", value: formatoPesos(Number(venta.ingreso || 0)) },
-        { label: "Utilidad antes de notas crédito", value: formatoPesos(Number(venta.utilidad || 0)) },
+        { label: "Utilidad", value: formatoPesos(Number(venta.utilidad || 0)) },
         { label: "Salida", value: formatoPesos(Number(venta.salida || 0)) },
         { label: "Caja oficina", value: formatoPesos(Number(venta.cajaOficina || 0)) },
         { label: "Jalador", value: venta.jalador || "-" },

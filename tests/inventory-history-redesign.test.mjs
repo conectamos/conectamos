@@ -131,6 +131,8 @@ test("línea de tiempo conserva todos los eventos, elimina fechas inválidas y o
   assert.equal(totalEventos, 13);
   assert.deepEqual(timelineOrdenado.map(row => row.id), ["principal-901", "principal-envio-901", "inventario-sede-902", "inventario-sede-update-902", "movimiento-903", "prestamo-905", "prestamo-solicitud-pago-905", "prestamo-aprobacion-pago-905", "caja-906", "caja-907", "movimiento-caja-sede-908", "registro-venta-909", "venta-910"]);
   assert.equal(ultimoEvento.id, "venta-910");
+  assert.deepEqual(ultimoEvento.meta.find(item => item.label === "Utilidad"), { label: "Utilidad", value: "$ 200.000" });
+  assert.ok(!ultimoEvento.meta.some(item => /antes de notas crédito/i.test(item.label)));
   assert.ok(cicloDetectado.every(step => step.active));
   const text = textOf(tree);
   for (const label of ["Registro en Bodega Principal", "Ingreso o presencia en sede", "Actualizacion de inventario sede", "SALIDA_PRINCIPAL_A_SEDE", "Prestamo #905", "Solicitud de pago", "Aprobacion de pago", "Ingreso de caja", "Egreso de caja", "Ingreso en caja de prestamo", "Registro comercial #909", "Venta V-0000910", "0000123", "Distribuidor QA", "Cliente QA de nombre completo", "Jalador QA", "Cerrador QA"]) assert.ok(text.includes(label), label);

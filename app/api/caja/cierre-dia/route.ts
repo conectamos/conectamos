@@ -532,8 +532,7 @@ async function buildExcelCierreTabla(params: {
   worksheet.getCell(1, 3).value = "CONECTAMOS FINAN SERVICES S.A.S";
   worksheet.getCell(2, 3).value = "CIERRE DEL DIA";
   worksheet.getCell(3, 3).value = `${params.periodoKey} | ${params.cobertura}`;
-  worksheet.getCell(4, 3).value =
-    "Cierre con ventas, financieras y caja. La utilidad corresponde a las ventas antes de notas crédito.";
+  worksheet.getCell(4, 3).value = "Cierre con ventas, financieras y caja.";
 
   [1, 2, 3, 4].forEach((rowNumber) => {
     const row = worksheet.getRow(rowNumber);
@@ -1369,7 +1368,7 @@ async function buildPdfCierreTabla(params: {
       color: "#1f6b4f",
     },
     {
-      label: "Utilidad antes de notas crédito",
+      label: "Utilidad",
       value: formatoPesos(totals.utilidad),
       color: "#1f6b4f",
     },
@@ -2253,7 +2252,7 @@ export async function GET(req: Request) {
     let y = 142;
 
     drawMetric(doc, 36, y, columnWidth, "Ventas del dia", String(ventasDia._count.id || 0), fonts);
-    drawMetric(doc, 36 + columnWidth + 18, y, columnWidth, "Utilidad antes de notas crédito", formatoPesos(n(ventasDia._sum.utilidad)), fonts, {
+    drawMetric(doc, 36 + columnWidth + 18, y, columnWidth, "Utilidad", formatoPesos(n(ventasDia._sum.utilidad)), fonts, {
       accent: "#047857",
     });
     y += 92;

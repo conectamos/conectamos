@@ -374,7 +374,7 @@ function drawMainHeader(
     .font(options.fonts.regular)
     .fontSize(8.5)
     .text(
-      `Cobros directos netos ${formatoPesosCompacto(options.totalIngresos)}\nUtilidad antes de notas crédito ${formatoPesosCompacto(
+      `Cobros directos netos ${formatoPesosCompacto(options.totalIngresos)}\nUtilidad ${formatoPesosCompacto(
         options.totalUtilidad
       )}`,
       textX + 174,

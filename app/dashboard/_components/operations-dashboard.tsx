@@ -424,7 +424,7 @@ function SalesUtilityChart({
         viewBox={`0 0 ${width} ${height}`}
         className="min-h-[285px] min-w-[700px] w-full"
         role="img"
-        aria-label={mostrarUtilidad ? "Número de ventas y utilidad por día antes de notas crédito" : "Número de ventas por día"}
+        aria-label={mostrarUtilidad ? "Número de ventas y utilidad por día" : "Número de ventas por día"}
       >
         <text x={padding.left} y="13" fill="#e30613" fontSize="9" fontWeight="700" letterSpacing="0.08em">
           VENTAS

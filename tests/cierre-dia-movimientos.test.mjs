@@ -65,6 +65,8 @@ test("agregar detalle no altera valores, totales diarios ni ventas del Excel", a
   assert.equal(ingresos, 260000);
   assert.equal(egresos, 2070000);
   const summary = book.getWorksheet("Cierre del dia");
+  assert.equal(summary.getCell(4, 3).value, "Cierre con ventas, financieras y caja.");
+  assert.doesNotMatch(JSON.stringify(summary.getSheetValues()), /antes de notas crédito/i);
   assert.equal(metric(summary, "INGRESOS CAJA"), ingresos);
   assert.equal(metric(summary, "EGRESOS CAJA"), egresos);
   assert.equal(metric(summary, "NETO CAJA DIA"), ingresos - egresos);
@@ -118,6 +120,8 @@ test("ambas vistas PDF generan un archivo real con destinatario, IMEI y final de
     const bytes = Buffer.from(await response.arrayBuffer());
     assert.equal(bytes.subarray(0, 5).toString(), "%PDF-");
     const text = fixture.pdfText.join(" ").replace(/\s+/g, " ");
+    assert.ok(fixture.pdfText.some((label, index) => label === "UTILIDAD" && fixture.pdfText[index + 1] === "$ " + (30000).toLocaleString("es-CO")), vista);
+    assert.doesNotMatch(text, /antes de notas crédito/i);
     assert.ok(text.includes(historicalDescription));
     assert.match(text, /FIN DEL DETALLE QA/);
     assert.match(text, /Sin detalle registrado/i);
