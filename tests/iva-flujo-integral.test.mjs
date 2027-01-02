@@ -201,8 +201,11 @@ test("IVA integral · compra sin IVA de 2026 y cobro mixto en 2027", t=>recorrer
 test("IVA integral · recuperación parcial e interruptor apagado, sin reserva", t=>recorrer(t,{
   descontable:75000,encendido:false,emitir:false,utilidad:248571.43,
 }));
-test("IVA integral · contado en pausa con IVA del proveedor no recuperable", t=>recorrer(t,{
-  descontable:0,creditos:[],pagos:[efectivo(1700000)],comisionFinanciera:0,utilidad:223571.43,caja:1685000,emitir:false,
+test("IVA integral · contado en pausa conserva IVA generado pero lo omite de la utilidad", t=>recorrer(t,{
+  descontable:0,creditos:[],pagos:[efectivo(1700000)],comisionFinanciera:0,utilidad:495000,caja:1685000,emitir:false,
+}));
+test("IVA integral · iPhone financiado queda en pausa y la utilidad interna omite IVA", t=>recorrer(t,{
+  referencia:"IPHONE 13 EXHIBICION 128GB",utilidad:635000,emitir:false,
 }));
 test("IVA integral · crédito de un millón sin inicial, comisión del 5 % y caja en cero", t=>recorrer(t,{
   costo:833000,descontable:133000,creditos:[{nombre:"ADDI",valor:1000000}],pagos:[],gasto:0,

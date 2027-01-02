@@ -47,10 +47,16 @@ export type FacturacionVenta = {
 export type VentaFiscal = {
   // Las instantáneas anteriores no traen estos campos.
   contado?: boolean;
+  esIphone?: boolean;
   pausaFacturacion?: string | null;
   pagos?: ValoresVenta["pagos"];
   financieras?: ValoresVenta["financieras"];
   facturacion?: FacturacionVenta;
+  ajusteUtilidad?: {
+    motivo: "CONTADO" | "IPHONE" | "CONTADO_IPHONE";
+    ivaOmitido: number;
+    utilidadSinExcepcion: number;
+  };
   ventaId: number;
   registroId: number;
   fecha: string;
@@ -121,9 +127,10 @@ function motivoPausaPorMonto(total: number, limite: number): string | null {
     : null;
 }
 
-export function motivoPausaFactura(total: number, contado: boolean): string | null {
+export function motivoPausaFactura(total: number, contado: boolean, esIphone = false): string | null {
   const motivos = [];
   if (contado) motivos.push("Venta de contado");
+  if (esIphone) motivos.push("Venta de iPhone");
   const monto = motivoPausaPorMonto(total, LIMITE_FACTURACION_VENTA);
   if (monto) motivos.push(monto);
   return motivos.join(" · ") || null;
@@ -135,12 +142,12 @@ export function motivoPausaLoteInventario(total: number): string | null {
 }
 
 export function motivoPausaVenta(
-  venta: Pick<VentaFiscal, "pausaFacturacion" | "total" | "contado">,
+  venta: Pick<VentaFiscal, "pausaFacturacion" | "total" | "contado" | "esIphone">,
   plataformaCredito: unknown,
 ): string | null {
   const contado = venta.contado ?? ["CONTADO", "CONTADO CLARO", "CONTADO LIBRES"]
     .includes(String(plataformaCredito ?? "").trim().toUpperCase());
-  return venta.pausaFacturacion || motivoPausaFactura(venta.total, contado);
+  return venta.pausaFacturacion || motivoPausaFactura(venta.total, contado, venta.esIphone);
 }
 
 function comisionVoucherCentavos(bruto: number) {
@@ -183,7 +190,12 @@ export type ValoresVenta = {
   salida: number;
 };
 
-export function liquidarVenta(valores: ValoresVenta, producto: ReglaIva, servicio?: ReglaIva | null) {
+export function liquidarVenta(
+  valores: ValoresVenta,
+  producto: ReglaIva,
+  servicio?: ReglaIva | null,
+  politicaUtilidad?: { fecha: string; esIphone: boolean },
+) {
   const total = centavos(valores.precioFinal);
   const adicional = centavos(valores.servicio);
   if (!total || adicional >= total) throw new ErrorFiscal("El precio del equipo debe ser positivo.");
@@ -212,9 +224,24 @@ export function liquidarVenta(valores: ValoresVenta, producto: ReglaIva, servici
   const neto = total - iva;
   const costo = centavos(valores.costoContable);
   if (costo > centavos(valores.costoBruto)) throw new ErrorFiscal("El costo contable supera la compra.");
-  const utilidad = neto - costo - comisionFinanciera - comisionMedios - centavos(valores.comision) - centavos(valores.salida);
+  const gastos = costo + comisionFinanciera + comisionMedios + centavos(valores.comision) + centavos(valores.salida);
+  // Excepción comercial sin vencimiento. La fecha es la aprobación en Bogotá.
+  // La tarifa, el IVA generado y los importes de facturación se conservan.
+  const vigente = politicaUtilidad !== undefined && politicaUtilidad.fecha >= INICIO_IVA_MOVILES;
+  const esIphone = vigente && politicaUtilidad.esIphone;
+  const ajusteUtilidad: VentaFiscal["ajusteUtilidad"] =
+    vigente && (contado || esIphone)
+      ? {
+          motivo: contado ? (esIphone ? "CONTADO_IPHONE" : "CONTADO") : "IPHONE",
+          ivaOmitido: iva / 100,
+          utilidadSinExcepcion: (neto - gastos) / 100,
+        }
+      : undefined;
+  const utilidad = (ajusteUtilidad ? total : neto) - gastos;
   return { total: total / 100, neto: neto / 100, iva: iva / 100, utilidad: utilidad / 100, lineas,
-    contado, pausaFacturacion: motivoPausaFactura(total / 100, contado),
+    ...(ajusteUtilidad && { ajusteUtilidad }),
+    ...(vigente && { esIphone }),
+    contado, pausaFacturacion: motivoPausaFactura(total / 100, contado, esIphone),
     costoContable: valores.costoContable, costoBruto: valores.costoBruto,
     comisionFinanciera: comisionFinanciera / 100, comisionMedios: comisionMedios / 100,
     comision: valores.comision, salida: valores.salida };

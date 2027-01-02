@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { LIMITE_FACTURACION_VENTA, motivoPausaVenta } from "@/lib/iva";
 import { obtenerVentaFiscal } from "@/lib/iva-server";
+import { completarIphoneVentasPendientes } from "@/lib/iva-pausa-emision";
 import {
   getSiigoErrorMessage,
   getSiigoErrorStatus,
@@ -336,8 +337,8 @@ export async function POST(req: Request) {
         Math.max(Number(body.limit) || 20, 1),
         50
       );
-      const fiscales = await prisma.$queryRaw<{ registroId: number }[]>`
-        SELECT f."registroId" FROM "VentaFiscal" f
+      const candidatos = await prisma.$queryRaw<{ registroId: number; ventaId: number; esIphone: boolean | null }[]>`
+        SELECT f."registroId", f."ventaId", (f."detalle"->>'esIphone')::boolean AS "esIphone" FROM "VentaFiscal" f
         JOIN "RegistroVendedorVenta" r ON r."id" = f."registroId" AND r."ventaIdRelacionada" = f."ventaId"
         LEFT JOIN "ReversionFiscal" a ON a."ventaId" = f."ventaId"
         WHERE a."ventaId" IS NULL AND r."eliminadoEn" IS NULL AND r."numeroFactura" IS NULL
@@ -346,10 +347,13 @@ export async function POST(req: Request) {
           AND COALESCE(r."estadoVentaRegistro",'') NOT IN ('ANULADA','ELIMINANDO')
           AND f."total" <= ${LIMITE_FACTURACION_VENTA}
           AND f."detalle"->>'pausaFacturacion' IS NULL
+          AND NOT COALESCE((f."detalle"->>'esIphone')::boolean,false)
           AND NOT COALESCE((f."detalle"->>'contado')::boolean,
             upper(btrim(r."plataformaCredito")) IN ('CONTADO','CONTADO CLARO','CONTADO LIBRES'), false)
-        ORDER BY f."ventaId" LIMIT ${Math.floor(limit)}
+        ORDER BY f."ventaId"
       `;
+      const fiscales = (await completarIphoneVentasPendientes(prisma, candidatos))
+        .filter(fila => !fila.esIphone).slice(0, Math.floor(limit));
       const pendientes = await prisma.registroVendedorVenta.findMany({
         where: {
           eliminadoEn: null,
@@ -538,7 +542,8 @@ export async function POST(req: Request) {
 
     if (!(await leerFacturacionVentasSiigo())) return responderFacturacionPausada();
     const fiscal = await obtenerVentaFiscal(prisma, registro.id);
-    const motivo = fiscal && motivoPausaVenta(fiscal, registro.plataformaCredito);
+    const [pendiente] = fiscal ? await completarIphoneVentasPendientes(prisma, [fiscal]) : [];
+    const motivo = pendiente && motivoPausaVenta(pendiente, registro.plataformaCredito);
     if (motivo) return NextResponse.json({ error: "Factura en pausa. " + motivo + "." }, { status: 409 });
     const registroParaSiigo = await aplicarResolucionOnlineParaStands(registro);
     contextoSiigo = describirConfiguracionSiigo(registroParaSiigo.sede);

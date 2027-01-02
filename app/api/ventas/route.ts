@@ -24,6 +24,7 @@ import {
 } from "@/lib/siigo";
 import { emitirFacturaFiscal } from "@/lib/siigo-fiscal";
 import { ErrorFiscal, fechaBogota, liquidarVenta, netoVoucher } from "@/lib/iva";
+import { esIphoneParaUtilidad } from "@/lib/iva-utilidad-equipo";
 import { guardarVentaFiscal, reglaVigente } from "@/lib/iva-server";
 import { costoContableInventario } from "@/lib/iva-compras";
 import { ensureSiigoSalesBillingConfig, leerFacturacionVentasSiigo } from "@/lib/siigo-sales-billing";
@@ -1188,6 +1189,7 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: "El equipo no tiene tratamiento de IVA vigente. Consulta con administración." }, { status: 409 });
       }
       const costoContable = await costoContableInventario(tx, inventario.id, inventario.costo);
+      const esIphone = esIphoneParaUtilidad(inventario);
       const servicio = Number(data.valorServicio ?? 0);
       const descuento = Number(data.descuento ?? 0);
       if ((servicio || descuento) && !esAdministradorCentral(user))
@@ -1195,8 +1197,9 @@ export async function POST(req: Request) {
       const reglaServicio = servicio > 0 ? await reglaVigente(tx, "SERVICIO", fecha) : null;
       if ((data.reglaId !== undefined && regla.id !== data.reglaId) ||
           (servicio > 0 && reglaServicio?.id !== data.reglaServicioId) ||
-          (data.costoContableEsperado !== undefined && data.costoContableEsperado !== costoContable)) {
-        return NextResponse.json({ code: "COSTO_CAMBIO", error: "El costo o la tarifa cambió. Vuelve a consultar el equipo." }, { status: 409 });
+          (data.costoContableEsperado !== undefined && data.costoContableEsperado !== costoContable) ||
+          (data.esIphoneEsperado !== undefined && data.esIphoneEsperado !== esIphone)) {
+        return NextResponse.json({ code: "COSTO_CAMBIO", error: "Cambió el costo, la tarifa o la clasificación del equipo. Vuelve a consultar el IMEI." }, { status: 409 });
       }
       const pagos = [
         { valor: inputVenta.ingreso1Base, tipo: inputVenta.tipoIngreso1 },
@@ -1209,7 +1212,7 @@ export async function POST(req: Request) {
         descuento, servicio, detalleServicio: String(data.detalleServicio ?? ""),
         costoBruto: inventario.costo, costoContable, pagos, financieras: calculo.detalleFinancieras,
         comision: inputVenta.comision, salida: inputVenta.salida,
-      }, regla, reglaServicio);
+      }, regla, reglaServicio, { fecha, esIphone });
       const autor = [user.id, user.perfilNombre || user.nombre].join(" · ");
 
       const creada = await tx.venta.create({

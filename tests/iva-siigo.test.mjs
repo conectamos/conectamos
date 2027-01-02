@@ -16,6 +16,9 @@ function load(name, imports = {}, fetch = () => assert.fail("Sin conexión exter
   const result = {};
   new Function("exports", "require", "fetch", "process", output)(result, (id) => {
     if (id === "@/lib/iva-facturacion") return load("iva-facturacion", { "@/lib/iva": iva });
+    if (id === "@/lib/iva-pausa-emision") return load("iva-pausa-emision", {
+      "@/lib/iva-utilidad-equipo": load("iva-utilidad-equipo"),
+    });
     assert.ok(id in imports, `Dependencia inesperada ${id}`);
     return imports[id];
   }, fetch, { env });
@@ -548,6 +551,48 @@ test("las pausas impiden reservar o llamar al proveedor por cualquier canal, inc
     ...registro, fiscal: { total: linea.total, lineas: [linea] },
   }), /superior/);
   assert.equal(enviados.length, 0);
+});
+
+test("un iPhone legacy pendiente bloquea todos los canales antes de reservar sin modificar el snapshot", async () => {
+  const { api, db, venta, actual, eventos, claves, bolsa } = flujo();
+  const antes = structuredClone(venta);
+  const consultar = db.$queryRaw;
+  let verificaciones = 0;
+  db.$queryRaw = async (sql, ...valores) => {
+    if (sql.join("").includes('JOIN "InventarioSede"')) {
+      verificaciones++;
+      assert.deepEqual(JSON.parse(valores[0]), [51]);
+      return [{ ventaId: 51, referencia: "IPHONE13 128GB", tipoProducto: "TELEFONIA", origen: "TRASLADO" }];
+    }
+    return consultar(sql, ...valores);
+  };
+  for (const canal of ["AUTO", "LOTE", "MANUAL"]) {
+    await assert.rejects(api.emitirFacturaFiscal(registro, canal, "Prueba"), /iPhone/i);
+  }
+  assert.equal(verificaciones, 3);
+  assert.equal(actual.siigoInvoiceAttempt, 0);
+  assert.deepEqual(eventos, []);
+  assert.deepEqual(claves, []);
+  assert.deepEqual(bolsa, []);
+  assert.deepEqual(venta, antes);
+});
+
+test("la pausa iPhone no bloquea conciliar una nota crédito de una factura ya emitida", async () => {
+  const { api, db, venta, actual, claves, bolsa } = flujo();
+  venta.esIphone = true;
+  venta.pausaFacturacion = "Venta de iPhone";
+  actual.siigoInvoiceId = "fv1";
+  actual.estadoFacturacion = "FACTURADO";
+  const consultar = db.$queryRaw;
+  db.$queryRaw = async (sql, ...valores) => {
+    assert.ok(!sql.join("").includes('JOIN "InventarioSede"'), "una NC conserva la factura, sin reclasificar el equipo");
+    return consultar(sql, ...valores);
+  };
+  await api.emitirNotaFiscal({ ...registro, siigoInvoiceId: "fv1" }, "Prueba");
+  assert.equal(actual.siigoInvoiceId, "fv1");
+  assert.equal(actual.siigoCreditNoteId, "nc1");
+  assert.deepEqual(claves, []);
+  assert.deepEqual(bolsa.map(documento => documento.tipo), ["NC"]);
 });
 
 test("el crédito real confirmado y el plazo del stand prevalecen sobre etiquetas antiguas de contado", async () => {

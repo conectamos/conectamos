@@ -299,6 +299,21 @@ test('si cambia el costo antes de aprobar actualiza proyección y exige revisió
   assert.ok(displayed(tree).includes('$ 1.400.000'));
 });
 
+test('si la clasificación de iPhone cambia en la revisión final se actualiza la utilidad antes de enviar', async () => {
+  let lookups = 0;
+  const item = { ...inventory, fecha: '2027-02-01', esIphone: false };
+  const instance = probe({ item, fetchImpl: url => url === '/api/ventas/buscar-imei' && ++lookups > 1
+    ? { ok: true, data: { ...item, esIphone: true, referencia: 'IPHONE 13 128GB', registroVenta: record } } : null });
+  await instance.settle();
+  instance.state.confirmoTransferenciaValidada = true;
+  instance.render();
+  await instance.view.guardar();
+  await instance.settle();
+  assert.equal(instance.calls.filter(call => call.url === '/api/ventas').length, 0);
+  assert.equal(instance.state.equipoConsultado.esIphone, true);
+  assert.match(instance.state.mensaje, /clasificación del equipo cambió/);
+});
+
 test('fallo de sesión o catálogo mantiene aprobación deshabilitada y no permite enviar movimientos', async () => {
   for (const endpoint of ['/api/session', '/api/ventas/catalogo-personal']) {
     const instance = probe({ fetchImpl: url => url === endpoint ? { ok: false, status: 503, data: { error: 'Fallo sintético de carga' } } : null });
@@ -378,16 +393,18 @@ test('contado oculta financiación sin alterar caja y bloquea una factura en cer
   assert.equal(instance.view.utilidad, null); assert.equal(approve(tree).props.disabled, true);
 });
 
-test('la aprobación separa automáticamente los $1.700.000 y usa solo el costo contable', async () => {
+test('contado conserva el desglose de IVA y calcula la utilidad interna sin descontarlo', async () => {
   const row = { ...record, plataformaCredito: 'CONTADO', financierasDetalle: [], medioPago1Tipo: 'EFECTIVO', medioPago1Valor: '1700000', cuotaInicial: '1700000' };
-  const item = { ...inventory, costoContable: 1000000, regla: { ...inventory.regla, porcentaje: 19, tratamiento: 'GRAVADO', impuestoSiigoId: 7 } };
+  const item = { ...inventory, fecha: '2027-01-02', esIphone: false, costoContable: 1000000, regla: { ...inventory.regla, porcentaje: 19, tratamiento: 'GRAVADO', impuestoSiigoId: 7 } };
   const instance = probe({ row, item });
   const tree = await instance.settle();
   const fiscal = instance.view.proyeccion.fiscal;
   assert.equal(fiscal.total, 1700000);
   assert.equal(fiscal.neto, 1428571.43);
   assert.equal(fiscal.iva, 271428.57);
-  assert.equal(fiscal.utilidad, 428571.43);
+  assert.equal(fiscal.utilidad, 700000);
+  assert.equal(fiscal.ajusteUtilidad.motivo, 'CONTADO');
+  assert.equal(fiscal.ajusteUtilidad.ivaOmitido, 271428.57);
   assert.match(textOf(tree), /Base gravable \$ 1\.428\.571/);
   assert.match(textOf(tree), /IVA 19 % · \$ 271\.429/);
   const price = field(tree, 'Precio final con IVA');
@@ -398,6 +415,20 @@ test('la aprobación separa automáticamente los $1.700.000 y usa solo el costo 
   const changed = await instance.settle();
   assert.equal(field(changed, 'Precio final con IVA').props.value, '$ 1.190.000');
   assert.deepEqual([instance.view.proyeccion.fiscal.neto, instance.view.proyeccion.fiscal.iva], [1000000, 190000]);
+});
+
+test('la proyección del iPhone conserva la base fiscal y solo omite el IVA en utilidad', async () => {
+  const item = { ...inventory, referencia: 'IPHONE 16 128GB', fecha: '2027-03-01', esIphone: true,
+    costo: 1000000, costoContable: 1000000,
+    regla: { ...inventory.regla, porcentaje: 19, tratamiento: 'GRAVADO', impuestoSiigoId: 2131 } };
+  const row = { ...record, referenciaEquipo: item.referencia, creditoAutorizado: '1500000',
+    cuotaInicial: '200000', medioPago1Tipo: 'EFECTIVO', medioPago1Valor: '200000',
+    financierasDetalle: [{ ...record.financierasDetalle[0], creditoAutorizado: '1500000', cuotaInicial: '200000', tipoPagoInicial: 'EFECTIVO' }] };
+  const instance = probe({ row, item }); await instance.settle();
+  assert.equal(instance.view.proyeccion.fiscal.iva, 271428.57);
+  assert.equal(instance.view.proyeccion.fiscal.utilidad, 700000);
+  assert.equal(instance.view.proyeccion.fiscal.ajusteUtilidad.motivo, 'IPHONE');
+  assert.equal(instance.view.proyeccion.fiscal.pausaFacturacion, 'Venta de iPhone');
 });
 
 test('el precio de solo lectura sigue el crédito bruto y la inicial al editar y aprobar', async () => {

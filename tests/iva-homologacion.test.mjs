@@ -167,11 +167,13 @@ test("venta, consulta y anulación en otro mes pasan por el adaptador y el SQL d
   t.after(() => pg.close());
   await pg.exec(`
     CREATE TABLE "Sede" (id int PRIMARY KEY);
-    CREATE TABLE "Venta" (id int PRIMARY KEY);
+    CREATE TABLE "InventarioSede" (id int PRIMARY KEY, referencia text, "tipoProducto" text, origen text);
+    CREATE TABLE "Venta" (id int PRIMARY KEY, "inventarioSedeId" int REFERENCES "InventarioSede"(id));
     CREATE TABLE "RegistroVendedorVenta" (id int PRIMARY KEY, datos jsonb);
     CREATE TABLE "FacturaInventarioStand" (id int PRIMARY KEY, "sedeId" int, total numeric);
     INSERT INTO "Sede" VALUES (1),(2);
-    INSERT INTO "Venta" VALUES (51);
+    INSERT INTO "InventarioSede" VALUES (17, 'TECNO QA', 'TELEFONIA', 'BODEGA');
+    INSERT INTO "Venta" VALUES (51, 17);
     INSERT INTO "RegistroVendedorVenta" VALUES
       (6,'{"ventaIdRelacionada":51,"estadoFacturacion":"PENDIENTE","siigoInvoiceAttempt":0}');
   `);

@@ -17,7 +17,7 @@ import {
   totalFinancierasNetas as sumarFinancierasNetas,
   type CatalogoFinanciera,
 } from "@/lib/ventas-financieras";
-import { liquidarVenta, netoVoucher, type ReglaIva } from "@/lib/iva";
+import { fechaBogota, liquidarVenta, netoVoucher, type ReglaIva } from "@/lib/iva";
 
 const SERVICIOS = [
   "CONTADO",
@@ -33,6 +33,8 @@ type EquipoInfo = {
   costoContable: number;
   regla: ReglaIva | null;
   reglaServicio: ReglaIva | null;
+  fecha?: string;
+  esIphone?: boolean;
   mensaje?: string;
   origen?: string;
   sedeNombre?: string | null;
@@ -635,7 +637,9 @@ export default function NuevaVentaPage() {
         descripcion, precioFinal: Number(precioFinal), descuento: Number(descuento),
         servicio: Number(valorServicio), detalleServicio, costoBruto: costoEquipo, costoContable,
         pagos, financieras: creditos, comision: Number(comision), salida: Number(salida),
-      }, equipoConsultado.regla, equipoConsultado.reglaServicio) };
+      }, equipoConsultado.regla, equipoConsultado.reglaServicio, {
+        fecha: equipoConsultado.fecha ?? fechaBogota(), esIphone: equipoConsultado.esIphone === true,
+      }) };
     } catch (error) {
       return { error: error instanceof Error ? error.message : "Revisa el precio final." };
     }
@@ -800,6 +804,12 @@ export default function NuevaVentaPage() {
         revelarAjustes();
         return;
       }
+      if ((dataValidacion.esIphone === true) !== (equipoConsultado?.esIphone === true)) {
+        setEquipoConsultado(dataValidacion);
+        setMensaje("La clasificación del equipo cambió. Revisa la utilidad antes de aprobar.");
+        revelarAjustes();
+        return;
+      }
 
       const res = await fetch("/api/ventas", {
         method: "POST",
@@ -833,6 +843,7 @@ export default function NuevaVentaPage() {
           registroRevision: registroVendedor?.updatedAt || undefined,
           costoEquipoEsperado: costoEquipo,
           costoContableEsperado: costoContable,
+          esIphoneEsperado: equipoConsultado?.esIphone === true,
           precioFinal: Number(precioFinal),
           reglaId: equipoConsultado?.regla?.id,
           reglaServicioId: equipoConsultado?.reglaServicio?.id,

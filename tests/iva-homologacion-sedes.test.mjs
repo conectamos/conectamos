@@ -41,6 +41,8 @@ function compilar(ruta) {
 const iva = compilar("lib/iva.ts")();
 const cargarSiigo = compilar("lib/siigo.ts");
 const cargarRuta = compilar("app/api/facturador/siigo/route.ts");
+const clasificarIphone = compilar("lib/iva-utilidad-equipo.ts")();
+const pausaEmision = compilar("lib/iva-pausa-emision.ts")({ "@/lib/iva-utilidad-equipo": clasificarIphone });
 
 function solicitud(p, id) {
   const pagos = [{tipo: "TRANSFERENCIA", valor: 100000}, {tipo: "VOUCHER", valor: 200000}];
@@ -48,7 +50,7 @@ function solicitud(p, id) {
   const fiscal = p.lote ? { total, lineas: [iva.liquidarLinea(regla, "Móvil QA", total)] }
     : iva.liquidarVenta({ precioFinal: total, descripcion: "Móvil QA", descuento: 0, servicio: 0,
       detalleServicio: "", costoBruto: 1190000, costoContable: 1000000, pagos, financieras,
-      comision: 0, salida: 0 }, regla);
+      comision: 0, salida: 0 }, regla, null, { fecha: "2027-01-31", esIphone: false });
   return { id, ventaIdRelacionada: id, puntoVenta: p.nombre, sede: configuracion(p),
     fiscal: p.lote ? fiscal : {...fiscal,pagos,financieras},
     clienteNombre: "Cliente de simulación", tipoDocumento: "CC", documentoNumero: "222222",
@@ -125,6 +127,7 @@ async function ventaStand(api, registro) {
   const ruta = cargarRuta({
     "next/server": { NextResponse: Response },
     "@/lib/iva": iva, "@/lib/siigo": api,
+    "@/lib/iva-pausa-emision": pausaEmision,
     "@/lib/auth": {getSessionUser: async () => ({usuario:"QA"})},
     "@/lib/access-control": {puedeAccederPanelFacturador: () => true},
     "@/lib/vendor-profile-schema": {ensureVendorProfilesSchema: async () => {}},

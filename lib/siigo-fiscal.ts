@@ -1,4 +1,5 @@
 import { documentoFacturableVenta } from "@/lib/iva-facturacion";
+import { completarIphoneVentasPendientes } from "@/lib/iva-pausa-emision";
 import type { Prisma } from "@/app/generated/prisma/client";
 import prisma from "@/lib/prisma";
 import { fechaBogota, liquidarLinea, motivoPausaVenta, type ReglaIva, type VentaFiscal } from "@/lib/iva";
@@ -188,7 +189,8 @@ async function reservar(registro: Registro, canal: Canal, autor: string) {
       exigir(actual.siigoInvoiceId && actual.siigoInvoiceId === registro.siigoInvoiceId,
         "No se encontró la factura original de esta venta.");
     } else {
-      const pausa = motivoPausaVenta(venta, actual.plataformaCredito ?? registro.plataformaCredito);
+      const [pendiente] = await completarIphoneVentasPendientes(tx, [venta]);
+      const pausa = motivoPausaVenta(pendiente, actual.plataformaCredito ?? registro.plataformaCredito);
       if (pausa) throw new SiigoValidationError(pausa);
       exigir(canal === "MANUAL" || !actual.siigoOmitidaPorPausa, "Venta omitida por pausa. Requiere revisión manual.");
 

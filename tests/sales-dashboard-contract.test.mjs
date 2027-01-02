@@ -513,7 +513,7 @@ function apiProbe(user, row = { ...sales[3], sedeId: 2, inventarioSede: { id: 12
     "@/lib/ventas-financieras": financieras, "@/lib/ventas-personal": {},
     "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: record("ensure-schema", undefined) },
     "@/lib/venta-eliminacion": eliminacion,
-    "@/lib/iva": loadTypeScript("lib/iva.ts"), "@/lib/iva-server": {}, "@/lib/iva-compras": {}, "@/lib/siigo-fiscal": {}, "@/lib/siigo": {}, "@/lib/siigo-sales-billing": {},
+    "@/lib/iva": loadTypeScript("lib/iva.ts"), "@/lib/iva-utilidad-equipo": { esIphoneParaUtilidad: () => assert.fail("La consulta no clasifica equipos para venta") }, "@/lib/iva-server": {}, "@/lib/iva-compras": {}, "@/lib/siigo-fiscal": {}, "@/lib/siigo": {}, "@/lib/siigo-sales-billing": {},
   };
   let calculation;
   const ventasApi = loadTypeScript("app/api/ventas/route.ts", imports,

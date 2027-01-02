@@ -25,6 +25,10 @@ class NextResponse extends Response {
 const access = load("lib/access-control.ts");
 const financieras = load("lib/ventas-financieras.ts");
 const productTypes = load("lib/product-types.ts");
+const iva = load("lib/iva.ts");
+const { prepararFacturacionVenta } = load("lib/iva-facturacion.ts", { "@/lib/iva": iva });
+const utilidadEquipo = load("lib/iva-utilidad-equipo.ts");
+const pausaEmision = load("lib/iva-pausa-emision.ts", { "@/lib/iva-utilidad-equipo": utilidadEquipo });
 const IMEI = "001234567890123";
 const REVISION = "2026-10-10T02:30:00.000Z";
 const ADMIN = { id: 7, nombre: "Administrador QA", rolNombre: "ADMIN", perfilTipo: "ADMINISTRADOR", sedeId: 1, sedeNombre: "BODEGA PRINCIPAL" };
@@ -44,7 +48,7 @@ function matches(row, where = {}) {
 function databaseProbe() {
   const state = {
     records: [{ id: 61, sedeId: 2, sede: { nombre: "SEDE 2" }, puntoVenta: "SEDE 2", serialImei: IMEI,
-      eliminadoEn: null, ventaIdRelacionada: null, estadoVentaRegistro: "PENDIENTE", updatedAt: new Date(REVISION), referenciaEquipo: "INFINIX QA",
+      eliminadoEn: null, ventaIdRelacionada: null, estadoVentaRegistro: "PENDIENTE", siigoInvoiceAttempt: 0, updatedAt: new Date(REVISION), referenciaEquipo: "INFINIX QA",
       asesorNombre: "Cerrador del registro", jaladorNombre: "Jalador del registro", plataformaCredito: "PAYJOY",
       creditoAutorizado: 1450583.5, cuotaInicial: 250000.5, medioPago1Tipo: "TRANSFERENCIA", medioPago1Valor: 250000.5,
       medioPago2Tipo: null, medioPago2Valor: null, financierasDetalle: [], telefono: "3001234567", whatsapp: "3007654321" }],
@@ -55,8 +59,9 @@ function databaseProbe() {
   };
   let queue = Promise.resolve();
   const models = transactional => {
-    const find = key => async ({ where = {}, orderBy } = {}) => {
+    const find = key => async ({ where = {}, orderBy, select } = {}) => {
       state.log.push(`${transactional ? "tx" : "outside"}:${key}:read`);
+      if (key === "inventory" && !transactional) state.lookupInventorySelect = clone(select);
       const rows = state[key].filter(row => matches(row, where));
       if (orderBy?.id === "desc") rows.sort((a, b) => b.id - a.id);
       return clone(rows);
@@ -156,9 +161,12 @@ function serverProbe({ user = ADMIN, database = databaseProbe() } = {}) {
       getSiigoErrorMessage: error => error.message,
       getSiigoErrorStatus: () => 500,
     },
-    "@/lib/iva": load("lib/iva.ts"),
+    "@/lib/iva": iva,
+    "@/lib/iva-utilidad-equipo": utilidadEquipo,
+    "@/lib/iva-pausa-emision": pausaEmision,
     "@/lib/siigo-fiscal": {
       emitirFacturaFiscal: async ({ id }) => {
+        database.state.records.find(r => r.id === id).siigoInvoiceAttempt++;
         database.state.invoiceIds.push(id);
         const invoice = { id: "invoice-" + id, name: "FV-" + id };
         database.state.records.find(r => r.id === id).siigoInvoiceId = invoice.id;
@@ -172,7 +180,7 @@ function serverProbe({ user = ADMIN, database = databaseProbe() } = {}) {
           codigoSiigo: "001", impuestoSiigoId: null, ...database.state.regla },
       guardarVentaFiscal: async (_tx, venta, sedeId, autor) => {
         if (database.state.errorFiscal) throw Error("QA almacenamiento");
-        database.state.fiscales.push(clone({ ...venta, sedeId, autor }));
+        database.state.fiscales.push(clone({ ...prepararFacturacionVenta(venta), sedeId, autor }));
       },
     },
     "@/lib/iva-compras": {
@@ -455,6 +463,123 @@ test("lookup reports actual sede, full IMEI and telephone and refuses closed, re
   assert.equal((await foreign.lookup()).status, 409);
   const undisclosed = await foreign.lookup({ registroVendedorId: null });
   assert.equal(undisclosed.status, 404); assert.equal(undisclosed.body.costo, undefined);
+});
+
+test("buscar IMEI clasifica iPhone con la referencia y el origen del inventario sin aceptar los datos del cliente", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-02-01T04:59:59.999Z") });
+  for (const [referencia, origen, tipoProducto, esIphone] of [
+    ["IPHONE13 128GB USADO", "TRASLADO", "TELEFONIA", true],
+    ["13 PRO MAX", "BODEGA_IPHONE", "TELEFONIA", true],
+    ["16 PRO MAX DE EXHIBICION", "PRESTAMO", "TELEFONIA", true],
+    ["SAMSUNG A37", "PRINCIPAL", "TELEFONIA", false],
+    ["SAMSUNG A37", "BODEGA_IPHONE", "TELEFONIA", false],
+    ["FUNDA IPHONE 13", "BODEGA_IPHONE", "TELEFONIA", false],
+    ["APPLE IPAD PRO", "BODEGA_IPHONE", "TELEFONIA", false],
+    ["IPHONE 13", "BODEGA_IPHONE", "ELECTRODOMESTICO", false],
+  ]) {
+    const server = serverProbe();
+    Object.assign(server.state.inventory[0], { referencia, origen, tipoProducto });
+    server.state.records[0].referenciaEquipo = esIphone ? "SAMSUNG A37" : "IPHONE 13";
+    const antes = clone({ records: server.state.records, inventory: server.state.inventory });
+    const result = await server.lookup({ referencia: esIphone ? "SAMSUNG A37" : "IPHONE 13", esIphone: !esIphone });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(result.body.esIphone, esIphone, referencia);
+    assert.equal(result.body.fecha, "2027-01-31");
+    assert.equal(result.body.origen, "SEDE_ACTUAL");
+    assert.equal(server.state.lookupInventorySelect.origen, true);
+    assert.equal(server.state.lookupInventorySelect.tipoProducto, true);
+    assert.equal(server.state.lookupInventorySelect.referencia, true);
+    assert.deepEqual({ records: server.state.records, inventory: server.state.inventory }, antes);
+    assert.equal(server.state.sales.length, 0);
+    assert.equal(server.state.fiscales.length, 0);
+    assert.equal(server.state.movements.length, 0);
+  }
+});
+
+test("la aprobación iPhone conserva utilidad y proyección fiscal pero pausa la emisión aunque ADMIN edite la descripción", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-18T17:00:00Z") });
+  const server = serverProbe();
+  server.state.regla = { tratamiento: "GRAVADO", porcentaje: 19, impuestoSiigoId: 7 };
+  server.state.billingEnabled = true;
+  Object.assign(server.state.inventory[0], { referencia: "IPHONE 13 128GB", costo: 785000, origen: "TRASLADO" });
+  const obsoleto = await server.approve({ ingreso1Base: 100000, ingreso2Base: 0,
+    financierasDetalle: [{ nombre: "PAYJOY", valor: 1000000 }], precioFinal: 1100000,
+    comision: 10000, salida: 5000, esIphoneEsperado: false });
+  assert.equal(obsoleto.status, 409);
+  assert.equal(obsoleto.body.code, "COSTO_CAMBIO");
+  assert.equal(server.state.sales.length, 0);
+  const result = await server.approve({ descripcion: "NOTE 17 editado", ingreso1Base: 100000, ingreso2Base: 0,
+    financierasDetalle: [{ nombre: "PAYJOY", valor: 1000000 }], precioFinal: 1100000,
+    comision: 10000, salida: 5000, esIphone: false, esIphoneEsperado: true });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const [fiscal] = server.state.fiscales;
+  assert.equal(server.state.sales[0].utilidad, 300000);
+  assert.equal(fiscal.utilidad, 300000);
+  assert.deepEqual(fiscal.ajusteUtilidad, { motivo: "IPHONE", ivaOmitido: 175630.25, utilidadSinExcepcion: 124369.75 });
+  assert.deepEqual([fiscal.total, fiscal.neto, fiscal.iva], [1100000, 924369.75, 175630.25]);
+  assert.equal(fiscal.lineas[0].descripcion, "NOTE 17 editado");
+  assert.deepEqual([fiscal.facturacion.total, fiscal.facturacion.neto, fiscal.facturacion.iva],
+    [1000000, 840336.13, 159663.87]);
+  assert.equal(fiscal.facturacion.pendienteInicial.total, 100000);
+  assert.match(fiscal.pausaFacturacion, /iPhone/i);
+  assert.match(result.body.mensaje, /en pausa/);
+  assert.equal(result.body.siigo, undefined);
+  assert.equal(server.state.sales[0].cajaOficina, 85000);
+  assert.deepEqual(server.state.invoiceIds, []);
+  assert.equal(server.state.records[0].siigoInvoiceAttempt, 0);
+  const manual = await server.emitInvoice({ id: 61 });
+  assert.equal(manual.status, 409);
+  assert.match(manual.body.error, /iPhone/i);
+  const lote = await server.emitInvoice({ modo: "FACTURAR_PENDIENTES" });
+  assert.equal(lote.status, 200);
+  assert.equal(lote.body.resumen.emitidas, 0);
+  assert.deepEqual(server.state.invoiceIds, []);
+  assert.equal(server.state.records[0].siigoInvoiceAttempt, 0);
+});
+
+test("contado omite IVA solo de utilidad y sigue en pausa con caja e IVA fiscal documentados", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-18T17:00:00Z") });
+  const server = serverProbe();
+  server.state.regla = { tratamiento: "GRAVADO", porcentaje: 19, impuestoSiigoId: 7 };
+  server.state.billingEnabled = true;
+  server.state.inventory[0].costo = 785000;
+  const result = await server.approve({ servicio: "CONTADO", ingreso1Base: 1100000, ingreso2Base: 0,
+    financierasDetalle: [{ nombre: "PAYJOY", valor: 9999999 }], precioFinal: 1100000, comision: 10000, salida: 5000 });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const [fiscal] = server.state.fiscales;
+  assert.deepEqual([fiscal.total, fiscal.neto, fiscal.iva, fiscal.utilidad], [1100000, 924369.75, 175630.25, 300000]);
+  assert.equal(fiscal.ajusteUtilidad.motivo, "CONTADO");
+  assert.deepEqual([fiscal.facturacion.total, fiscal.facturacion.neto, fiscal.facturacion.iva],
+    [1100000, 924369.75, 175630.25]);
+  assert.equal(fiscal.facturacion.pendienteInicial.total, 0);
+  assert.match(fiscal.pausaFacturacion, /contado/);
+  assert.equal(server.state.sales[0].cajaOficina, 1085000);
+  assert.equal(server.state.sales[0].financierasDetalle, null);
+  assert.deepEqual(server.state.invoiceIds, []);
+  assert.equal(server.state.records[0].siigoInvoiceAttempt, 0);
+});
+
+test("un financiado mixto superior al tope descuenta el IVA de toda la venta sin emitir factura", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-18T17:00:00Z") });
+  const server = serverProbe();
+  server.state.regla = { tratamiento: "GRAVADO", porcentaje: 19, impuestoSiigoId: 7 };
+  server.state.billingEnabled = true;
+  server.state.inventory[0].costo = 785000;
+  const result = await server.approve({ ingreso1Base: 100000, ingreso2Base: 100000, tipoIngreso2: "TRANSFERENCIA",
+    financierasDetalle: [{ nombre: "PAYJOY", valor: 2800000 }], precioFinal: 3000000,
+    comision: 10000, salida: 5000, esIphone: true });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const [fiscal] = server.state.fiscales;
+  assert.deepEqual([fiscal.total, fiscal.neto, fiscal.iva, fiscal.utilidad], [3000000, 2521008.40, 478991.60, 1721008.40]);
+  assert.equal(fiscal.ajusteUtilidad, undefined);
+  assert.equal(fiscal.contado, false);
+  assert.equal(fiscal.comisionFinanciera, 0);
+  assert.equal(fiscal.facturacion.total, 2800000);
+  assert.equal(fiscal.facturacion.pendienteInicial.total, 200000);
+  assert.match(fiscal.pausaFacturacion, /2\.500\.000/);
+  assert.equal(server.state.sales[0].cajaOficina, 85000);
+  assert.deepEqual(server.state.invoiceIds, []);
+  assert.equal(server.state.records[0].siigoInvoiceAttempt, 0);
 });
 
 test("IVA en venta de varias financieras conserva el precio aprobado y separa caja, costo y comisión", async () => {

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { reglaVigente } from "@/lib/iva-server";
 import { fechaBogota } from "@/lib/iva";
+import { esIphoneParaUtilidad } from "@/lib/iva-utilidad-equipo";
 import { costoContableInventario } from "@/lib/iva-compras";
 import { getSessionUser } from "@/lib/auth";
 import {
@@ -260,6 +261,7 @@ export async function POST(req: Request) {
         color: true,
         costo: true,
         tipoProducto: true,
+        origen: true,
         sedeId: true,
         sede: { select: { nombre: true } },
         estadoActual: true,
@@ -321,6 +323,7 @@ export async function POST(req: Request) {
       ]);
       return NextResponse.json({
         regla, reglaServicio, costoContable, fecha,
+        esIphone: esIphoneParaUtilidad(itemActual),
         id: itemActual.id,
         imei: itemActual.imei,
         referencia: itemActual.referencia,

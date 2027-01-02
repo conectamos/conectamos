@@ -62,8 +62,13 @@ test("PostgreSQL local omite las pausadas antes del límite de lote, muestra el 
       "estadoVentaRegistro" text NOT NULL DEFAULT 'CONVERTIDO_EN_VENTA');
     CREATE TABLE "VentaFiscal" ("ventaId" int PRIMARY KEY, "registroId" int, total numeric, detalle jsonb);
     CREATE TABLE "ReversionFiscal" ("ventaId" int PRIMARY KEY);
+    CREATE TABLE "Venta" (id int PRIMARY KEY, "inventarioSedeId" int);
+    CREATE TABLE "InventarioSede" (id int PRIMARY KEY, referencia text, "tipoProducto" text, origen text);
+    INSERT INTO "Venta" SELECT i,i FROM generate_series(1,14) i;
+    INSERT INTO "InventarioSede" SELECT i,'SAMSUNG A37','TELEFONIA','PRINCIPAL' FROM generate_series(1,14) i;
+    UPDATE "InventarioSede" SET referencia='IPHONE13 128GB',origen='TRASLADO' WHERE id IN (12,14);
     INSERT INTO "RegistroVendedorVenta" (id, "ventaIdRelacionada", "siigoOmitidaPorPausa", "estadoFacturacion")
-      SELECT i,i,i=4,'PENDIENTE' FROM generate_series(1,10) i;
+      SELECT i,i,i=4,'PENDIENTE' FROM generate_series(1,14) i;
     UPDATE "RegistroVendedorVenta" SET "plataformaCredito" = ' contado claro ' WHERE id IN (3, 5);
     UPDATE "RegistroVendedorVenta" SET "estadoVentaRegistro" = 'ANULADA' WHERE id=9;
     UPDATE "RegistroVendedorVenta" SET "estadoVentaRegistro" = 'ELIMINANDO' WHERE id=10;
@@ -76,8 +81,13 @@ test("PostgreSQL local omite las pausadas antes del límite de lote, muestra el 
       (7,7,2100000,'{"pausaFacturacion":"Total superior a $2.000.000","contado":false,"lineas":[]}'),
       (8,8,2100000,'{"pausaFacturacion":null,"contado":false,"lineas":[]}'),
       (9,9,1700000,'{"pausaFacturacion":null,"contado":false,"lineas":[]}'),
-      (10,10,1700000,'{"pausaFacturacion":null,"contado":false,"lineas":[]}');
+      (10,10,1700000,'{"pausaFacturacion":null,"contado":false,"lineas":[]}'),
+      (11,11,1700000,'{"pausaFacturacion":"Venta de iPhone","contado":false,"lineas":[]}'),
+      (12,12,1700000,'{"ventaId":12,"registroId":12,"total":1700000,"contado":false,"lineas":[]}'),
+      (13,13,1700000,'{"ventaId":13,"registroId":13,"total":1700000,"esIphone":false,"contado":false,"lineas":[]}'),
+      (14,14,1700000,'{"ventaId":14,"registroId":14,"total":1700000,"esIphone":true,"contado":false,"lineas":[]}');
   `);
+  const historicos = (await db.query('SELECT "ventaId",detalle FROM "VentaFiscal" ORDER BY "ventaId"')).rows;
   const elegidas = [];
   const prisma = {
     $queryRaw: async (sql, ...values) => (await db.query(
@@ -85,7 +95,7 @@ test("PostgreSQL local omite las pausadas antes del límite de lote, muestra el 
     registroVendedorVenta: {
       findFirst: async ({where}) => ({id:where.id, ventaIdRelacionada:where.id}),
       findMany: async ({where}) => {
-        if (!where.id) return [{id:1}, {id:6}, {id:2}, {id:7}, {id:8}];
+        if (!where.id) return [{id:1}, {id:6}, {id:2}, {id:7}, {id:8}, {id:11}, {id:12}, {id:14}];
         elegidas.push(...where.id.in);
         return [];
       },
@@ -112,13 +122,19 @@ test("PostgreSQL local omite las pausadas antes del límite de lote, muestra el 
   assert.deepEqual(elegidas, [5]);
   elegidas.length = 0;
   await siigo.POST({json: async () => ({modo:"FACTURAR_PENDIENTES", limit:20})});
-  assert.deepEqual(elegidas, [5,8]);
+  assert.deepEqual(elegidas, [5,8,13]);
+  elegidas.length = 0;
+  await siigo.POST({json: async () => ({modo:"FACTURAR_PENDIENTES", limit:3})});
+  assert.deepEqual(elegidas, [5,8,13], "los iPhone legacy no consumen el límite del lote");
   const listado = await (await registros.GET()).json();
   assert.equal(listado.registros[0].pausaFacturacion, "Venta de contado");
   assert.equal(listado.registros[1].fiscal, null);
   assert.equal(listado.registros[2].pausaFacturacion, "Total superior a $2.500.000");
   assert.equal(listado.registros[3].pausaFacturacion, "Total superior a $2.000.000");
   assert.equal(listado.registros[4].pausaFacturacion, null);
+  assert.equal(listado.registros[5].pausaFacturacion, "Venta de iPhone");
+  assert.equal(listado.registros[6].pausaFacturacion, "Venta de iPhone");
+  assert.equal(listado.registros[7].pausaFacturacion, "Venta de iPhone");
   for (const id of [2,7]) {
     const asignar = await registros.PATCH({json: async () => ({id, numeroFactura:"QA1"})});
     assert.equal(asignar.status, 409);
@@ -127,4 +143,17 @@ test("PostgreSQL local omite las pausadas antes del límite de lote, muestra el 
   const intento = await registros.PATCH({json: async () => ({id: 1, numeroFactura: "QA1"})});
   assert.equal(intento.status, 409);
   assert.match((await intento.json()).error, /contado/);
+  const iphone = await registros.PATCH({json: async () => ({id:11, numeroFactura:"QA1"})});
+  assert.equal(iphone.status, 409);
+  assert.match((await iphone.json()).error, /iPhone/i);
+  for (const id of [12,14]) {
+    const asignar = await registros.PATCH({json: async () => ({id, numeroFactura:"QA1"})});
+    assert.equal(asignar.status, 409);
+    assert.match((await asignar.json()).error, /iPhone/i);
+    const emitir = await siigo.POST({json: async () => ({id})});
+    assert.equal(emitir.status, 409);
+    assert.match((await emitir.json()).error, /iPhone/i);
+  }
+  assert.deepEqual((await db.query('SELECT "ventaId",detalle FROM "VentaFiscal" ORDER BY "ventaId"')).rows, historicos,
+    "mostrar o bloquear una emisión pendiente no modifica el snapshot histórico");
 });

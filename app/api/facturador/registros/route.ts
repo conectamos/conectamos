@@ -3,6 +3,7 @@ import { getSessionUser } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import { auditarSiigo } from "@/lib/siigo-fiscal";
 import { motivoPausaVenta, type LineaFiscal, type VentaFiscal } from "@/lib/iva";
+import { completarIphoneVentasPendientes } from "@/lib/iva-pausa-emision";
 import {
   esRolAuditor,
   esRolAdministrativo,
@@ -226,15 +227,21 @@ export async function GET() {
       },
     });
 
-    const fiscales = await prisma.$queryRaw<(Pick<VentaFiscal, "registroId" | "pausaFacturacion" | "contado" | "total" | "facturacion"> &
+    const fiscales = await prisma.$queryRaw<(Pick<VentaFiscal, "ventaId" | "registroId" | "pausaFacturacion" | "contado" | "total" | "facturacion" | "esIphone"> &
       { lineas: LineaFiscal[]; plataformaCredito: string | null })[]>`
-      SELECT f."registroId", f."detalle"->'lineas' AS "lineas", f."detalle"->'facturacion' AS "facturacion",
+      SELECT f."ventaId", f."registroId", (f."detalle"->>'esIphone')::boolean AS "esIphone",
+             f."detalle"->'lineas' AS "lineas", f."detalle"->'facturacion' AS "facturacion",
              r."plataformaCredito", f.total::float8, (f."detalle"->>'contado')::boolean AS contado,
              f."detalle"->>'pausaFacturacion' AS "pausaFacturacion" FROM "VentaFiscal" f
       JOIN "RegistroVendedorVenta" r ON r."id" = f."registroId" AND f."ventaId" = r."ventaIdRelacionada"
       WHERE r."eliminadoEn" IS NULL
     `;
-    const porRegistro = new Map(fiscales.map((fila) => [
+    const idsPendientes = new Set(registros.filter(r => !r.numeroFactura && !r.siigoInvoiceId && !r.siigoCreditNoteId).map(r => r.id));
+    const pendientes = await completarIphoneVentasPendientes(prisma, fiscales.filter(fila => idsPendientes.has(fila.registroId)));
+    const porVenta = new Map(pendientes.map(fila => [fila.ventaId, fila]));
+    const porRegistro = new Map(fiscales.map(original => {
+      const fila = porVenta.get(original.ventaId) ?? original;
+      return [
       fila.registroId, {
         pausaFacturacion: motivoPausaVenta(fila, fila.plataformaCredito),
         facturacion: fila.facturacion ? {
@@ -245,7 +252,8 @@ export async function GET() {
           porcentaje: regla.porcentaje, tratamiento: regla.tratamiento, descripcion, base, iva, total, descuento,
         })),
       },
-    ]));
+      ] as const;
+    }));
     return NextResponse.json({
       ok: true,
       registros: registros.map((r) => {
@@ -341,8 +349,9 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "Los documentos e intentos de emisión se conservan para conciliación." }, { status: 409 });
     }
     const fiscal = registroConvertido
-      ? (await prisma.$queryRaw<Pick<VentaFiscal, "ventaId" | "pausaFacturacion" | "contado" | "total">[]>`
+      ? (await prisma.$queryRaw<Pick<VentaFiscal, "ventaId" | "pausaFacturacion" | "contado" | "total" | "esIphone">[]>`
           SELECT "ventaId", "total"::float8, ("detalle"->>'contado')::boolean AS contado,
+                 ("detalle"->>'esIphone')::boolean AS "esIphone",
                  "detalle"->>'pausaFacturacion' AS "pausaFacturacion"
           FROM "VentaFiscal" WHERE "registroId" = ${id} AND "ventaId" = ${existente.ventaIdRelacionada}
         `)[0]
@@ -350,7 +359,8 @@ export async function PATCH(req: Request) {
     if (registroConvertido && !fiscal) {
       return NextResponse.json({ error: "El registro histórico es de solo lectura." }, { status: 409 });
     }
-    const motivo = fiscal && motivoPausaVenta(fiscal, existente.plataformaCredito);
+    const [pendiente] = fiscal ? await completarIphoneVentasPendientes(prisma, [fiscal]) : [];
+    const motivo = pendiente && motivoPausaVenta(pendiente, existente.plataformaCredito);
     if (numeroFactura && motivo) {
       return NextResponse.json({ error: "Factura en pausa. " + motivo + "." }, { status: 409 });
     }
