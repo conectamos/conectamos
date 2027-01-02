@@ -288,9 +288,9 @@ test("CIERRE queda fuera del menú y del catálogo de supervisores, incluso con 
   }
 });
 
-test("IVA y utilidad se ofrece una vez por menú a administración y auditoría sin un perfil restringido", async () => {
+test("IVA y utilidad se ofrece una vez por menú solo al administrador central", async () => {
   for (const [rolNombre, perfilTipo, permitido] of [
-    ["ADMIN", "ADMINISTRADOR", true], ["AUDITOR", "AUDITOR", true],
+    ["ADMIN", "ADMINISTRADOR", true], ["AUDITOR", "AUDITOR", false], ["AUDITOR", null, false],
     ["ADMIN", "SUPERVISOR_TIENDA", false], ["AUDITOR", "SUPERVISOR_TIENDA", false],
     ["CAJA", "OPERATIVO", false],
   ]) {

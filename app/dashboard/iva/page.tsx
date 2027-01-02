@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth";
-import { esAdministradorCentral, puedeAccederCierre, puedeConsultarIva } from "@/lib/access-control";
+import { esAdministradorCentral, puedeAccederCierre } from "@/lib/access-control";
 import { consultarPanelIva } from "@/lib/iva-dashboard";
 import { DashboardSidebar, type NavigationItem } from "../_components/operations-dashboard";
 import DashboardIcon, { type DashboardIconName } from "../_components/dashboard-icon";
@@ -46,7 +46,7 @@ export default async function PanelIva({ searchParams }: {
 }) {
   const user = await getSessionUser();
   if (!user) redirect("/");
-  if (!puedeConsultarIva(user)) redirect("/dashboard");
+  if (!esAdministradorCentral(user)) redirect("/dashboard");
   const filtros = await searchParams;
   const vista = await consultarPanelIva(user, filtros).catch((error: unknown) => {
     console.error("Error consultando el panel fiscal", error);
@@ -79,6 +79,8 @@ export default async function PanelIva({ searchParams }: {
       : documentosDelMes ? numero.format(documentosDelMes) + (documentosDelMes === 1 ? " documento este mes" : " documentos este mes")
         : "Sin documentos este mes";
   const mesSinActividad = !hayVentas && !r.compras && !r.sinDesglose && !r.lotesStand;
+  const saldoAcumulado = Number(r.saldoAcumulado);
+  const fechaCorte = r.fechaCorte.split("-").reverse().join("/");
   return <div className={styles.pagina}>
     <DashboardSidebar items={navegacion} activeHref="/dashboard/iva" coverageLabel={cobertura}
       includeCierre={puedeAccederCierre(user)} panelLabel="Panel administrativo" footerMode="logout" />
@@ -109,18 +111,21 @@ export default async function PanelIva({ searchParams }: {
         </form>
       </header>
 
-      <dl className={styles.resumen} aria-label="Resumen fiscal del mes consultado">
-        <Indicador principal etiqueta={Number(r.saldo) < 0 && !sinCobertura ? "Saldo estimado a favor del mes" : "IVA del mes antes de pagos"}
-          valor={sinCobertura ? "Sin desglose" : moneda.format(Math.abs(Number(r.saldo)))} icono="wallet" />
-        <Indicador principal etiqueta="Utilidad del mes" valor={valorVenta(r.utilidad)} icono="coins" />
+      <dl className={styles.resumen} aria-label="IVA acumulado y utilidad del mes consultado">
+        <Indicador principal etiqueta={saldoAcumulado < 0 ? "Saldo a favor de reserva" : "IVA POR PAGAR"}
+          valor={Number.isFinite(saldoAcumulado) ? moneda.format(Math.abs(saldoAcumulado)) : "No disponible"} icono="wallet" />
+        <Indicador principal etiqueta="Utilidad del mes" valor={moneda.format(Number(r.utilidad))} icono="coins" />
         <Indicador principal etiqueta="Margen sobre ventas netas" icono="pie"
           valor={r.margen === null ? "No aplica" : Number(r.margen).toLocaleString("es-CO") + " %"} />
       </dl>
+      <p className={styles.nota}>Reserva operativa acumulada al {fechaCorte}, después de los abonos a cartera.
+        La utilidad y el margen corresponden a todas las ventas del mes.</p>
 
       {(r.sinDesglose > 0 || r.lotesStand > 0) && <div className={styles.alertas}>
         {r.sinDesglose > 0 && <p className={styles.aviso} role="status">
-          <strong>Cobertura parcial.</strong> Este resumen omite {r.sinDesglose} {r.sinDesglose === 1 ? "venta" : "ventas"} sin desglose fiscal.
-          Se conservan los importes históricos en los reportes originales.
+          <strong>Cobertura parcial.</strong> Hay {r.sinDesglose} {r.sinDesglose === 1 ? "venta" : "ventas"} sin desglose fiscal.
+          La utilidad incluye el importe histórico guardado. Sus impuestos y valores fiscales no se reconstruyen.
+          Se conservan los registros originales.
         </p>}
         {r.lotesStand > 0 && <p className={styles.aviso} role="status">
           <strong>IVA parcial.</strong> Hay {r.lotesStand} {r.lotesStand === 1 ? "lote fiscal de stand" : "lotes fiscales de stands"} por conciliar en el resultado minorista de este período.
@@ -133,21 +138,29 @@ export default async function PanelIva({ searchParams }: {
           <h2 className={styles.panelTitle} id="resultado-mes"><DashboardIcon name="document" />Resultado del mes</h2>
           <div className={styles.panelBody}>
             <dl className={styles.filas}>
-              <Fila etiqueta="Ventas con IVA" valor={valorVenta(r.total)} />
-              <Fila etiqueta="Ventas netas sin IVA" valor={valorVenta(r.neto)} />
-              <Fila etiqueta="IVA generado" valor={valorVenta(r.generado)} />
+              <Fila etiqueta="Ventas totales" valor={valorVenta(r.total)} />
+              <Fila etiqueta="Ventas netas operativas" valor={valorVenta(r.neto)} />
+              <Fila etiqueta="IVA generado operativo" valor={valorVenta(r.generado)} />
               <Fila etiqueta="IVA descontable en compras" valor={moneda.format(Number(r.descontable))} />
+              <Fila etiqueta="Saldo neto del mes antes de pagos" valor={moneda.format(Number(r.saldo))} />
             </dl>
             {mesSinActividad
               ? <p className={styles.nota} role="status">Sin ventas minoristas ni compras registradas para este mes y cobertura.</p>
-              : <p className={styles.nota}>{r.ventas} ventas · {r.reversiones} reversiones · {r.compras} compras documentadas</p>}
+              : <p className={styles.nota}>{r.ventas} ventas con desglose · {r.reversiones} reversiones · {r.compras} compras documentadas</p>}
             <details className={styles.calculo}>
               <summary>Cómo se calcula <DashboardIcon name="chevron" className={styles.seccionChevron} /></summary>
-              <p>El saldo estima la diferencia entre IVA generado y descontable de las operaciones registradas.
-                Las reversiones se restan en su fecha. El descontable se asigna al lugar de compra, incluso si el equipo se trasladó.
-                El panel financiero aplica la reserva operativa que excluye contado e iPhone y descuenta los pagos registrados en cartera.</p>
-              <p>La utilidad real incluye las notas crédito confirmadas según su fecha de emisión. Descuenta el costo contable, las comisiones y los gastos registrados en cada venta.
+              <p>La reserva operativa acumula el IVA de las ventas financiadas elegibles, las reversiones, las compras descontables y los abonos a cartera hasta el corte.
+                Excluye el IVA de ventas de contado y equipos iPhone, con el mismo criterio del panel financiero.
+                El descontable se asigna al lugar de compra, incluso si el equipo se trasladó.</p>
+              <p>La utilidad y el margen incluyen todas las ventas del mes. Las reversiones se reconocen en su fecha.
+                La utilidad descuenta el costo contable, las comisiones y los gastos registrados en cada venta.
                 Si falta el desglose de compra, se conserva el costo histórico completo.</p>
+              <dl className={styles.filas} aria-label="Detalle fiscal completo del mes">
+                <Fila etiqueta="IVA fiscal causado completo" valor={valorVenta(r.generadoFiscal)} />
+                <Fila etiqueta="Ventas netas fiscales" valor={valorVenta(r.netoFiscal)} />
+                <Fila etiqueta="Subtotal fiscal del mes antes de pagos" valor={moneda.format(Number(r.saldoFiscal))} />
+              </dl>
+              <p className={styles.nota}>Abonos de IVA a cartera · {moneda.format(Number(r.abonosMes))} en el mes · {moneda.format(Number(r.abonosAcumulados))} acumulados al corte.</p>
             </details>
           </div>
         </section>
@@ -168,7 +181,7 @@ export default async function PanelIva({ searchParams }: {
         </section>
       </div>
 
-      {(vista.seleccion !== "central" || esAdministradorCentral(user)) && <div className={styles.desplegables}>
+      <div className={styles.desplegables}>
         {vista.seleccion !== "central" && <details className={styles.seccionDesplegable}>
           <summary className={styles.seccionSummary}>
             <span className={styles.seccionLabel}><DashboardIcon name="catalog" />Bolsa IVA</span>
@@ -194,14 +207,14 @@ export default async function PanelIva({ searchParams }: {
               </>}
           </div>
         </details>}
-        {esAdministradorCentral(user) && <details className={styles.seccionDesplegable}>
+        <details className={styles.seccionDesplegable}>
           <summary className={styles.seccionSummary}>
             <span className={styles.seccionLabel}><DashboardIcon name="settings" />Reglas de IVA</span>
             <DashboardIcon name="chevron" className={styles.seccionChevron} />
           </summary>
           <div className={styles.seccionBody}><ReglasIva /></div>
-        </details>}
-      </div>}
+        </details>
+      </div>
     </main>
   </div>;
 }

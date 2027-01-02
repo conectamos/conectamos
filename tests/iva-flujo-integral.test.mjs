@@ -157,6 +157,8 @@ async function recorrer(t, {
     assert.equal(registro.numeroFactura,null);
   }
   const {resumen,bolsa} = await consultar();
+  const ivaOperativo = fiscal.contado || fiscal.esIphone ? 0 : iva;
+  const netoOperativo = Number((total-ivaOperativo).toFixed(2));
   if (compraEsperada) assert.equal(Number(resumen.saldo),compraEsperada.saldo);
   const porSede = await consultar(String(sede.id)), central = await consultar("central");
   if (perfil.nombre === "Stand Solutions") {
@@ -167,10 +169,13 @@ async function recorrer(t, {
   }
   for (const p of [resumen,porSede.resumen]) {
     assert.deepEqual([p.ventas,p.sinDesglose,p.conIva,p.sinIva,Number(p.total),Number(p.neto),Number(p.generado),
-      Number(p.utilidad),Number(p.margen)],[1,0,0,0,total,base,iva,utilidad,Number((100*utilidad/base).toFixed(2))]);
+      Number(p.utilidad),Number(p.margen)],[1,0,0,0,total,netoOperativo,ivaOperativo,utilidad,Number((100*utilidad/netoOperativo).toFixed(2))]);
+    assert.deepEqual([Number(p.netoFiscal), Number(p.generadoFiscal)], [base, iva]);
   }
   assert.deepEqual([Number(resumen.descontable),Number(central.resumen.descontable),Number(porSede.resumen.descontable),
-    Number(resumen.saldo)],[descontable,descontable,0,Number((iva-descontable).toFixed(2))]);
+    Number(resumen.saldo)],[descontable,descontable,0,Number((ivaOperativo-descontable).toFixed(2))]);
+  assert.equal(Number(resumen.saldoFiscal),Number((iva-descontable).toFixed(2)));
+  assert.equal(Number(resumen.saldoAcumulado),Number((ivaOperativo-descontable).toFixed(2)));
   assert.deepEqual([bolsa.facturas,Number(bolsa.mes),Number(porSede.bolsa.mes)],
     [Number(emitir),emitir ? ivaFactura:0,emitir ? ivaFactura:0]);
   const {arqueo,diario,mensual} = await comprobarCierreIva({

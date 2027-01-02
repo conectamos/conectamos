@@ -34,12 +34,13 @@ function Metric({ icon, label, children }: { icon: DashboardIconName; label: str
   </div>;
 }
 
-function BalanceRows({ title, icon, rows }: { title: string; icon: DashboardIconName; rows: { label: string; value: number }[] }) {
+function BalanceRows({ title, icon, rows, note }: { title: string; icon: DashboardIconName; rows: { label: string; value: number }[]; note?: ReactNode }) {
   return <section className={styles.balancePanel}>
     <h2><DashboardIcon name={icon} className={styles.panelIcon} />{title}</h2>
     <dl className={styles.balanceRows}>
       {rows.map((row) => <div className={styles.balanceRow} key={row.label}><dt>{row.label}</dt><dd><Money value={row.value} /></dd></div>)}
     </dl>
+    {note}
   </section>;
 }
 
@@ -128,7 +129,7 @@ export default function ReportsDashboard({ view, includeCierre = false }: { view
             <div>
               <h3>Resultado neto</h3>
               <p><Money value={totales.resultadoNeto} /></p>
-              <small className="block text-xs leading-4 text-slate-200">Antes de liquidar el IVA</small>
+              <small className="block text-xs leading-4 text-slate-200">{financiero.ivaEstimadoPorPagar === undefined ? "Antes de liquidar el IVA" : "Incluye la reserva operativa de IVA"}</small>
             </div>
           </div>
           <div className={styles.balanceTotal}>
@@ -154,7 +155,12 @@ export default function ReportsDashboard({ view, includeCierre = false }: { view
             { label: "Equipos pendientes", value: financiero.valorPendiente },
             { label: "Garantías", value: financiero.valorGarantia },
             { label: "Gasto de cartera", value: financiero.totalGastosCartera },
-          ]} />
+            ...(financiero.ivaEstimadoPorPagar === undefined ? [] : [
+              { label: "IVA POR PAGAR", value: financiero.ivaEstimadoPorPagar },
+            ]),
+          ]} note={Number(financiero.ivaSaldoAFavor ?? 0) > 0 &&
+            <p className="mt-3 text-xs text-slate-600">Saldo a favor de la reserva de IVA <Money value={Number(financiero.ivaSaldoAFavor)} /> · valor informativo</p>
+          } />
         </div>
 
         <ReportsRankingPanel key={`${consulta.period}:${consulta.sedeId}`} periodLabel={consulta.periodLabel} cobertura={consulta.cobertura} rankings={rankings} />

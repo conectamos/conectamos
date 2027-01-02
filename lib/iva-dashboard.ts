@@ -1,4 +1,4 @@
-import { puedeConsultarIva } from "@/lib/access-control";
+import { esAdministradorCentral } from "@/lib/access-control";
 import prisma from "@/lib/prisma";
 import { ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
 import { getBogotaMonthRangeFromInput, getCurrentBogotaMonthRange } from "@/lib/ventas-utils";
@@ -13,11 +13,11 @@ export type BolsaIva = {
 // Solo documentos aceptados. Una nota resta en su fecha, sin alterar el mes
 // original de la factura. Ni los cobros ni la fecha de la venta intervienen.
 export async function consultarBolsaIva(
-  user: Parameters<typeof puedeConsultarIva>[0],
+  user: Parameters<typeof esAdministradorCentral>[0],
   periodo: ReturnType<typeof getCurrentBogotaMonthRange>,
   sedeId: number | null,
 ) {
-  if (!puedeConsultarIva(user)) throw new Error("Acceso restringido");
+  if (!esAdministradorCentral(user)) throw new Error("Acceso restringido");
   const [bolsa] = await prisma.$queryRaw<BolsaIva[]>`
     WITH documentos AS (
       SELECT fecha, tipo, iva, "loteId" IS NOT NULL AS stand,
@@ -44,20 +44,22 @@ export async function consultarBolsaIva(
   return bolsa;
 }
 
-type ResumenFiscal = {
+export type ResumenFiscal = {
   ventas: number; reversiones: number; sinDesglose: number; lotesStand: number;
   total: string; neto: string; generado: string; utilidad: string; margen: string | null;
   compras: number; descontable: string; saldo: string;
+  generadoFiscal: string; netoFiscal: string; saldoFiscal: string;
+  saldoAcumulado: string; abonosAcumulados: string; abonosMes: string; fechaCorte: string;
   conIva: number; sinIva: number; sinInformacion: number; ubicacionMultiple: number;
 };
 
 // Única lectura para que ventas, devoluciones y compras compartan el mismo corte.
 // La sede de compra permanece fija. La existencia se atribuye a su ubicación actual.
 export async function consultarPanelIva(
-  user: Parameters<typeof puedeConsultarIva>[0],
+  user: Parameters<typeof esAdministradorCentral>[0],
   filtros: Filtros = {},
 ) {
-  if (!puedeConsultarIva(user)) throw new Error("Acceso restringido");
+  if (!esAdministradorCentral(user)) throw new Error("Acceso restringido");
   const periodo = filtros.period === undefined
     ? getCurrentBogotaMonthRange()
     : getBogotaMonthRangeFromInput(filtros.period);
@@ -79,32 +81,45 @@ export async function consultarPanelIva(
   const [resumen] = await prisma.$queryRaw<ResumenFiscal[]>`
     WITH p AS (
       SELECT ${periodo.key + "-01"}::date AS desde, ${periodo.end.toISOString().slice(0, 10)}::date AS hasta,
-             ${sedeId}::integer AS sede
+             ${sedeId}::integer AS sede,
+             least(${periodo.end.toISOString().slice(0, 10)}::date - 1,
+               (CURRENT_TIMESTAMP AT TIME ZONE 'America/Bogota')::date) AS corte
     ), operaciones AS (
       SELECT f.total, f.neto, f.iva, f.utilidad, false AS reversion
       FROM "VentaFiscal" f CROSS JOIN p
-      WHERE f.fecha >= p.desde AND f.fecha < p.hasta AND (p.sede IS NULL OR f."sedeId" = p.sede)
+      WHERE f.fecha >= p.desde AND f.fecha <= p.corte AND (p.sede IS NULL OR f."sedeId" = p.sede)
       UNION ALL
       SELECT -f.total, -f.neto, -f.iva, -f.utilidad, true
       FROM "ReversionFiscal" r JOIN "VentaFiscal" f ON f."ventaId" = r."ventaId" CROSS JOIN p
-      WHERE r.fecha >= p.desde AND r.fecha < p.hasta AND (p.sede IS NULL OR f."sedeId" = p.sede)
+      WHERE r.fecha >= p.desde AND r.fecha <= p.corte AND (p.sede IS NULL OR f."sedeId" = p.sede)
     ), ventas AS (
       SELECT (count(*) FILTER (WHERE NOT reversion))::int AS ventas,
              (count(*) FILTER (WHERE reversion))::int AS reversiones,
              coalesce(sum(total),0) AS total, coalesce(sum(neto),0) AS neto,
-             coalesce(sum(iva),0) AS generado, coalesce(sum(utilidad),0) AS utilidad,
-             CASE WHEN sum(neto) > 0 THEN round(100 * sum(utilidad) / sum(neto),2) END AS margen
+             coalesce(sum(iva),0) AS generado, coalesce(sum(utilidad),0) AS utilidad
       FROM operaciones
+    ), operativas AS (
+      SELECT coalesce(sum(m.valor) FILTER (WHERE m.tipo IN ('VENTA','REVERSION')),0) AS generado,
+             coalesce(-sum(m.valor) FILTER (WHERE m.tipo = 'ABONO'),0) AS abonos
+      FROM "IvaMovimientosReservaOperativa" m CROSS JOIN p
+      WHERE m.fecha >= p.desde AND m.fecha <= p.corte
+        AND (p.sede IS NULL OR coalesce(m."sedeId",0) = p.sede)
+    ), acumulado AS (
+      SELECT coalesce(sum(m.valor),0) AS saldo,
+             coalesce(-sum(m.valor) FILTER (WHERE m.tipo = 'ABONO'),0) AS abonos
+      FROM "IvaMovimientosReservaOperativa" m CROSS JOIN p
+      WHERE m.fecha <= p.corte AND (p.sede IS NULL OR coalesce(m."sedeId",0) = p.sede)
     ), anteriores AS (
-      SELECT count(*)::int AS faltantes FROM "Venta" v CROSS JOIN p
+      SELECT count(*)::int AS faltantes, coalesce(sum(v.utilidad),0) AS utilidad FROM "Venta" v CROSS JOIN p
       WHERE v.fecha >= ${periodo.start.toISOString()}::timestamptz AT TIME ZONE 'UTC'
         AND v.fecha < ${periodo.end.toISOString()}::timestamptz AT TIME ZONE 'UTC'
+        AND v.fecha < ((p.corte + 1)::timestamp AT TIME ZONE 'America/Bogota') AT TIME ZONE 'UTC'
         AND (p.sede IS NULL OR v."sedeId" = p.sede)
         AND NOT EXISTS (SELECT 1 FROM "VentaFiscal" f WHERE f."ventaId" = v.id)
     ), compras AS (
       SELECT count(*)::int AS compras, coalesce(sum(c."ivaDescontable"),0) AS descontable
       FROM "IvaCompra" c CROSS JOIN p
-      WHERE c."fechaAdquisicion" >= p.desde AND c."fechaAdquisicion" < p.hasta
+      WHERE c."fechaAdquisicion" >= p.desde AND c."fechaAdquisicion" <= p.corte
         AND (p.sede IS NULL OR coalesce(c."sedeId",0) = p.sede)
     ), lotes AS (
       -- Las facturas de stands no se suman a la venta minorista. Se señala
@@ -115,9 +130,9 @@ export async function consultarPanelIva(
       WHERE (p.sede IS NULL OR f."sedeId" = p.sede) AND (
         coalesce((f."siigoInvoiceCreatedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Bogota')::date,
                  (l.detalle->>'fecha')::date, (l."creadoEn" AT TIME ZONE 'America/Bogota')::date)
-          BETWEEN p.desde AND p.hasta - 1
+          BETWEEN p.desde AND p.corte
         OR (f."siigoCreditNoteCreatedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Bogota')::date
-          BETWEEN p.desde AND p.hasta - 1
+          BETWEEN p.desde AND p.corte
       )
     ), ubicaciones AS (
       SELECT s."ivaCompraId", s."sedeId" AS sede, s.id,
@@ -145,10 +160,17 @@ export async function consultarPanelIva(
       FROM existencias i LEFT JOIN "IvaCompra" c ON c.id = i."ivaCompraId" CROSS JOIN p
       WHERE p.sede IS NULL OR i.sede = p.sede
     )
-    SELECT v.ventas, v.reversiones, a.faltantes AS "sinDesglose", v.total::text, v.neto::text,
-           v.generado::text, v.utilidad::text, v.margen::text, c.compras, c.descontable::text,
-           (v.generado - c.descontable)::text AS saldo, l.cantidad AS "lotesStand", i.*
+    SELECT v.ventas, v.reversiones, a.faltantes AS "sinDesglose", v.total::text,
+           (v.total - o.generado)::text AS neto, o.generado::text, (v.utilidad + a.utilidad)::text AS utilidad,
+           CASE WHEN a.faltantes = 0 AND v.total - o.generado > 0
+             THEN round(100 * v.utilidad / (v.total - o.generado),2) END::text AS margen,
+           v.generado::text AS "generadoFiscal", v.neto::text AS "netoFiscal",
+           (v.generado - c.descontable)::text AS "saldoFiscal", c.compras, c.descontable::text,
+           (o.generado - c.descontable)::text AS saldo, ac.saldo::text AS "saldoAcumulado",
+           ac.abonos::text AS "abonosAcumulados", o.abonos::text AS "abonosMes",
+           to_char(p.corte,'YYYY-MM-DD') AS "fechaCorte", l.cantidad AS "lotesStand", i.*
     FROM ventas v CROSS JOIN anteriores a CROSS JOIN compras c CROSS JOIN inventario i CROSS JOIN lotes l
+      CROSS JOIN operativas o CROSS JOIN acumulado ac CROSS JOIN p
   `;
   if (!resumen) throw new Error("La consulta fiscal no devolvió datos");
   const bolsa = central ? null : await consultarBolsaIva(user, periodo, sedeId).catch((error: unknown) => {

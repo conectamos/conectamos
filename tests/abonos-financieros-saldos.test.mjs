@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PGlite } from "@electric-sql/pglite";
 import { modules } from "./invoice-payments-test-helpers.mjs";
 
 const beforeCut = new Date("2026-12-20T15:00:00Z");
@@ -83,7 +84,7 @@ function fixture({ esAdmin = true, sedeId = 1, abonos = [] } = {}) {
     }];
   }));
   prisma.$queryRaw = async sql => {
-    assert.match(sql.join("?"), /FROM "IvaSaldoAcumulado"/);
+    assert.match(sql.join("?"), /FROM "Iva(?:SaldoAcumulado|MovimientosReservaOperativa)"/);
     return [{ ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 0, valorBodega: 0, totalGastosCartera: 0 }];
   };
   const loader = modules(prisma, { mocks: {
@@ -105,8 +106,62 @@ function fixture({ esAdmin = true, sedeId = 1, abonos = [] } = {}) {
     return (await response.json()).resumen;
   };
   const report = (sede, fechaCorte) => dashboard.getFinancialDashboardSummary({ sedeId: sede, fechaCorte });
-  return { state, calls, live, report, totals: dashboard.calcularTotalesFinancieros };
+  return { state, calls, live, report, totals: dashboard.calcularTotalesFinancieros, prisma, dashboard };
 }
+
+test("Reportes conserva el IVA del corte Bogotá y concilia cartera, inventario y saldo con el panel", async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  const h = fixture();
+  h.state.inventarioSede.push({
+    id: 1, sedeId: 1, imei: "abc", costo: 1190, estadoActual: "BODEGA", estadoFinanciero: "DEUDA", createdAt: beforeCut,
+  });
+  await db.exec(`
+    SET TIME ZONE 'Pacific/Kiritimati';
+    CREATE TABLE "IvaMovimientosReservaOperativa" ("sedeId" int, fecha date, valor numeric);
+    INSERT INTO "IvaMovimientosReservaOperativa" VALUES
+      (1,'2027-01-31',700), (1,'2027-01-31',-190), (1,'2027-01-31',-100),
+      (1,'2027-02-01',50), (2,'2027-01-31',-75), (NULL,'2027-01-30',-10), (1,'2027-02-15',99999);
+    CREATE VIEW "IvaSaldoAcumulado" AS SELECT "sedeId", sum(valor) AS saldo
+      FROM "IvaMovimientosReservaOperativa" WHERE fecha < '2027-02-15' GROUP BY 1;
+    CREATE TABLE "GastoCartera" (id int, "sedeId" int, valor float8, "createdAt" timestamp);
+    INSERT INTO "GastoCartera" VALUES
+      (1,1,100,'2027-02-01 05:00:01'), (2,1,40,'2027-02-01 04:59:59'), (3,1,50,'2027-02-01 05:00:00');
+    CREATE TABLE "IvaPagoCartera" ("pagoId" int, "gastoId" int);
+    INSERT INTO "IvaPagoCartera" VALUES (1,1);
+    CREATE TABLE "IvaPago" (id int, fecha date);
+    INSERT INTO "IvaPago" VALUES (1,'2027-01-31');
+    CREATE TABLE "InventarioSede" (id int, "sedeId" int, imei text, "ivaCompraId" int, costo float8, "estadoActual" text);
+    INSERT INTO "InventarioSede" VALUES (1,1,'abc',1,1190,'BODEGA');
+    CREATE TABLE "IvaCompra" (id int, imei text, total numeric, "ivaDescontable" numeric, "costoContable" numeric, "fechaAdquisicion" date);
+    INSERT INTO "IvaCompra" VALUES (1,'abc',1190,190,1000,'2027-01-31');
+  `);
+  h.prisma.$queryRaw = async (partes, ...valores) => {
+    const sql = partes.reduce((q, parte, i) => q + (i ? "$" + i : "") + parte, "");
+    return (await db.query(sql.replaceAll("CURRENT_TIMESTAMP", "timestamptz '2027-02-15 04:59:59+00'"), valores)).rows;
+  };
+  const enero = new Date("2027-02-01T05:00:00Z");
+  const febrero = new Date("2027-03-01T05:00:00Z");
+  const capturado = await h.dashboard.getFinancialDashboardSummary({ fechaCorte: enero, capture: h.prisma });
+  assert.equal(capturado.ivaEstimadoPorPagar, 325);
+  assert.equal(capturado.ivaSaldoAFavor, 0);
+  assert.equal(capturado.totalGastosCartera, 140);
+  assert.equal(capturado.valorBodega, 1000);
+  assert.equal(capturado.deudaEquipos, 1190);
+  assert.equal(h.totals(capturado).pasivos, 1190 + 140 + 325);
+  assert.equal(h.totals(capturado).resultadoNeto, h.totals(capturado).activos - 1655);
+  const congelado = JSON.stringify(capturado);
+  const credito = await h.report(2, enero);
+  assert.equal(credito.ivaSaldoAFavor, 75);
+  assert.equal(credito.ivaEstimadoPorPagar, 0);
+  assert.equal(h.totals(credito).pasivos, 0);
+  assert.equal((await h.report(1, enero)).ivaEstimadoPorPagar, 410);
+  for (const sede of [1, 2, undefined]) assert.deepEqual(await h.report(sede, febrero), await h.live(sede));
+  assert.equal((await h.report(undefined, febrero)).ivaEstimadoPorPagar, 375);
+  assert.deepEqual(h.dashboard.normalizeFinancialSummary(JSON.parse(congelado)), capturado);
+  const previo = h.dashboard.normalizeFinancialSummary(await h.report(undefined, cutoff));
+  assert.ok(!("ivaEstimadoPorPagar" in previo) && !("ivaSaldoAFavor" in previo));
+});
 
 test("cada abono de financiera disminuye el saldo de su entidad y aumenta sólo el destino seleccionado", async () => {
   const history = [
@@ -122,7 +177,7 @@ test("cada abono de financiera disminuye el saldo de su entidad y aumenta sólo 
   const initial = fixture();
   for (const sedeId of [1, 2, 3, undefined]) {
     const live = await h.live(sedeId);
-    assert.deepEqual({ ...await h.report(sedeId), ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 0 }, live);
+    assert.deepEqual(await h.report(sedeId), live);
     // Los abonos trasladan valor entre activos sin duplicar ni omitir contrapartidas.
     assert.equal(h.totals(live).activos, initial.totals(await initial.live(sedeId)).activos);
   }

@@ -12,7 +12,6 @@ import { puedeVerPayJoy } from "@/lib/payjoy-access";
 import prisma from "@/lib/prisma";
 import {
   esAdministradorCentral,
-  puedeConsultarIva,
   esRolAuditor,
   esPerfilAuditor,
   normalizarPerfilTipo,
@@ -813,7 +812,7 @@ export default async function DashboardPage({
     !esPerfilVentas &&
     !esFacturador &&
     (!esSedeSoloInventario || esStandSoloInventario);
-  const puedeVerIva = puedeConsultarIva(session);
+  const puedeVerIva = esAdministradorCentral(session);
   const resultadosDashboard = mostrarDashboardOperativo
     ? await Promise.allSettled([
         esStandSoloInventario
@@ -1130,7 +1129,7 @@ export default async function DashboardPage({
         { href: "/caja/gestion", label: "Ingresos / Gastos", tone: "secondary" },
         { href: "/caja/arqueo", label: "Arqueo", tone: "secondary" },
         { href: "/dashboard/financiero", label: "Panel financiero", tone: "secondary" },
-        ...(puedeConsultarIva(session)
+        ...(esAdministradorCentral(session)
           ? ([{ href: "/dashboard/iva", label: "IVA y utilidad", tone: "secondary" }] as ModuleAction[])
           : []),
         {

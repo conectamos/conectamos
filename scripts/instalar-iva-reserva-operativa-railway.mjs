@@ -5,7 +5,7 @@ import { esDestinoPagosIva } from "./instalar-iva-pagos-railway.mjs";
 
 const marca = "iva.reserva.operativa.v1";
 
-async function corte(db) {
+export async function corteReservaIva(db) {
   const { rows } = await db.query(`SELECT
     (SELECT count(*) FROM "Venta") AS ventas,
     (SELECT sum(utilidad) FROM "Venta") AS utilidad,
@@ -26,10 +26,17 @@ async function corte(db) {
   return JSON.stringify(rows[0]);
 }
 
-async function validarVista(db) {
-  const { rows: [vista] } = await db.query(`SELECT pg_get_viewdef('"IvaSaldoAcumulado"'::regclass, true) AS definicion`);
-  if (!vista?.definicion || !["contado", "esIphone", "IvaPagoCartera", "IvaCompra", "ReversionFiscal"]
-    .every(campo => vista.definicion.includes(campo))) {
+export async function validarVistaReservaIva(db, exigirMensual = false) {
+  const { rows: [vista] } = await db.query(`SELECT
+    pg_get_viewdef('"IvaSaldoAcumulado"'::regclass, true) AS definicion,
+    pg_get_viewdef(to_regclass('public."IvaVentaReservaOperativa"'), true) AS ventas,
+    pg_get_viewdef(to_regclass('public."IvaMovimientosReservaOperativa"'), true) AS movimientos`);
+  const esMensual = vista?.definicion?.includes("IvaMovimientosReservaOperativa") &&
+    vista?.ventas && vista?.movimientos && ["contado", "esIphone"].every(campo => vista.ventas.includes(campo)) &&
+    ["IvaVentaReservaOperativa", "IvaPagoCartera", "IvaCompra", "ReversionFiscal"].every(campo => vista.movimientos.includes(campo));
+  const esOriginal = vista?.definicion && ["contado", "esIphone", "IvaPagoCartera", "IvaCompra", "ReversionFiscal"]
+    .every(campo => vista.definicion.includes(campo));
+  if (!(esMensual || (!exigirMensual && esOriginal))) {
     throw new Error("La vista de reserva operativa de IVA requiere revisión.");
   }
   await db.query('SELECT "sedeId", saldo FROM "IvaSaldoAcumulado" LIMIT 1');
@@ -48,14 +55,14 @@ export async function instalarReservaOperativaIva(db, revision) {
       'SELECT valor FROM "ConfiguracionSistema" WHERE clave=$1 FOR UPDATE', [marca]);
     if (previo) {
       if (previo.valor?.version !== 1) throw new Error("La marca de la reserva de IVA requiere revisión.");
-      await validarVista(db);
+      await validarVistaReservaIva(db);
       await db.query("COMMIT");
       return { estado: "ya_instalado" };
     }
-    const antes = await corte(db);
+    const antes = await corteReservaIva(db);
     await db.query(readFileSync(new URL("apply-iva-reserva-operativa.sql", import.meta.url), "utf8"));
-    await validarVista(db);
-    if (antes !== await corte(db)) throw new Error("Se alteraron registros de IVA, ventas, caja o cartera.");
+    await validarVistaReservaIva(db);
+    if (antes !== await corteReservaIva(db)) throw new Error("Se alteraron registros de IVA, ventas, caja o cartera.");
     await db.query(`INSERT INTO "ConfiguracionSistema" (clave,valor,"updatedAt","updatedBy")
       VALUES ($1,$2::jsonb,CURRENT_TIMESTAMP,$3)`,
       [marca, JSON.stringify({ version: 1, revision }), "Despliegue CONECTAMOS " + revision]);

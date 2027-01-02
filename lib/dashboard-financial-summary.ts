@@ -34,6 +34,9 @@ export type FinancialDashboardSummary = {
   valorBodega: number;
   totalGastosCartera: number;
   prestamosPorCobrar: number;
+  // Los cierres previos se leen sin atribuirles un saldo calculado después.
+  ivaEstimadoPorPagar?: number;
+  ivaSaldoAFavor?: number;
 };
 
 type FinancialSnapshotRow = {
@@ -211,6 +214,8 @@ export function normalizeFinancialSummary(value: unknown): FinancialDashboardSum
     valorBodega: n(record.valorBodega),
     totalGastosCartera: n(record.totalGastosCartera),
     prestamosPorCobrar: n(record.prestamosPorCobrar),
+    ...(record.ivaEstimadoPorPagar != null && { ivaEstimadoPorPagar: n(record.ivaEstimadoPorPagar) }),
+    ...(record.ivaSaldoAFavor != null && { ivaSaldoAFavor: n(record.ivaSaldoAFavor) }),
   };
 }
 
@@ -229,7 +234,8 @@ export function calcularTotalesFinancieros(summary: FinancialDashboardSummary) {
     summary.deudaEquipos +
     summary.valorPendiente +
     summary.valorGarantia +
-    summary.totalGastosCartera;
+    summary.totalGastosCartera +
+    Math.max(0, n(summary.ivaEstimadoPorPagar));
 
   return {
     totalFinancieras,
@@ -544,6 +550,57 @@ async function readCashSummary(options: {
   };
 }
 
+// El límite mensual es exclusivo y corresponde a la medianoche de Bogotá.
+// El saldo y la cartera se leen en una misma sentencia para no duplicar un
+// pago si se confirma un abono mientras se consulta el mes abierto.
+async function consultarBalanceIvaAlCorte(
+  db: Prisma.TransactionClient,
+  sedeId: number | null,
+  fechaCorte: Date | null,
+  bodega: { id: number; costo: number }[],
+) {
+  const [corte] = await db.$queryRaw<{
+    totalGastosCartera: number;
+    ivaEstimadoPorPagar: number;
+    ivaSaldoAFavor: number;
+    valorBodega: number;
+  }[]>`
+    WITH p AS (
+      SELECT ${sedeId}::integer AS sede, least(
+        (CURRENT_TIMESTAMP AT TIME ZONE 'America/Bogota')::date + 1,
+        (${fechaCorte?.toISOString() ?? null}::timestamptz AT TIME ZONE 'America/Bogota')::date
+      ) AS hasta
+    ), reserva AS (
+      SELECT coalesce(sum(m.valor),0) AS saldo
+      FROM "IvaMovimientosReservaOperativa" m CROSS JOIN p
+      WHERE m.fecha < p.hasta AND (p.sede IS NULL OR m."sedeId" = p.sede)
+    ), cartera AS (
+      SELECT coalesce(sum(g.valor::numeric),0) AS total
+      FROM "GastoCartera" g CROSS JOIN p
+      LEFT JOIN "IvaPagoCartera" d ON d."gastoId" = g.id
+      LEFT JOIN "IvaPago" a ON a.id = d."pagoId"
+      WHERE (p.sede IS NULL OR g."sedeId" = p.sede)
+        AND coalesce(a.fecha, (g."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Bogota')::date) < p.hasta
+    ), stock AS (
+      -- Las existencias y su costo bruto proceden del corte, no del estado actual.
+      -- Solo ajustar si se verifica la compra del mismo equipo y por el mismo costo.
+      SELECT DISTINCT c.id AS compra, CASE WHEN c.id IS NULL THEN b.id END AS inventario,
+             coalesce(c."costoContable", b.costo) AS costo
+      FROM jsonb_to_recordset(${JSON.stringify(bodega)}::jsonb) AS b(id integer, costo numeric) CROSS JOIN p
+      LEFT JOIN "InventarioSede" i ON i.id = b.id AND (p.sede IS NULL OR i."sedeId" = p.sede)
+      LEFT JOIN "IvaCompra" c ON c.id = i."ivaCompraId" AND c.imei = i.imei AND c.total = b.costo
+        AND c."ivaDescontable" > 0 AND c."fechaAdquisicion" < p.hasta
+    )
+    SELECT greatest(saldo,0)::float8 AS "ivaEstimadoPorPagar",
+           greatest(-saldo,0)::float8 AS "ivaSaldoAFavor",
+           cartera.total::float8 AS "totalGastosCartera",
+           (SELECT coalesce(sum(costo),0)::float8 FROM stock) AS "valorBodega"
+    FROM reserva CROSS JOIN cartera
+  `;
+  if (!corte) throw new Error("No se pudo consultar la reserva de IVA del reporte");
+  return corte;
+}
+
 export async function getFinancialDashboardSummary(options?: {
   sedeId?: number | null;
   fechaCorte?: Date | null;
@@ -552,6 +609,7 @@ export async function getFinancialDashboardSummary(options?: {
 }): Promise<FinancialDashboardSummary> {
   const db = options?.capture ?? prisma;
   const fechaCorte = options?.fechaCorte ?? null;
+  const conReservaIva = !fechaCorte || fechaCorte.getTime() > Date.parse("2027-01-01T00:00:00-05:00");
   const whereSede = options?.sedeId ? { sedeId: options.sedeId } : {};
   const whereFechaVenta = fechaCorte
     ? { fecha: { lt: fechaCorte }, createdAt: { lt: fechaCorte } }
@@ -667,7 +725,7 @@ export async function getFinancialDashboardSummary(options?: {
         valor: true,
       },
     }),
-    db.gastoCartera.findMany({
+    conReservaIva ? Promise.resolve([]) : db.gastoCartera.findMany({
       where: {
         ...whereSede,
         ...whereFechaCreacion,
@@ -798,11 +856,15 @@ export async function getFinancialDashboardSummary(options?: {
   let valorPendiente = 0;
   let valorGarantia = 0;
   let valorBodega = 0;
-  function incluir(state: string, financial: string, cost: number, interno = false) {
+  const bodega: { id: number; costo: number }[] = [];
+  function incluir(state: string, financial: string, cost: number, interno = false, id?: number) {
     if (!interno && financial === "DEUDA") deudaEquipos += cost;
     if (state === "PENDIENTE") valorPendiente += cost;
     if (state === "GARANTIA") valorGarantia += cost;
-    if (state === "BODEGA") valorBodega += cost;
+    if (state === "BODEGA") {
+      if (conReservaIva && id !== undefined) bodega.push({ id, costo: cost });
+      else valorBodega += cost;
+    }
   }
   for (const item of inventarioSede) {
     const atClose = options?.history?.changes.get(item.id);
@@ -810,13 +872,17 @@ export async function getFinancialDashboardSummary(options?: {
       atClose?.state ?? estadoInventarioAlCorte(item, fechaCorte),
       atClose?.financial ?? estadoFinancieroAlCorte(item, pagosDespuesDelCorte),
       atClose?.cost ?? n(item.costo),
-      cobroIphone.inventariosInternos.has(item.id)
+      cobroIphone.inventariosInternos.has(item.id),
+      item.id
     );
   }
   for (const item of options?.history?.removed ?? []) {
     if (!sedeCoberturaId || sedeCoberturaId === item.sedeId) incluir(item.state, item.financial, item.cost);
   }
-  const totalGastosCartera = gastosCartera.reduce(
+  const corteIva = conReservaIva
+    ? await consultarBalanceIvaAlCorte(db, sedeCoberturaId, fechaCorte, bodega)
+    : null;
+  const totalGastosCartera = corteIva?.totalGastosCartera ?? gastosCartera.reduce(
     (acc, item) => acc + n(item.valor),
     0
   );
@@ -888,7 +954,11 @@ export async function getFinancialDashboardSummary(options?: {
     financieras,
     valorPendiente,
     valorGarantia,
-    valorBodega,
+    valorBodega: valorBodega + (corteIva?.valorBodega ?? 0),
+    ...(corteIva && {
+      ivaEstimadoPorPagar: corteIva.ivaEstimadoPorPagar,
+      ivaSaldoAFavor: corteIva.ivaSaldoAFavor,
+    }),
     totalGastosCartera,
     prestamosPorCobrar,
   };

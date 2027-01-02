@@ -6,6 +6,7 @@ import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { instalarPagosIva } from "../scripts/instalar-iva-pagos-railway.mjs";
 import { instalarReservaOperativaIva } from "../scripts/instalar-iva-reserva-operativa-railway.mjs";
+import { instalarReservaMensualIva } from "../scripts/instalar-iva-reserva-mensual-railway.mjs";
 
 const marca = "iva.reserva.operativa.v1";
 const tablas = ["Venta", "RegistroVendedorVenta", "VentaFiscal", "ReversionFiscal", "IvaCompra",
@@ -188,4 +189,49 @@ test("una marca incompatible detiene la migración sin cambiar datos ni criterio
   assert.deepEqual(await historicos(), antes);
   assert.deepEqual(await marcas(), marcasAntes);
   assert.equal(await vista(), vistaAntes);
+});
+
+test("la reserva mensual se instala sobre el saldo aprobado y los tres instaladores siguen siendo idempotentes", async t => {
+  const { pg, db, historicos, marcas, vista, saldo } = await preparar(t);
+  await instalarReservaOperativaIva(db, "anterior");
+  const anteriores = await historicos();
+  const marcasAntes = await marcas();
+  assert.equal(await saldo(), 65);
+  assert.deepEqual(await instalarReservaMensualIva(db, "mensual"), {
+    estado: "instalado", historicos: "sin diferencias", saldoFinanciero: "sin diferencias",
+  });
+  assert.equal(await saldo(), 65);
+  assert.deepEqual(await historicos(), anteriores);
+  const nuevas = await marcas();
+  assert.deepEqual(nuevas.filter(fila => fila.clave !== "iva.reserva.mensual.v1"), marcasAntes);
+  assert.equal(nuevas.find(fila => fila.clave === "iva.reserva.mensual.v1").valor.revision, "mensual");
+  const venta = (await pg.query(`SELECT "ivaOperativo"::float8, "ivaFiscal"::float8, excluida
+    FROM "IvaVentaReservaOperativa" WHERE "ventaId"=3`)).rows[0];
+  assert.deepEqual(venta, { ivaOperativo: 0, ivaFiscal: 300, excluida: true });
+  const vistaNueva = await vista();
+  assert.deepEqual(await instalarPagosIva(db, "siguiente"), { estado: "ya_instalado" });
+  assert.deepEqual(await instalarReservaOperativaIva(db, "siguiente"), { estado: "ya_instalado" });
+  assert.deepEqual(await instalarReservaMensualIva(db, "siguiente"), { estado: "ya_instalado" });
+  assert.equal(await vista(), vistaNueva);
+  assert.deepEqual(await historicos(), anteriores);
+  assert.equal(await saldo(), 65);
+});
+
+test("la migración mensual revierte las vistas y los datos si no puede confirmar su marca", async t => {
+  const { pg, db, historicos, marcas, vista, saldo } = await preparar(t);
+  await instalarReservaOperativaIva(db, "anterior");
+  const antes = await historicos();
+  const marcasAntes = await marcas();
+  const vistaAntes = await vista();
+  const fallido = { query: async (sql, args) => {
+    if (sql.startsWith('INSERT INTO "ConfiguracionSistema"') && args?.[0] === "iva.reserva.mensual.v1") throw Error("Fallo marca mensual QA");
+    return db.query(sql, args);
+  } };
+  await assert.rejects(instalarReservaMensualIva(fallido, "fallo"), /Fallo marca mensual QA/);
+  assert.deepEqual(await historicos(), antes);
+  assert.deepEqual(await marcas(), marcasAntes);
+  assert.equal(await vista(), vistaAntes);
+  assert.equal(await saldo(), 65);
+  assert.deepEqual((await pg.query(`SELECT to_regclass('public."IvaVentaReservaOperativa"') AS v,
+    to_regclass('public."IvaMovimientosReservaOperativa"') AS m`)).rows[0], { v: null, m: null });
 });

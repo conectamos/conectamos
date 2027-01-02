@@ -68,6 +68,10 @@ export async function iniciar(t, perfil = emisores[0], financieras = financieras
   await pg.exec(sql("../scripts/apply-iva.sql"));
   await prepararCompras(pg);
   await pg.exec(sql("../scripts/apply-iva-siigo.sql"));
+  await pg.exec('CREATE TABLE IF NOT EXISTS "GastoCartera" (id serial PRIMARY KEY, "sedeId" int REFERENCES "Sede"(id), valor double precision, observacion text)');
+  await pg.exec(sql("../scripts/apply-iva-pagos.sql"));
+  await pg.exec(sql("../scripts/apply-iva-reserva-operativa.sql"));
+  await pg.exec(sql("../scripts/apply-iva-reserva-mensual.sql"));
   // La única implementación de Siigo accesible ejecuta el cliente en una VM
   // cuyo fetch responde con JSON local. Ninguna credencial o URL de la app.
   const local = laboratorio({

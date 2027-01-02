@@ -1,12 +1,12 @@
 import { getSessionUser } from "@/lib/auth";
-import { esAdministradorCentral, puedeConsultarIva } from "@/lib/access-control";
+import { esAdministradorCentral } from "@/lib/access-control";
 import { ErrorFiscal, fechaBogota, validarRegla } from "@/lib/iva";
 import { listarReglas } from "@/lib/iva-server";
 import prisma from "@/lib/prisma";
 
 export async function GET() {
   const user = await getSessionUser();
-  if (!user || !puedeConsultarIva(user)) return Response.json({ error: "Acceso restringido." }, { status: user ? 403 : 401 });
+  if (!user || !esAdministradorCentral(user)) return Response.json({ error: "Acceso restringido." }, { status: user ? 403 : 401 });
   return Response.json({ reglas: await listarReglas(prisma) }, { headers: { "Cache-Control": "private, no-store" } });
 }
 

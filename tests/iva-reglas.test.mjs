@@ -64,7 +64,9 @@ test("la sesión efectiva restringe el historial, la programación y el panel an
   for (const usuario of [auditor, { ...auditor, perfilTipo: null }]) {
     api.como(usuario);
     assert.equal(puedeConsultarIva(usuario), true);
+    assert.equal((await api.historial()).status, 403);
     assert.equal((await api.programar(movil)).status, 403);
+    await assert.rejects(consultarPanelIva(usuario, { sedeId: "central" }), /Acceso restringido/);
   }
   for (const usuario of [admin, { ...admin, perfilTipo: null }]) {
     assert.equal(puedeConsultarIva(usuario), true);
@@ -146,6 +148,8 @@ test("PostgreSQL conserva las reglas y solo revela al vendedor el desglose vigen
   ];
   for (const regla of siguientes) assert.equal((await api.programar(regla)).status, 201);
   api.como(auditor);
+  assert.equal((await api.historial()).status, 403);
+  api.como(admin);
   const listado = await api.historial();
   assert.equal(listado.status, 200);
   assert.match(listado.headers.get("cache-control"), /private, no-store/);

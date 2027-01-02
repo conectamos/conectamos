@@ -29,12 +29,12 @@ const Dashboard = load("app/dashboard/reportes/reports-dashboard.tsx", {
   "./reports.module.css": { default: { review: "review", snapshot: "snapshot" } },
 }).default;
 
-function render(cierre) {
+function render(cierre, financiero = {}, totales = { activos: 15345678, pasivos: 3000000, resultadoNeto: 12345678 }) {
   const view = {
     usuario: { nombre: "Admin", rolNombre: "ADMIN" }, sedes: [],
     consulta: { period: "2026-11", periodLabel: "noviembre de 2026", sedeId: "", cobertura: "Todas las sedes" },
-    mensual: { ventas: 1, utilidad: 100 }, financiero: {}, rankings: {},
-    totales: { activos: 15345678, pasivos: 3000000, resultadoNeto: 12345678 },
+    mensual: { ventas: 1, utilidad: 100 }, financiero, rankings: {},
+    totales,
     cierre: { fechaCorte: "2026-12-01T05:00:00.000Z", ...cierre },
   };
   return renderToStaticMarkup(React.createElement(Dashboard, { view })).replace(/\s+/gu, " ");
@@ -62,10 +62,28 @@ for (const [estado, cierre] of [
     assert.match(html, /Resultado neto<\/h3>.*?\$ 12\.345\.678</);
     assert.match(html, /Activos<\/h3>.*?\$ 15\.345\.678</);
     assert.match(html, /Pasivos<\/h3>.*?\$ 3\.000\.000</);
+    assert.doesNotMatch(html, /IVA POR PAGAR/);
     assert.doesNotMatch(html, /provisional|congelado|reconstruido|pendiente de revisión|corte|guardado el|actualizado el|recalculan|class="(?:review|snapshot)"/i);
     assert.doesNotMatch(html, /se conservó|política de caja|consolidado difiere|por verificar|cambios posteriores|\d{2}\/\d{2}\/\d{4}/i);
   });
 }
+
+test("Reportes muestra el IVA por pagar en compromisos y el resultado con la reserva incluida", () => {
+  const html = render({ source: "live" }, { ivaEstimadoPorPagar: 271429, ivaSaldoAFavor: 0 },
+    { activos: 15345678, pasivos: 3271429, resultadoNeto: 12074249 });
+  assert.match(html, /Resultado neto<\/h3>.*?\$ 12\.074\.249</);
+  assert.match(html, /Pasivos<\/h3>.*?\$ 3\.271\.429</);
+  assert.match(html, /IVA POR PAGAR<\/dt><dd>.*?\$ 271\.429</);
+  assert.match(html, /Incluye la reserva operativa de IVA/);
+  assert.doesNotMatch(html, /Antes de liquidar el IVA|Saldo a favor de la reserva/);
+});
+
+test("Reportes muestra un saldo a favor como información y cero IVA por pagar", () => {
+  const html = render({ source: "live" }, { ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 190000 });
+  assert.match(html, /IVA POR PAGAR<\/dt><dd>.*?\$ 0</);
+  assert.match(html, /Saldo a favor de la reserva de IVA .*?\$ 190\.000</);
+  assert.match(html, /Resultado neto<\/h3>.*?\$ 12\.345\.678</);
+});
 
 test("la página diferencia el mes sin historial del cierre pendiente sin mostrar importes", async () => {
   class MonthlyReportUnavailableError extends Error {}
