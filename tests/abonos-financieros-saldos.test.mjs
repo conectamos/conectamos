@@ -83,8 +83,8 @@ function fixture({ esAdmin = true, sedeId = 1, abonos = [] } = {}) {
     }];
   }));
   prisma.$queryRaw = async sql => {
-    assert.match(sql.join("?"), /FROM "VentaFiscal"/);
-    return [{ ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 0, valorBodega: 0 }];
+    assert.match(sql.join("?"), /FROM "IvaSaldoAcumulado"/);
+    return [{ ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 0, valorBodega: 0, totalGastosCartera: 0 }];
   };
   const loader = modules(prisma, { mocks: {
     "next/server": { NextResponse: { json: (body, init) => Response.json(body, init) } },

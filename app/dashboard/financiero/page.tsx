@@ -1,9 +1,9 @@
 "use client";
 
-import { puedeAccederCierre } from "@/lib/access-control";
+import { esAdministradorCentral, puedeAccederCierre } from "@/lib/access-control";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import FinancialPasswordSettings from "./_components/financial-password-settings";
 import { useLiveRefresh } from "@/lib/use-live-refresh";
 import { DashboardSidebar, type NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
@@ -27,6 +27,7 @@ type SessionUser = {
   rolId: number;
   rolNombre: string;
   perfilTipo?: string | null;
+  perfilId?: number | null;
 };
 type Sede = { id: number; nombre: string };
 type CorteFinanciero = {
@@ -34,6 +35,29 @@ type CorteFinanciero = {
   cobertura: string;
   actualizado: Date;
 };
+type AbonoIvaRequest = {
+  requestId: string;
+  importe: number;
+  sedeId: number | null;
+  motivo: string;
+  soporte: string;
+};
+type AbonoIvaPendiente = { request: AbonoIvaRequest; cobertura: string };
+type AbonoIvaDraft = { importe: string; sedeId: number | null; cobertura: string; motivo: string; soporte: string };
+
+function leerAbonoIvaPendiente(clave: string): AbonoIvaPendiente | null {
+  try {
+    const valor = JSON.parse(window.sessionStorage.getItem(clave) || "null") as AbonoIvaPendiente | null;
+    const request = valor?.request;
+    return request && /^[0-9a-f-]{36}$/i.test(request.requestId) &&
+      Number.isFinite(request.importe) && request.importe > 0 &&
+      (request.sedeId === null || (Number.isInteger(request.sedeId) && request.sedeId > 0)) &&
+      typeof request.motivo === "string" && typeof request.soporte === "string" &&
+      typeof valor.cobertura === "string" ? valor : null;
+  } catch {
+    return null;
+  }
+}
 
 function formatTimeLabel(date: Date) {
   return new Intl.DateTimeFormat("es-CO", {
@@ -43,19 +67,20 @@ function formatTimeLabel(date: Date) {
   }).format(date);
 }
 
-function FinancialRow({ icon, label, value, commitment = false, cash = false }: {
+function FinancialRow({ icon, label, value, commitment = false, cash = false, action }: {
   icon: DashboardIconName;
   label: string;
   value: number;
   commitment?: boolean;
   cash?: boolean;
+  action?: ReactNode;
 }) {
   const formatted = formatoPesos(value);
   return (
     <div className={styles.financialRow}>
       <dt className={styles.rowLabel}>
         <span className={`${styles.rowIcon} ${commitment ? styles.commitmentIcon : ""}`}><DashboardIcon name={icon} className="h-6 w-6" /></span>
-        <span>{label}</span>
+        <span>{label}{action && <span className={styles.rowAction}>{action}</span>}</span>
       </dt>
       <dd className={`${styles.rowValue} ${cash ? (value < 0 ? styles.negative : styles.positive) : ""} ${formatted.length > 18 ? styles.longRowValue : ""}`}>{formatted}</dd>
     </div>
@@ -75,12 +100,37 @@ export default function PanelFinancieroPage() {
   const [catalogoFinancieras, setCatalogoFinancieras] = useState<string[]>([]);
   const [sedeFiltroId, setSedeFiltroId] = useState("TODAS");
   const accionesRef = useRef<HTMLDetailsElement | null>(null);
+  const [abonoIva, setAbonoIva] = useState<AbonoIvaDraft | null>(null);
+  const [abonoIvaError, setAbonoIvaError] = useState("");
+  const [abonoIvaMensaje, setAbonoIvaMensaje] = useState("");
+  const [guardandoAbonoIva, setGuardandoAbonoIva] = useState(false);
+  const [abonoIvaEnviado, setAbonoIvaEnviado] = useState(false);
+  const abonoIvaPendienteRef = useRef<AbonoIvaPendiente | null>(null);
+  const abonoIvaEnCursoRef = useRef(false);
+  const abonoIvaDialogRef = useRef<HTMLDialogElement | null>(null);
+  const abonoIvaBotonRef = useRef<HTMLButtonElement | null>(null);
 
   const esAdmin = ["ADMIN", "AUDITOR"].includes(user?.rolNombre?.toUpperCase() || "");
+  const puedeAbonarIva = esAdministradorCentral(user);
+  const claveAbonoIva = user ? `conectamos:iva-cartera:${user.id}:${user.perfilId ?? "usuario"}` : "";
   const coberturaKey = esAdmin ? sedeFiltroId : String(user?.sedeId || "TODAS");
   // Nunca presentar el corte anterior con el nombre de una cobertura nueva.
   const resumen = corte?.cobertura === coberturaKey ? corte.resumen : null;
   const ultimaActualizacion = resumen ? corte?.actualizado : null;
+  const ivaDisponibleParaAbono = Number(resumen?.ivaDisponibleParaAbono);
+
+  useEffect(() => {
+    const pendiente = claveAbonoIva ? leerAbonoIvaPendiente(claveAbonoIva) : null;
+    abonoIvaPendienteRef.current = pendiente;
+    setAbonoIva(null);
+    setAbonoIvaEnviado(Boolean(pendiente));
+    setAbonoIvaError("");
+  }, [claveAbonoIva]);
+
+  useEffect(() => {
+    const dialogo = abonoIvaDialogRef.current;
+    if (abonoIva && dialogo && !dialogo.open) dialogo.showModal();
+  }, [abonoIva]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -182,6 +232,77 @@ export default function PanelFinancieroPage() {
   const coberturaActual = !esAdmin || sedeFiltroId === "TODAS"
     ? esAdmin ? "Todas las sedes" : user?.sedeNombre || "Tu sede"
     : sedes.find((sede) => String(sede.id) === sedeFiltroId)?.nombre || "Sede filtrada";
+  const abrirAbonoIva = () => {
+    if (!puedeAbonarIva || !resumen) return;
+    const pendiente = abonoIvaPendienteRef.current ?? leerAbonoIvaPendiente(claveAbonoIva);
+    if (!pendiente && (!Number.isFinite(ivaDisponibleParaAbono) || ivaDisponibleParaAbono <= 0)) return;
+    abonoIvaPendienteRef.current = pendiente;
+    setAbonoIvaMensaje("");
+    setAbonoIvaError(pendiente ? "Hay un abono pendiente de confirmación. Reintenta el mismo abono para consultar su resultado." : "");
+    setAbonoIvaEnviado(Boolean(pendiente));
+    setAbonoIva(pendiente ? {
+      importe: String(pendiente.request.importe), sedeId: pendiente.request.sedeId,
+      cobertura: pendiente.cobertura, motivo: pendiente.request.motivo, soporte: pendiente.request.soporte,
+    } : {
+      importe: String(ivaDisponibleParaAbono), sedeId: sedeFiltroId === "TODAS" ? null : Number(sedeFiltroId),
+      cobertura: coberturaActual, motivo: "Abono de IVA a cartera", soporte: "",
+    });
+  };
+  const cerrarAbonoIva = () => {
+    if (abonoIvaEnCursoRef.current) return;
+    abonoIvaDialogRef.current?.close();
+    setAbonoIva(null);
+    abonoIvaBotonRef.current?.focus();
+  };
+  const guardarAbonoIva = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!puedeAbonarIva || !abonoIva || abonoIvaEnCursoRef.current) return;
+    const importe = Number(abonoIva.importe);
+    if (!abonoIvaPendienteRef.current && (!Number.isFinite(importe) || importe <= 0 ||
+      Math.abs(Math.round(importe * 100) / 100 - importe) > 0.000001 ||
+      !Number.isFinite(ivaDisponibleParaAbono) || importe > ivaDisponibleParaAbono)) {
+      setAbonoIvaError("Ingresa un importe positivo de hasta dos decimales que no supere el saldo disponible.");
+      return;
+    }
+    const pendiente = abonoIvaPendienteRef.current ?? {
+      request: { requestId: crypto.randomUUID(), importe, sedeId: abonoIva.sedeId,
+        motivo: abonoIva.motivo.trim(), soporte: abonoIva.soporte.trim() },
+      cobertura: abonoIva.cobertura,
+    };
+    abonoIvaPendienteRef.current = pendiente;
+    try { window.sessionStorage.setItem(claveAbonoIva, JSON.stringify(pendiente)); } catch { /* El intento también permanece en memoria. */ }
+    abonoIvaEnCursoRef.current = true;
+    setGuardandoAbonoIva(true);
+    setAbonoIvaEnviado(true);
+    setAbonoIvaError("");
+    try {
+      const respuesta = await fetch("/api/financiero/iva/cartera", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(pendiente.request),
+      });
+      const data = await respuesta.json().catch(() => ({}));
+      if (!respuesta.ok || data.ok !== true) {
+        if (respuesta.status >= 400 && respuesta.status < 500 &&
+          ["SALDO_INSUFICIENTE", "IMPORTE_INVALIDO", "SEDE_INVALIDA", "SOPORTE_DUPLICADO", "SOLICITUD_INVALIDA"].includes(data.codigo)) {
+          abonoIvaPendienteRef.current = null;
+          try { window.sessionStorage.removeItem(claveAbonoIva); } catch { /* El reintento rechazado ya se liberó en memoria. */ }
+          setAbonoIvaEnviado(false);
+        }
+        throw new Error(data.error || "No se pudo confirmar el abono. Reintenta para consultar el mismo abono.");
+      }
+      abonoIvaPendienteRef.current = null;
+      try { window.sessionStorage.removeItem(claveAbonoIva); } catch { /* El resultado confirmado ya se conserva en el servidor. */ }
+      setAbonoIva(null);
+      setAbonoIvaEnviado(false);
+      setAbonoIvaMensaje(data.mensaje || "Abono de IVA a cartera registrado.");
+      abonoIvaBotonRef.current?.focus();
+      await cargarResumen();
+    } catch (cause) {
+      setAbonoIvaError(cause instanceof Error ? cause.message : "No se pudo confirmar el abono. Reintenta el mismo abono.");
+    } finally {
+      abonoIvaEnCursoRef.current = false;
+      setGuardandoAbonoIva(false);
+    }
+  };
   const navigationItems: NavigationItem[] = [
     { href: "/dashboard", icon: "home", label: "Inicio" },
     { href: "/ventas", icon: "sales", label: "Ventas" },
@@ -211,7 +332,7 @@ export default function PanelFinancieroPage() {
             </div>
             <div className={styles.toolbar}>
               <label className={styles.coverage}><span>Cobertura</span>
-                <select aria-label="Cobertura" value={esAdmin ? sedeFiltroId : coberturaKey} onChange={(event) => setSedeFiltroId(event.target.value)} disabled={!esAdmin}>
+                <select aria-label="Cobertura" value={esAdmin ? sedeFiltroId : coberturaKey} onChange={(event) => setSedeFiltroId(event.target.value)} disabled={!esAdmin || Boolean(abonoIva)}>
                   {esAdmin ? <><option value="TODAS">Todas las sedes</option>{sedes.map((sede) => <option key={sede.id} value={String(sede.id)}>{sede.nombre}</option>)}</> : <option value={coberturaKey}>{coberturaActual}</option>}
                 </select>
               </label>
@@ -236,6 +357,7 @@ export default function PanelFinancieroPage() {
           {error && <div className={styles.error} role="alert">{error}<button type="button" onClick={() => { if (user) void cargarResumen(); else setContextoVersion((version) => version + 1); }}>Reintentar</button></div>}
           {actualizacionAdvertencia && <div className={styles.warning} role="status">{actualizacionAdvertencia}</div>}
           {contextoAdvertencia && <div className={`${styles.warning} ${styles.error}`} role="status">{contextoAdvertencia}<button type="button" onClick={() => setContextoVersion((version) => version + 1)}>Reintentar</button></div>}
+          {abonoIvaMensaje && <p className={styles.menuStatus} role="status">{abonoIvaMensaje}</p>}
 
           <section className={styles.balance} aria-label="Balance financiero" aria-busy={!resumen}>
             <div className={styles.netResult}>
@@ -275,7 +397,10 @@ export default function PanelFinancieroPage() {
                   <FinancialRow icon="inventory" label="Deuda de equipos" value={resumen.deudaEquipos} commitment />
                   <FinancialRow icon="clock" label="Equipos pendientes" value={resumen.valorPendiente} commitment />
                   <FinancialRow icon="shield" label="Garantías" value={resumen.valorGarantia} commitment />
-                  <FinancialRow icon="document" label="IVA estimado por pagar" value={Math.max(0, Number(resumen.ivaEstimadoPorPagar ?? 0))} commitment />
+                  <FinancialRow icon="document" label="IVA POR PAGAR" value={Math.max(0, Number(resumen.ivaEstimadoPorPagar ?? 0))} commitment
+                    action={puedeAbonarIva && <button ref={abonoIvaBotonRef} type="button" className={styles.ivaAction}
+                      disabled={(!abonoIvaEnviado && (!Number.isFinite(ivaDisponibleParaAbono) || ivaDisponibleParaAbono <= 0)) || guardandoAbonoIva}
+                      onClick={abrirAbonoIva}>Abonar a cartera</button>} />
                 </dl>
                 {Number(resumen.ivaSaldoAFavor ?? 0) > 0 && (
                   <p className={styles.menuStatus}>Saldo a favor de IVA {formatoPesos(Number(resumen.ivaSaldoAFavor))} · valor informativo</p>
@@ -300,6 +425,34 @@ export default function PanelFinancieroPage() {
               )}
             </section>
           </>}
+          {abonoIva && <dialog ref={abonoIvaDialogRef} className={styles.ivaDialog} aria-labelledby="abono-iva-title"
+            aria-describedby="abono-iva-description" onCancel={event => { event.preventDefault(); cerrarAbonoIva(); }}>
+            <h2 id="abono-iva-title">Abonar a cartera</h2>
+            <p id="abono-iva-description" className={styles.menuStatus}>Confirma únicamente un pago ya realizado a la DIAN. Se trasladará este importe del IVA por pagar al gasto de cartera. La caja y el balance se mantienen.</p>
+            <p className={styles.menuStatus}>Cobertura {abonoIva.cobertura}{abonoIva.sedeId === null ? " · El importe se distribuye entre las sedes con saldo disponible." : ""}</p>
+            <form className={styles.ivaForm} onSubmit={event => void guardarAbonoIva(event)}>
+              <label className={styles.ivaLabel}>Valor del abono en pesos
+                <input type="number" inputMode="decimal" min="0.01" step="0.01"
+                  value={abonoIva.importe} disabled={abonoIvaEnviado || guardandoAbonoIva} required
+                  onChange={event => setAbonoIva({ ...abonoIva, importe: event.target.value })} />
+              </label>
+              <label className={styles.ivaLabel}>Motivo (opcional)
+                <input value={abonoIva.motivo} maxLength={250} disabled={abonoIvaEnviado || guardandoAbonoIva}
+                  onChange={event => setAbonoIva({ ...abonoIva, motivo: event.target.value })} />
+              </label>
+              <label className={styles.ivaLabel}>Referencia del soporte (opcional)
+                <input value={abonoIva.soporte} maxLength={120} disabled={abonoIvaEnviado || guardandoAbonoIva}
+                  onChange={event => setAbonoIva({ ...abonoIva, soporte: event.target.value })} />
+              </label>
+              {abonoIvaError && <p className={styles.error} role="alert">{abonoIvaError}</p>}
+              <div className={styles.ivaDialogActions}>
+                <button type="button" className={styles.action} disabled={guardandoAbonoIva} onClick={cerrarAbonoIva}>Cancelar</button>
+                <button type="submit" className={`${styles.action} ${styles.redAction}`} disabled={guardandoAbonoIva}>
+                  {guardandoAbonoIva ? "Registrando…" : abonoIvaEnviado ? "Reintentar abono" : "Confirmar abono"}
+                </button>
+              </div>
+            </form>
+          </dialog>}
         </main>
       </div>
     </div>

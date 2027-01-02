@@ -37,9 +37,11 @@ function databaseProbe() {
   const clone = value => structuredClone(value);
   const listExpenses = async ({ where = {} } = {}) => state.expenses.filter(item => !where.sedeId || item.sedeId === where.sedeId).map(clone);
   const db = {
-    $queryRaw: async sql => {
-      assert.match(sql.join("?"), /FROM "VentaFiscal"/);
-      return [{ ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 0, valorBodega: 0 }];
+    $queryRaw: async (sql, sedeId) => {
+      if (sql.join("?").includes('FROM "IvaPagoCartera"')) return [];
+      assert.match(sql.join("?"), /FROM "IvaSaldoAcumulado"/);
+      const totalGastosCartera = (await listExpenses({ where: { sedeId } })).reduce((suma, gasto) => suma + gasto.valor, 0);
+      return [{ ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 0, valorBodega: 0, totalGastosCartera }];
     },
     $executeRaw: async (template) => {
       const sql = template.join("?"); state.calls.push({ sql }); state.schemaAttempts++;
@@ -107,6 +109,7 @@ function serverProbe({ sessionUser = admin, database = databaseProbe() } = {}) {
     "@/lib/cartera-expense-registration": registration,
   });
   const financialRoute = load("app/api/financiero/route.ts", {
+    "@/lib/access-control": access,
     "@/lib/abonos-financieros-saldos": load("lib/abonos-financieros-saldos.ts", {
       "@/lib/abonos-financieros": load("lib/abonos-financieros.ts"),
     }),

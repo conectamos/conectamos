@@ -79,7 +79,7 @@ test("la página separa configuración central y lectura de auditoría, y advier
   assert.match(lectura, /ubicaciones simultáneas/);
   assert.match(lectura, /Sin desglose/);
   assert.deepEqual(valoresDelResumen(lectura), {
-    "IVA estimado por pagar": "Sin desglose",
+    "IVA del mes antes de pagos": "Sin desglose",
     "Utilidad del mes": "Sin desglose",
     "Margen sobre ventas netas": "No aplica",
   });
@@ -241,7 +241,7 @@ test("las consultas fiscales por mes y sede solo leen datos documentados y no du
   const enero = await render({ period: "2027-01", sedeId: "" });
   assert.match(enero, /data-active="\/dashboard\/iva"/);
   assert.deepEqual(valoresDelResumen(enero), {
-    "IVA estimado por pagar": moneda.format(56428.57),
+    "IVA del mes antes de pagos": moneda.format(56428.57),
     "Utilidad del mes": moneda.format(150000),
     "Margen sobre ventas netas": "7,78 %",
   });
@@ -271,7 +271,7 @@ test("las consultas fiscales por mes y sede solo leen datos documentados y no du
 
   const febrero = await render({ period: "2027-02", sedeId: "1" });
   assert.deepEqual(valoresDelResumen(febrero), {
-    "Saldo estimado a favor": moneda.format(271428.57),
+    "Saldo estimado a favor del mes": moneda.format(271428.57),
     "Utilidad del mes": moneda.format(-100000),
     "Margen sobre ventas netas": "No aplica",
   });
@@ -281,7 +281,7 @@ test("las consultas fiscales por mes y sede solo leen datos documentados y no du
   assert.doesNotMatch(febrero, /class="[^"]*\bfilaPendiente\b[^"]*"/);
   const marzo = await render({ period: "2027-03", sedeId: "1" });
   assert.deepEqual(valoresDelResumen(marzo), {
-    "IVA estimado por pagar": moneda.format(0),
+    "IVA del mes antes de pagos": moneda.format(0),
     "Utilidad del mes": moneda.format(0),
     "Margen sobre ventas netas": "No aplica",
   });

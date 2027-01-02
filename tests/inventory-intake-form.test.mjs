@@ -227,12 +227,48 @@ test("revisión identifica incorrectos, repetidos y existentes y suma solamente 
   assert.deepEqual(instance.refreshes, []);
 });
 
-test("guardar sin revisión revisa primero; después envía únicamente válidos de la pestaña activa", async () => {
+test("un clic revisa y guarda el equipo con IVA cuando el IMEI es válido", async () => {
+  for (const user of [admin, { ...admin, rolNombre: "BODEGA" }, supervisor]) {
+    const instance = probe({ state: { ...initial, user, imei: valid, costo: "1190000", compra: {
+      ...initial.compra, conIva: true, tratamiento: "GRAVADA", recuperacion: "TOTAL",
+      ivaProveedor: "0", ivaDescontable: "0",
+    } } });
+    assert.match(textOf(instance.render()), /Revisar y guardar/);
+    await instance.save();
+    assert.deepEqual(instance.calls.map(call => call.url), ["/api/inventario/revisar",
+      user === supervisor ? "/api/inventario" : "/api/inventario-principal"]);
+    const write = instance.calls[1];
+    const body = JSON.parse(write.options.body);
+    assert.deepEqual(body.imeis, [valid]);
+    assert.equal(body.compra.ivaProveedor, "190000");
+    assert.equal(body.compra.ivaDescontable, "190000");
+    assert.ok(write.options.headers["Idempotency-Key"]);
+    assert.equal(instance.state.resultado, true);
+    assert.equal(instance.state.notice.error, false);
+    assert.equal(instance.state.imei, "");
+    assert.equal(instance.state.pending, false);
+    assert.deepEqual(instance.refreshes, ["inventario-ingreso"]);
+    assert.equal(instance.routerRefreshes, 1);
+  }
+});
+
+test("un clic registra el lote limpio completo después de revisarlo", async () => {
+  const instance = probe({ state: { ...initial, modo: "masiva", imeisMasivos: `${valid}\n${valid2}` } });
+  await instance.save();
+  assert.deepEqual(instance.calls.map(call => call.url), ["/api/inventario/revisar", "/api/inventario-principal"]);
+  assert.deepEqual(JSON.parse(instance.calls[1].options.body).imeis, [valid, valid2]);
+  assert.equal(instance.state.resultado, true);
+  assert.equal(instance.state.imeisMasivos, "");
+});
+
+test("un lote con exclusiones exige confirmar antes de enviar únicamente los válidos de la pestaña activa", async () => {
   const instance = probe({ state: { ...initial, imei: valid2, modo: "masiva", imeisMasivos: `${valid}\n${existing}\n${valid}` } });
   await instance.save();
   assert.deepEqual(instance.calls.map(call => call.url), ["/api/inventario/revisar"]);
   assert.equal(instance.state.pending, false);
   assert.equal(instance.state.notice.error, true);
+  assert.match(instance.state.notice.text, /Aún no se guardó ningún equipo/);
+  assert.match(textOf(instance.render()), /Guardar 1 equipo\(s\) válidos/);
   await instance.save();
   const call = instance.calls.at(-1);
   assert.equal(call.url, "/api/inventario-principal");
@@ -240,6 +276,25 @@ test("guardar sin revisión revisa primero; después envía únicamente válidos
   assert.ok(call.options.headers["Idempotency-Key"]);
   assert.equal(instance.state.imei, valid2); assert.equal(instance.state.imeisMasivos, "");
   assert.equal(instance.state.notice.error, false); assert.deepEqual(instance.refreshes, ["inventario-ingreso"]);
+});
+
+test("doble clic durante la revisión automática continúa con una sola carga", async () => {
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const instance = probe({ state: { ...initial, imei: valid }, fetchImpl: async (url, options) =>
+    url === "/api/inventario/revisar" ? waiting : response({ ok: true, insertados: JSON.parse(options.body).imeis.length, omitidos: 0 }) });
+  const handler = instance.view.guardar;
+  const primero = handler(event());
+  await handler(event());
+  const tree = instance.render();
+  assert.equal(instance.state.reviewing, true);
+  assert.equal(instance.calls.length, 1);
+  assert.match(textOf(elements(tree).find(node => node.type === "button" && node.props.type === "submit")), /Revisando/);
+  release(response({ ok: true, ...imeis.revisarEntradasImeis([valid]) }));
+  await primero;
+  instance.render();
+  assert.equal(instance.calls.filter(call => call.url === "/api/inventario-principal").length, 1);
+  assert.equal(instance.state.resultado, true);
 });
 
 test("doble clic antes del render registra una sola carga; solo confirma después de respuesta íntegra", async () => {

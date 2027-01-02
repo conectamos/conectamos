@@ -107,6 +107,11 @@ export default function NuevoInventarioPage() {
   const listReady = review !== null && reviewedInput.current === `${modo}:${entrada}`;
   const cantidadValida = pending ? requestRef.current?.payload.imeis.length || 0 : listReady ? review.validos : 0;
   const excluidos = listReady ? review.incorrectos + review.repetidos + review.existentes : 0;
+  const textoGuardar = guardando ? "Guardando…" : reviewing ? "Revisando…"
+    : pending ? "Confirmar resultado de la carga"
+    : listReady && excluidos > 0 ? `Guardar ${cantidadValida.toLocaleString("es-CO")} equipo(s) válidos`
+    : !listReady ? esAdmin ? "Revisar y guardar en bodega" : "Revisar y guardar inventario"
+    : esAdmin ? "Guardar en bodega principal" : "Guardar inventario";
   const ocupado = loading || reviewing || guardando || pending || Boolean(initError);
   const navigation: { href: string; icon: DashboardIconName; label: string }[] = !user ? [] : esBodega ? getBodegaNavigation() : [
     { href: "/dashboard", icon: "home", label: "Inicio" }, { href: "/ventas", icon: "sales", label: "Ventas" },
@@ -194,7 +199,10 @@ export default function NuevoInventarioPage() {
       }
       const checked = listReady ? review : await revisarLista();
       if (!checked || checked.imeisValidos.length === 0) { if (checked) setNotice({ error: true, text: "No hay equipos válidos para guardar. Corrige los IMEI de la lista." }); return; }
-      if (!listReady) { setNotice({ error: checked.incorrectos + checked.repetidos + checked.existentes > 0, text: "Lista revisada. Comprueba los equipos válidos y las exclusiones antes de pulsar Guardar nuevamente." }); return; }
+      if (!listReady && checked.incorrectos + checked.repetidos + checked.existentes > 0) {
+        setNotice({ error: true, text: "La lista tiene entradas excluidas. Aún no se guardó ningún equipo. Revisa el resultado y confirma si deseas guardar únicamente los equipos válidos." });
+        return;
+      }
       const payload: IntakePayload = { compra: datosCompra, imeis: checked.imeisValidos, referencia: referencia.trim(), tipoProducto, color: color.trim(), costo: Number(costo), distribuidor };
       if (esAdmin) payload.numeroFactura = numeroFactura.trim();
       else { payload.imei = checked.imeisValidos[0]; payload.estadoFinanciero = estadoFinanciero; payload.deboA = estadoFinanciero === "DEUDA" ? deboA : null; }
@@ -311,9 +319,9 @@ export default function NuevoInventarioPage() {
         </div>
         <aside className={styles.summary} aria-labelledby="resumen-title"><div className={styles.summaryTop}><h2 id="resumen-title">Resumen de carga</h2><p className={styles.mode}>{modo === "masiva" ? "Carga masiva" : "Carga individual"}</p><strong className={styles.quantity}>{cantidadValida.toLocaleString("es-CO")} {cantidadValida === 1 ? "equipo" : "equipos"}</strong><p className={styles.reviewStatus}>{pending ? "Carga pendiente de confirmar" : listReady ? excluidos > 0 ? `${excluidos.toLocaleString("es-CO")} entradas excluidas` : "Lista revisada" : entradas.length > 0 ? `${entradas.length.toLocaleString("es-CO")} IMEI por revisar` : "Sin equipos seleccionados"}</p><div className={styles.amounts}><div><span>Costo unitario</span><strong>{pesos(costo)}</strong></div><div><span>Total del lote</span><strong>{pesos(Number(costo || 0) * cantidadValida)}</strong></div></div></div>
           <div className={styles.summaryBody}><dl><div><dt>Referencia</dt><dd>{referencia || "Por seleccionar"}</dd></div><div><dt>Color</dt><dd>{color || "Sin especificar"}</dd></div><div><dt>Distribuidor</dt><dd>{distribuidor || "Por seleccionar"}</dd></div>{esAdmin ? <div><dt>Factura</dt><dd>{numeroFactura || "Por completar"}</dd></div> : <div><dt>Estado financiero</dt><dd>{estadoFinanciero}{estadoFinanciero === "DEUDA" && <span className={styles.creditor}>{deboA || "Acreedor por seleccionar"}</span>}</dd></div>}<div><dt>Destino</dt><dd>{destino}</dd></div></dl>
-            {!listReady && !pending && entradas.length > 0 && <p className={styles.summaryNote}>Revisa la lista para calcular el total con los equipos válidos.</p>}
+            {!listReady && !pending && entradas.length > 0 && <p className={styles.summaryNote}>Al guardar revisamos los IMEI y registramos la carga si todos son válidos.</p>}
             {listReady && excluidos > 0 && <p className={styles.summaryNote}>El total excluye {excluidos.toLocaleString("es-CO")} entradas incorrectas, repetidas o existentes.</p>}
-            <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={loading || reviewing || guardando || Boolean(initError) || !user || (listReady && cantidadValida === 0)}>{guardando ? "Guardando…" : pending ? "Confirmar resultado de la carga" : esAdmin ? "Guardar en bodega principal" : "Guardar inventario"}</button>
+            <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={loading || reviewing || guardando || Boolean(initError) || !user || (listReady && cantidadValida === 0)}>{textoGuardar}</button>
             <Link href={rutaCancelar} className={styles.button} onClick={(event) => { if (guardando) event.preventDefault(); }}>Cancelar</Link>
           </div>
         </aside>

@@ -7,6 +7,7 @@ export type CarteraHistoryItem = {
   sedeId: number;
   createdAt: string;
   sede?: { nombre: string };
+  esPagoIva?: boolean;
 };
 
 export type CarteraHistoryFilters = {

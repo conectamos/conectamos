@@ -257,6 +257,17 @@ test("ADMIN edita y elimina, AUDITOR sólo edita y usuario de sede sólo consult
   }
 });
 
+test("un pago de IVA vinculado se consulta en cartera sin habilitar su edición o eliminación", async () => {
+  const pago = { ...rows[0], observacion: "Pago IVA", esPagoIva: true };
+  const instance = probe({ user: admin, records: [pago, rows[1]] });
+  const tree = await instance.settle();
+  const [pagoRow, gastoRow] = dataRows(tree);
+  assert.match(textOf(pagoRow), /Pago IVA · Solo consulta/);
+  assert.ok(!elements(pagoRow).some(node => node?.type === "button" && /Editar gasto|Eliminar gasto/.test(node.props["aria-label"] ?? "")));
+  assert.ok(elements(gastoRow).some(node => node?.type === "button" && /Editar gasto/.test(node.props["aria-label"] ?? "")));
+  assert.ok(elements(gastoRow).some(node => node?.type === "button" && /Eliminar gasto/.test(node.props["aria-label"] ?? "")));
+});
+
 test("carga, ausencia de resultados y fallo de consulta tienen estados diferenciados", async () => {
   let release; const waiting = new Promise(resolve => { release = resolve; });
   const loading = probe({ fetchImpl: url => url.startsWith("/api/financiero/cartera") ? waiting : null });

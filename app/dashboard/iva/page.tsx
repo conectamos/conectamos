@@ -110,7 +110,7 @@ export default async function PanelIva({ searchParams }: {
       </header>
 
       <dl className={styles.resumen} aria-label="Resumen fiscal del mes consultado">
-        <Indicador principal etiqueta={Number(r.saldo) < 0 && !sinCobertura ? "Saldo estimado a favor" : "IVA estimado por pagar"}
+        <Indicador principal etiqueta={Number(r.saldo) < 0 && !sinCobertura ? "Saldo estimado a favor del mes" : "IVA del mes antes de pagos"}
           valor={sinCobertura ? "Sin desglose" : moneda.format(Math.abs(Number(r.saldo)))} icono="wallet" />
         <Indicador principal etiqueta="Utilidad del mes" valor={valorVenta(r.utilidad)} icono="coins" />
         <Indicador principal etiqueta="Margen sobre ventas netas" icono="pie"
@@ -144,7 +144,8 @@ export default async function PanelIva({ searchParams }: {
             <details className={styles.calculo}>
               <summary>Cómo se calcula <DashboardIcon name="chevron" className={styles.seccionChevron} /></summary>
               <p>El saldo estima la diferencia entre IVA generado y descontable de las operaciones registradas.
-                Las reversiones se restan en su fecha. El descontable se asigna al lugar de compra, incluso si el equipo se trasladó.</p>
+                Las reversiones se restan en su fecha. El descontable se asigna al lugar de compra, incluso si el equipo se trasladó.
+                Los pagos de IVA registrados en cartera se descuentan del saldo acumulado en el panel financiero.</p>
               <p>La utilidad real incluye las notas crédito confirmadas según su fecha de emisión. Descuenta el costo contable, las comisiones y los gastos registrados en cada venta.
                 Si falta el desglose de compra, se conserva el costo histórico completo.</p>
             </details>

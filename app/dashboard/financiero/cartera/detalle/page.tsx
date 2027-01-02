@@ -173,14 +173,14 @@ export default function DetalleCarteraPage() {
 
   const cerrarEdicion = () => { if (!processingRef.current) setEditandoId(null); };
   const abrirEdicion = (item: CarteraHistoryItem) => {
-    if (!esAdmin || unavailable || processingRef.current) return;
+    if (!esAdmin || item.esPagoIva || unavailable || processingRef.current) return;
     setEditandoId(item.id); setValorEditando(String(item.valor));
     setObservacionEditando(item.observacion ?? ""); setSedeEditando(String(item.sedeId)); setErrorEdicion("");
   };
 
   const guardarEdicion = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
-    if (!editandoId || !esAdmin || processingRef.current || initError) return;
+    if (!editandoId || !esAdmin || processingRef.current || initError || items.find(item => item.id === editandoId)?.esPagoIva) return;
     const valor = Number(valorEditando);
     if (!valorEditando.trim() || !Number.isFinite(valor) || valor === 0) { setErrorEdicion("El valor debe ser válido y diferente de cero."); return; }
     if (!sedes.some((sede) => sede.id === Number(sedeEditando))) { setErrorEdicion("Selecciona una sede válida."); return; }
@@ -201,7 +201,7 @@ export default function DetalleCarteraPage() {
   };
 
   const eliminarGasto = async (id: number) => {
-    if (!puedeEliminar || unavailable || processingRef.current) return;
+    if (!puedeEliminar || unavailable || processingRef.current || items.find(item => item.id === id)?.esPagoIva) return;
     if (!window.confirm("¿Deseas eliminar este gasto de cartera?")) return;
     processingRef.current = true; setProcesando(true); setNotice(null);
     loadSequence.current++; loadController.current?.abort();
@@ -287,7 +287,7 @@ export default function DetalleCarteraPage() {
                 : itemsFiltrados.length === 0 ? <tr><td colSpan={6} className={styles.tableState}><DashboardIcon name="document" /><p>No hay gastos de cartera para los filtros seleccionados.</p>{filtroActivo && <button type="button" className={styles.button} onClick={limpiarFiltros}>Limpiar filtros</button>}</td></tr>
                   : paginacion.items.map((item) => { const date = carteraColombiaDate(item.createdAt); return <tr key={item.id}>
                     <td className={styles.id}>#{item.id}</td><td className={styles.date} title={item.createdAt}><span>{date.date}</span><span>{date.time}</span></td><td className={styles.money}>{formatCarteraMoney(item.valor)}</td><td className={styles.observation}>{item.observacion ?? "Sin observación"}</td><td><span className={styles.sedeBadge}>{item.sede?.nombre ?? `Sede ${item.sedeId}`}</span></td><td><div className={styles.actions}>
-                      {esAdmin ? <><button type="button" className={styles.iconButton} disabled={procesando} aria-label={`Editar gasto #${item.id}`} title="Editar gasto" onClick={() => abrirEdicion(item)}><HistoryActionIcon name="edit" /></button>{puedeEliminar && <button type="button" className={`${styles.iconButton} ${styles.delete}`} disabled={procesando} aria-label={`Eliminar gasto #${item.id}`} title="Eliminar gasto" onClick={() => void eliminarGasto(item.id)}><HistoryActionIcon name="trash" /></button>}</> : <span className={styles.readOnly}>Solo consulta</span>}
+                      {item.esPagoIva ? <span className={styles.readOnly}>Pago IVA · Solo consulta</span> : esAdmin ? <><button type="button" className={styles.iconButton} disabled={procesando} aria-label={`Editar gasto #${item.id}`} title="Editar gasto" onClick={() => abrirEdicion(item)}><HistoryActionIcon name="edit" /></button>{puedeEliminar && <button type="button" className={`${styles.iconButton} ${styles.delete}`} disabled={procesando} aria-label={`Eliminar gasto #${item.id}`} title="Eliminar gasto" onClick={() => void eliminarGasto(item.id)}><HistoryActionIcon name="trash" /></button>}</> : <span className={styles.readOnly}>Solo consulta</span>}
                     </div></td>
                   </tr>; })}
           </tbody></table>

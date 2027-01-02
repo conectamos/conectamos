@@ -14,6 +14,7 @@ export type FinancialSummary = {
   totalGastosCartera: number;
   ivaEstimadoPorPagar?: number;
   ivaSaldoAFavor?: number;
+  ivaDisponibleParaAbono?: number;
 };
 
 export type FinancialAlert = {

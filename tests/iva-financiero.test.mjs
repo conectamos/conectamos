@@ -9,6 +9,7 @@ test("GET financiero acumula el IVA al día de Bogotá, asigna la compra al orig
   t.after(() => db.close());
   await db.exec(`
     CREATE TABLE "Sede" (id int PRIMARY KEY);
+    CREATE TABLE "GastoCartera" (id serial PRIMARY KEY, "sedeId" int REFERENCES "Sede", valor float8);
     CREATE TABLE "Venta" (id int PRIMARY KEY);
     CREATE TABLE "RegistroVendedorVenta" (id int PRIMARY KEY);
     CREATE TABLE "InventarioPrincipal" (id int, imei text, costo float8);
@@ -19,7 +20,7 @@ test("GET financiero acumula el IVA al día de Bogotá, asigna la compra al orig
     INSERT INTO "Venta" SELECT generate_series(1,5);
     INSERT INTO "RegistroVendedorVenta" SELECT id FROM "Venta";
   `);
-  for (const script of ["apply-iva", "apply-iva-compras"]) {
+  for (const script of ["apply-iva", "apply-iva-compras", "apply-iva-pagos"]) {
     await db.exec(readFileSync(new URL(`../scripts/${script}.sql`, import.meta.url), "utf8"));
   }
   await db.exec(`
@@ -79,22 +80,27 @@ test("GET financiero acumula el IVA al día de Bogotá, asigna la compra al orig
   };
   const global = await resumen("");
   assert.equal(global.ivaEstimadoPorPagar, 3.66);
+  assert.equal(global.ivaDisponibleParaAbono, 3.66);
   assert.equal(global.ivaSaldoAFavor, 0);
   assert.equal(global.valorBodega, 719);
   assert.equal(global.deudaEquipos, 357);
   assert.equal(global.cajaDisponible, 0);
   const norte = await resumen("1");
   assert.equal(norte.ivaEstimadoPorPagar, 44.16);
+  assert.equal(norte.ivaDisponibleParaAbono, 3.66);
   assert.equal(norte.valorBodega, 500);
   assert.equal(norte.deudaEquipos, 238);
   const sur = await resumen("2");
   assert.equal(sur.ivaEstimadoPorPagar, 0);
+  assert.equal(sur.ivaDisponibleParaAbono, 0);
   assert.equal(sur.ivaSaldoAFavor, 2.5);
   assert.equal(sur.cajaDisponible, 0);
   assert.equal(sur.valorBodega, 219);
   assert.equal(sur.deudaEquipos, 119);
   acceso = { ok: true, esAdmin: false, user: { sedeId: 2, rolNombre: "SUPERVISOR" } };
-  assert.deepEqual(await resumen("1"), sur);
+  const restringido = await resumen("1");
+  assert.ok(!("ivaDisponibleParaAbono" in restringido));
+  assert.deepEqual({ ...restringido, ivaDisponibleParaAbono: 0 }, sur);
   acceso = { ok: false, response: Response.json({}, { status: 403 }) };
   assert.equal((await solicitar("1")).status, 403);
   assert.equal(consultas, 4);

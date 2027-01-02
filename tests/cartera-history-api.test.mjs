@@ -51,6 +51,10 @@ function database({ expenses = [expense, other], movements = [] } = {}) {
       .map(item => ({ ...clone(item), sede: { nombre: `SEDE ${item.sedeId}` } }));
   };
   const db = {
+    $queryRaw: async sql => {
+      assert.match(sql.join("?"), /FROM "IvaPagoCartera"/);
+      return [];
+    },
     gastoCartera: { findMany: findExpenses },
     sede: { findUnique: async ({ where }) => {
       state.calls.push({ type: "sede", id: where.id });
@@ -65,7 +69,7 @@ function database({ expenses = [expense, other], movements = [] } = {}) {
       const findCash = async ({ where, take }) => state.movements.filter(item => matches(item, where)).sort((a, b) => b.id - a.id).slice(0, take ?? Infinity).map(clone);
       const tx = {
         $queryRaw: async (template, ...values) => {
-          assert.match(template.join("?"), /SELECT id FROM "GastoCartera" WHERE id = \? FOR UPDATE/);
+          assert.match(template.join("?"), /FROM "GastoCartera" g WHERE g.id = \? FOR UPDATE OF g/);
           state.calls.push({ type: "lock", id: values[0] }); locked = true;
           return state.expenses.filter(item => item.id === values[0]).map(item => ({ id: item.id }));
         },

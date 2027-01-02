@@ -1,4 +1,5 @@
 import prisma from "@/lib/prisma";
+import type { Prisma } from "@/app/generated/prisma/client";
 
 let ensureSchemaPromise: Promise<void> | null = null;
 
@@ -43,6 +44,18 @@ function ensureCarteraRequestSchema() {
   return ensureSchemaPromise;
 }
 
+// Cartera es un compromiso del balance. Crear un gasto no mueve caja.
+// La reserva del intento y las demás contrapartidas pertenecen a la misma transacción.
+export function crearGastoCartera(
+  tx: Pick<Prisma.TransactionClient, "gastoCartera">,
+  data: { valor: number; observacion: string | null; sedeId: number },
+) {
+  return tx.gastoCartera.create({
+    data,
+    select: { id: true, valor: true, observacion: true, sedeId: true, createdAt: true },
+  });
+}
+
 export async function registrarGastoCarteraUnaVez(input: {
   usuarioId: number;
   clave: string;
@@ -74,10 +87,7 @@ export async function registrarGastoCarteraUnaVez(input: {
     if (request.solicitud !== solicitud) throw new CarteraRequestConflictError();
     if (request.resultado) return { item: request.resultado, replayed: true };
 
-    const gasto = await tx.gastoCartera.create({
-      data: { valor, observacion, sedeId },
-      select: { id: true, valor: true, observacion: true, sedeId: true, createdAt: true },
-    });
+    const gasto = await crearGastoCartera(tx, { valor, observacion, sedeId });
     const resultado = JSON.stringify(gasto);
     await tx.$executeRaw`
       UPDATE "CarteraRegistroSolicitud"

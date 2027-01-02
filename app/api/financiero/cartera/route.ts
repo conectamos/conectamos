@@ -24,6 +24,18 @@ type GastoBase = {
 
 type MovimientoLookupTx = Pick<typeof prisma, "cajaMovimiento">;
 
+class GastoIvaProtegido extends Error {}
+
+async function bloquearGastoEditable(tx: Pick<typeof prisma, "$queryRaw">, id: number) {
+  const [gasto] = await tx.$queryRaw<{ esPagoIva: boolean }[]>`
+    SELECT EXISTS (SELECT 1 FROM "IvaPagoCartera" p WHERE p."gastoId" = g.id) AS "esPagoIva"
+    FROM "GastoCartera" g WHERE g.id = ${id} FOR UPDATE OF g
+  `;
+  if (gasto?.esPagoIva) {
+    throw new GastoIvaProtegido("Un pago de IVA vinculado a cartera no se puede editar ni eliminar.");
+  }
+}
+
 function normalizarNumero(valor: unknown) {
   return Number(valor || 0);
 }
@@ -199,6 +211,12 @@ export async function GET(req: Request) {
       },
     });
 
+    const cobertura = where.sedeId ?? null;
+    const pagos = await prisma.$queryRaw<{ gastoId: number }[]>`
+      SELECT "gastoId" FROM "IvaPagoCartera"
+      WHERE ${cobertura}::integer IS NULL OR "sedeId" = ${cobertura}::integer
+    `;
+    const idsIva = new Set(pagos.map(pago => pago.gastoId));
     const totalGastosCartera = gastos.reduce(
       (acc, item) => acc + normalizarNumero(item.valor),
       0
@@ -207,7 +225,7 @@ export async function GET(req: Request) {
     return NextResponse.json({
       ok: true,
       total: totalGastosCartera,
-      items: gastos,
+      items: gastos.map(gasto => idsIva.has(gasto.id) ? { ...gasto, esPagoIva: true } : gasto),
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("ERROR LISTANDO GASTOS DE CARTERA:", error);
@@ -390,7 +408,7 @@ export async function PATCH(req: Request) {
     }
 
     const resultado = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "GastoCartera" WHERE id = ${id} FOR UPDATE`;
+      await bloquearGastoEditable(tx, id);
       const gastoExistente = await tx.gastoCartera.findUnique({
         where: { id },
         select: {
@@ -449,6 +467,9 @@ export async function PATCH(req: Request) {
       item: resultado,
     });
   } catch (error) {
+    if (error instanceof GastoIvaProtegido) {
+      return NextResponse.json({ error: error.message, codigo: "PAGO_IVA_PROTEGIDO" }, { status: 409 });
+    }
     if (error instanceof MovimientoCarteraAmbiguoError) {
       return NextResponse.json({ error: error.message, codigo: "MOVIMIENTO_AMBIGUO" }, { status: 409 });
     }
@@ -489,7 +510,7 @@ export async function DELETE(req: Request) {
     }
 
     const eliminado = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "GastoCartera" WHERE id = ${id} FOR UPDATE`;
+      await bloquearGastoEditable(tx, id);
       const gastoExistente = await tx.gastoCartera.findUnique({
         where: { id },
         select: {
@@ -535,6 +556,9 @@ export async function DELETE(req: Request) {
       mensaje: "Gasto de cartera eliminado correctamente",
     });
   } catch (error) {
+    if (error instanceof GastoIvaProtegido) {
+      return NextResponse.json({ error: error.message, codigo: "PAGO_IVA_PROTEGIDO" }, { status: 409 });
+    }
     if (error instanceof MovimientoCarteraAmbiguoError) {
       return NextResponse.json({ error: error.message, codigo: "MOVIMIENTO_AMBIGUO" }, { status: 409 });
     }

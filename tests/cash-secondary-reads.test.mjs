@@ -103,10 +103,12 @@ function harness({ esAdmin = true, sedeId = 1, authorized = true, saleRows = sal
   }));
   prisma.$queryRaw = async (sql, sede) => {
     if (sql.join("?").includes("to_regclass")) return [{ disponible: false }];
-    assert.match(sql.join("?"), /FROM "VentaFiscal"/);
+    assert.match(sql.join("?"), /FROM "IvaSaldoAcumulado"/);
     const valorBodega = tables.inventarioSede.filter(i => i.estadoActual === "BODEGA" && (sede === null || i.sedeId === sede))
       .reduce((total, item) => total + item.costo, 0);
-    return [{ ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 0, valorBodega }];
+    const totalGastosCartera = tables.gastoCartera.filter(gasto => sede === null || gasto.sedeId === sede)
+      .reduce((total, item) => total + item.valor, 0);
+    return [{ ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 0, valorBodega, totalGastosCartera }];
   };
   const imports = {
     "@/lib/prisma": { __esModule: true, default: prisma },
