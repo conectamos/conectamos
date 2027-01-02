@@ -852,6 +852,7 @@ export default function OperationsDashboard({
   puedeVerFacturacion,
   puedeVerReporteSiigo,
   puedeVerExtensionesPayJoy = false,
+  puedeVerPayJoy = true,
   canManageInvoices = false,
   canViewIva = false,
   bolsaIva,
@@ -887,6 +888,7 @@ export default function OperationsDashboard({
   puedeVerFacturacion: boolean;
   puedeVerReporteSiigo: boolean;
   puedeVerExtensionesPayJoy?: boolean;
+  puedeVerPayJoy?: boolean;
   canManageInvoices?: boolean;
   canViewIva?: boolean;
   bolsaIva?: BolsaIva | null;
@@ -913,7 +915,7 @@ export default function OperationsDashboard({
   const nuevoInventario: NavigationItem[] = puedeIngresarInventario
     ? [{ href: "/inventario/nuevo", icon: "inventory", label: "Nuevo inventario" }]
     : [];
-  const payJoyExtensionLinks: NavigationItem[] = puedeVerExtensionesPayJoy ? [
+  const payJoyExtensionLinks: NavigationItem[] = puedeVerPayJoy && puedeVerExtensionesPayJoy ? [
     { href: "/vendedor/payjoy/extensiones", icon: "clock", label: "Extensiones PayJoy" },
   ] : [];
   const invoicePaymentLinks: NavigationItem[] = canManageInvoices
@@ -1060,8 +1062,10 @@ export default function OperationsDashboard({
             icon: "loans" as const,
             links: [
               { href: "/dashboard/sumaspay", label: "SUMASPAY" },
-              { href: "/dashboard/payjoy", label: "PayJoy" },
-              { href: "/dashboard/payjoy/40-60", label: "PayJoy 40/60" },
+              ...(puedeVerPayJoy ? [
+                { href: "/dashboard/payjoy", label: "PayJoy" },
+                { href: "/dashboard/payjoy/40-60", label: "PayJoy 40/60" },
+              ] : []),
               { href: "/dashboard/nuovopay", label: "NUOVO" },
               { href: "/dashboard/nuovopay/cartera", label: "Cartera NUOVO" },
               ...(puedeVerEquality ? [{ href: "/dashboard/equality", label: "Trustonic" }] : []),
@@ -1230,7 +1234,7 @@ export default function OperationsDashboard({
           <OperationsTabs sales={commercialAvailable ? <PerformancePanel items={commercial.rendimientoPorSede} mostrarSoloVentas={modoSupervisorSinMontos} context={context} ingresos={commercial.ingresos} detailedRankings={detailedRankings} /> : unavailable}
             evolution={commercialAvailable ? <><p className="mb-3 text-xs text-slate-500">{context} · Ventas por día{esAdmin ? " y utilidad antes de notas crédito" : ""}</p><SalesUtilityChart data={commercial.tendenciaDiaria} mostrarUtilidad={esAdmin} /></> : unavailable}
             financial={commercialAvailable ? <FinancialTab financieras={commercial.topFinancieras} ocultarMonto={modoSupervisorSinMontos} /> : unavailable} />
-          <div className={styles.leader}>{commercialAvailable ? <><LeadingFinancialPanel financieras={commercial.topFinancieras} ocultarMonto={modoSupervisorSinMontos} />{esAdmin && <PayJoyAdvisorsPanel asesores={commercial.topAsesoresPayJoy} context={context} />}</> : <><p className={styles.leaderLabel}>Financiera líder</p>{unavailable}</>}</div>
+          <div className={styles.leader}>{commercialAvailable ? <><LeadingFinancialPanel financieras={commercial.topFinancieras} ocultarMonto={modoSupervisorSinMontos} />{esAdmin && puedeVerPayJoy && <PayJoyAdvisorsPanel asesores={commercial.topAsesoresPayJoy} context={context} />}</> : <><p className={styles.leaderLabel}>Financiera líder</p>{unavailable}</>}</div>
         </section>
         <OperationsToolCenter groups={toolGroups} storageUserKey={storageUserKey ?? usuario} legacyStorageUserKey={usuario} quickActions={quickActions} />
       </>}

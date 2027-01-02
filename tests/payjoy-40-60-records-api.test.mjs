@@ -10,6 +10,10 @@ const compiled = ts.transpileModule(readFileSync(new URL('../app/api/payjoy/40-6
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
 }).outputText;
 const age = {};
+const payjoyAccess = {};
+new Function('exports', ts.transpileModule(readFileSync(new URL('../lib/payjoy-access.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(payjoyAccess);
 new Function('exports', ts.transpileModule(readFileSync(new URL('../lib/payjoy-40-60-age.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(age);
@@ -56,6 +60,7 @@ function environment(role = 'ADMIN') {
     if (name === '@/lib/auth') return { getSessionUser: async () => controls.role === null ? null : { id: 8, rolNombre: controls.role, nombre: 'Autor sesión QA', usuario: 'qa' } };
     if (name === '@/lib/payjoy-40-60-store') return store;
     if (name === '@/lib/payjoy-40-60-age') return age;
+    if (name === '@/lib/payjoy-access') return payjoyAccess;
     throw Error('Dependencia inesperada en prueba aislada: ' + name);
   }, loaded, loaded.exports, { error() {} });
   return { route: loaded.exports, calls, controls, records };

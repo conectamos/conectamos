@@ -11,6 +11,8 @@ const compile = file => ts.transpileModule(readFileSync(new URL('../' + file, im
 const storeCode = compile('lib/payjoy-40-60-store.ts');
 const routeCode = compile('app/api/payjoy/40-60/registros/route.ts');
 const age = {};
+const payjoyAccess = {};
+new Function('exports', compile('lib/payjoy-access.ts'))(payjoyAccess);
 new Function('exports', compile('lib/payjoy-40-60-age.ts'))(age);
 const key = '7c8be860-7ced-41d1-a58b-05a8de7e4d08';
 const rows = () => Array.from({ length: 32 }, (_, i) => ({ id: 'qa-' + i, week: 'SEMANA QA',
@@ -84,6 +86,7 @@ function environment() {
     if (name === '@/lib/auth') return { getSessionUser: async () => structuredClone(controls.user) };
     if (name === '@/lib/payjoy-40-60-store') return storeModule.exports;
     if (name === '@/lib/payjoy-40-60-age') return age;
+    if (name === '@/lib/payjoy-access') return payjoyAccess;
     throw Error('Unexpected dependency in isolated route: ' + name);
   }, routeModule, routeModule.exports, { error() {} });
   const call = async (method, body, query) => { const response = await routeModule.exports[method](request(method, body, query)); return { status: response.status, body: await response.json() }; };

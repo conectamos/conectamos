@@ -102,6 +102,7 @@ export async function registrarCliente({ pg, db, sede, imei, referencia, credito
   assert.deepEqual([registro.perfilVendedorId, registro.sedeId, registro.referenciaEquipo, registro.documentoNumero],
     [perfil.id, sede.id, referencia, "000001"]);
   assert.equal(registro.puntoVenta,sede.nombre);
+  assert.equal(registro.usuarioRegistroId,session.id);
   assert.deepEqual([registro.estadoVentaRegistro, registro.ventaIdRelacionada, registro.siigoInvoiceId,
     registro.siigoInvoiceAttempt], ["PENDIENTE", null, null, 0]);
   assert.equal(registro.bolsaGananciaHabilitada, true);

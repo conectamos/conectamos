@@ -3,8 +3,10 @@ import { getSessionUser } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import {
   esPerfilAdministrativo,
+  esAdministradorCentral,
   esPerfilAuditor,
   esPerfilRegistroVenta,
+  esPerfilSupervisor,
   esPerfilVendedor,
   esRolAdministrativo,
   esRolAuditor,
@@ -1264,17 +1266,20 @@ export async function POST(req: Request) {
       return access.response;
     }
 
-    await ensureVendorProfilesSchema();
-
-    if (!access.session.perfilId) {
+    const administrador = esAdministradorCentral(access.session);
+    const perfilOperativo = Boolean(access.session.perfilId &&
+      (esPerfilRegistroVenta(access.session.perfilTipo) || esPerfilSupervisor(access.session.perfilTipo)));
+    if (esRolAuditor(access.session.rolNombre) || esPerfilAuditor(access.session.perfilTipo) ||
+        (!administrador && !perfilOperativo)) {
       return NextResponse.json(
         {
-          error:
-            "Como administrador puedes consultar registros aqui, pero para crear uno nuevo debes entrar con un perfil vendedor o supervisor activo.",
+          error: "No tienes permiso para crear registros de venta con este perfil.",
         },
-        { status: 400 }
+        { status: 403 }
       );
     }
+
+    await ensureVendorProfilesSchema();
 
     const body = (await req.json()) as Record<string, unknown>;
     const modoManual = body.modoManual === true;
@@ -1360,10 +1365,10 @@ export async function POST(req: Request) {
       }
     }
 
-    const perfilId = access.session.perfilId;
+    const perfilId = access.session.perfilId ?? null;
     const creado = await prisma.$transaction(async (tx) => {
       await validarSedesActivasOperacion(tx, [access.session.sedeId, sedeRegistro.id]);
-      await validarPerfilActivoOperacion(tx, perfilId);
+      if (perfilId) await validarPerfilActivoOperacion(tx, perfilId);
       if (esVendedor) {
         const [sedeActual] = await tx.$queryRaw<Array<{ nombre: string; soloInventarioPorCobrar: boolean }>>`
           SELECT "nombre", "soloInventarioPorCobrar" FROM "Sede"
@@ -1377,14 +1382,16 @@ export async function POST(req: Request) {
       return tx.registroVendedorVenta.create({
         data: {
           perfilVendedorId: perfilId,
+          usuarioRegistroId: access.session.id,
           sedeId: sedeRegistro.id,
           ...payload.data,
           puntoVenta: sedeRegistro.nombre,
           referenciaEquipo: equipoValidado.equipo.referencia,
           tipoProducto: equipoValidado.equipo.tipoProducto,
           color: equipoValidado.equipo.color ?? payload.data.color ?? null,
-          asesorNombre:
-            payload.data.asesorNombre ??
+          asesorNombre: administrador
+            ? access.session.perfilNombre ?? access.session.nombre
+            : payload.data.asesorNombre ??
             access.session.perfilNombre ??
             access.session.nombre,
         },

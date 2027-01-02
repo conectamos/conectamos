@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import test from "node:test";
 import ts from "typescript";
+import { modules } from "./invoice-payments-test-helpers.mjs";
+const payjoyAccess = modules({}).load("lib/payjoy-access.ts");
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const require = createRequire(import.meta.url), jsx = require("react/jsx-runtime");
 const PAGE = "app/vendedor/registros/inconsistencias/workspace.tsx";
@@ -28,7 +30,7 @@ function probe({initial={},session=admin,respond,includeCierre=true}={}){
  const hooks={useState(value){const name=states[cursor++];assert.ok(name);if(!(name in state))state[name]=typeof value==="function"?value():value;return [state[name],next=>{state[name]=typeof next==="function"?next(state[name]):next;}];},useMemo:callback=>callback(),useRef(value){return refs[refCursor++]??=( {current:value});},useEffect(){}};
  const loaded={exports:{}};
  const imports={react:hooks,"react/jsx-runtime":jsx,"next/link":{__esModule:true,default:({children,...props})=>jsx.jsx("a",{...props,children})},"next/image":{__esModule:true,default:props=>jsx.jsx("img",props)},"@/app/dashboard/_components/dashboard-icon":{__esModule:true,default:()=>null},"@/app/ventas/_components/sales-dashboard-parts":{SalesProfile:props=>jsx.jsxs("div",{children:[props.name," ",props.role,jsx.jsx("button",{children:"Cerrar sesión"})]})},"./inconsistencies.module.css":css};
- new Function("require","module","exports","fetch",compile(source(PAGE)))(name=>{assert.ok(name in imports,`Import inesperado ${name}`);return imports[name];},loaded,loaded.exports,async(url,options={})=>{calls.push({url,options});const value=respond?await respond(url,options):{ok:true,data:{resultados:[],paginacion:{snapshot:"2026-10-24T16:00:00Z",cursorSiguiente:null}}};return value instanceof Response?value:{ok:value.ok,json:async()=>value.data};});
+ new Function("require","module","exports","fetch",compile(source(PAGE)))(name=>{if(name==="@/lib/payjoy-access")return payjoyAccess;assert.ok(name in imports,`Import inesperado ${name}`);return imports[name];},loaded,loaded.exports,async(url,options={})=>{calls.push({url,options});const value=respond?await respond(url,options):{ok:true,data:{resultados:[],paginacion:{snapshot:"2026-10-24T16:00:00Z",cursorSiguiente:null}}};return value instanceof Response?value:{ok:value.ok,json:async()=>value.data};});
  return {state,calls,render(){cursor=refCursor=0;return resolve(loaded.exports.default({fechaHoy:"2026-10-24",mesActual:"2026-10",session,includeCierre}));}};
 }
 function apiProbe(path,{session={perfilTipo:"ADMINISTRADOR",rolNombre:"ADMIN",perfilId:7},configured=true,records=null}={}){
@@ -39,7 +41,7 @@ function apiProbe(path,{session={perfilTipo:"ADMINISTRADOR",rolNombre:"ADMIN",pe
  const lookup=financial=>async documento=>{calls.push({financial,documento});return {documento,financiera:financial,creditoAutorizado:1200000};};
  const dates={getTodayBogotaDateKey:()=>"2026-10-24",getBogotaDateKey:date=>new Intl.DateTimeFormat("en-CA",{timeZone:"America/Bogota"}).format(date),getBogotaDayRangeFromInput:day=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return null;const start=new Date(`${day}T05:00:00.000Z`);return {start,end:new Date(start.getTime()+86400000)};},getBogotaMonthRangeFromInput:()=>null};
  const imports={"next/server":{NextResponse:{json:(data,options)=>Response.json(data,options)}},"@/lib/auth":{getSessionUser:async()=>session},"@/lib/access-control":{puedeAccederPanelVendedor:()=>true,esPerfilRegistroVenta:tipo=>tipo==="VENDEDOR",esRolAdministrativo:role=>["ADMIN","AUDITOR"].includes(role),esPerfilAdministrativo:tipo=>tipo==="ADMINISTRADOR"},"@/lib/vendor-profile-schema":{ensureVendorProfilesSchema:async()=>{}},"@/lib/prisma":{__esModule:true,default:prisma},"@/lib/ventas-utils":dates,"@/lib/credit-date-utils":{normalizeDateKey:()=>null,shiftDateKey:()=>"2026-10-23"},"@/lib/payjoy-retail":{isPayJoyRetailConfigured:()=>true},"@/lib/finserpayconsulta":{isFinserpayConsultaConfigured:()=>true},"@/lib/sumasconsulta":{...provider("Sumas"),SumasConsultaConfigError:LookupError,SumasConsultaLookupError:LookupError,obtenerCreditoSumasPayPorCedula:lookup("SUMASPAY")},"@/lib/addiconsulta":{...provider("Addi"),AddiConsultaConfigError:LookupError,AddiConsultaLookupError:LookupError,obtenerCreditoAddiPorCedula:lookup("ADDI")},"@/lib/aloconsulta":{...provider("Alo"),AloConsultaConfigError:LookupError,AloConsultaLookupError:LookupError,obtenerCreditoAloParaRegistro:lookup("ALO CREDIT")}};
- new Function("require","module","exports","console",compile(source(path)))(name=>{assert.ok(name in imports,`Import activo no permitido: ${name}`);return imports[name];},loaded,loaded.exports,{error(){},info(){}});
+ new Function("require","module","exports","console",compile(source(path)))(name=>{if(name==="@/lib/payjoy-access")return payjoyAccess;assert.ok(name in imports,`Import activo no permitido: ${name}`);return imports[name];},loaded,loaded.exports,{error(){},info(){}});
  return {calls,get:query=>loaded.exports.GET(new Request(`http://qa.local/api?${query}`)),post:body=>loaded.exports.POST(new Request("http://qa.local/api",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}))};
 }
 
@@ -54,6 +56,35 @@ test("el informe legado conserva registros ESMIO sin consultarlos ni modificar s
  assert.equal(response.status,200);assert.deepEqual(data.resultados,[]);assert.deepEqual(p.calls,[]);assert.equal(JSON.stringify(record),before);
 });
 test("las APIs mantienen la exigencia de sesión antes de consultar",async()=>{for(const path of ["app/api/vendedor/registros/inconsistencias/route.ts","app/api/vendedor/registros/creditos-financieras/route.ts"]){const p=apiProbe(path,{session:null});assert.equal((await p.get("documento=123456&desde=2026-10-01&hasta=2026-10-24&proveedor=PAYJOY")).status,401);assert.deepEqual(p.calls,[]);}});
+test("el auditor con PAYJOY oculto solo ve SUMASPAY y ADDI y seleccionar todas conserva esa restricción",()=>{
+ const p=probe({session:{...admin,rolNombre:"AUDITOR",payjoyOculto:true}});
+ let tree=p.render();
+ assert.doesNotMatch(text(tree),/PAYJOY/);
+ assert.match(text(tree),/2 disponibles/);
+ assert.equal(nodes(tree,"input").filter(item=>item.props.type==="checkbox").length,2);
+ assert.deepEqual(p.state.proveedoresSeleccionados,["SUMASPAY","ADDI"]);
+ button(tree,"Limpiar").props.onClick();
+ button(p.render(),"Seleccionar todas").props.onClick();
+ assert.deepEqual(p.state.proveedoresSeleccionados,["SUMASPAY","ADDI"]);
+});
+test("el auditor restringido no consulta ni modifica revisiones PAYJOY por la API directa",async()=>{
+ const p=apiProbe("app/api/vendedor/registros/inconsistencias/route.ts",{session:{...admin,rolNombre:"AUDITOR",perfilTipo:"AUDITOR",payjoyOculto:true}});
+ for(const query of ["desde=2026-10-01&hasta=2026-10-24&proveedor=PAYJOY","fecha=2026-10-24&proveedor=PAYJOY"]){
+  assert.equal((await p.get(query)).status,403);
+ }
+ assert.equal((await p.post({registroId:9,proveedor:"PAYJOY"})).status,403);
+ assert.deepEqual(p.calls,[]);
+});
+test("la revisión legada del perfil restringido conserva SUMASPAY y excluye consultas remotas PAYJOY sin reescribir ventas",async()=>{
+ const record={id:12,createdAt:new Date("2026-10-24T12:00:00Z"),clienteNombre:"Cliente QA",documentoNumero:"00123456789",serialImei:"001234567890123",puntoVenta:"SEDE 6",asesorNombre:"Asesor QA",plataformaCredito:"PAYJOY",creditoAutorizado:1250000,cuotaInicial:0,valorCuota:100000,numeroCuotas:12,frecuenciaCuota:"MENSUAL",financierasDetalle:[]};
+ const records=[record,{...record,id:13,plataformaCredito:"SUMASPAY"}],before=JSON.stringify(records);
+ const p=apiProbe("app/api/vendedor/registros/inconsistencias/route.ts",{session:{...admin,rolNombre:"AUDITOR",perfilTipo:"AUDITOR",payjoyOculto:true},records});
+ const response=await p.get("fecha=2026-10-24"),data=await response.json();
+ assert.equal(response.status,200);
+ assert.deepEqual(data.resultados.map(item=>item.proveedor),["SUMASPAY"]);
+ assert.deepEqual(p.calls.map(item=>item.financial),["SUMASPAY"]);
+ assert.equal(JSON.stringify(records),before);
+});
 test("ESMIO no activa autocompletar y sus aliases históricos permanecen intactos",()=>{const s=source("app/vendedor/registros/workspace.tsx"),ast=ts.createSourceFile("registration.tsx",s,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);const fn=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==="esPlataformaConsultaCedula");assert.doesNotMatch(fn.getText(ast),/esPlataformaEsmio/);assert.ok(source("lib/ventas-financieras.ts").includes('aliases: ["ESMIO", "ESMIOPCION", "ESMIOPCIÓN"]'));assert.match(source("lib/cierre-domain.ts"),/ESMIOPCION: "ESMIO"/);});
 test("la navegación superior conserva módulos y permisos y solo ofrece tres financieras activas",()=>{for(const role of ["ADMIN","AUDITOR","SEDE"]){const p=probe({session:{...admin,rolNombre:role}}),tree=p.render(),links=nodes(tree,"a");assert.ok(!nodes(tree,"aside").length);assert.ok(links.some(item=>item.props.href==="/ventas"&&item.props["aria-current"]==="page"));for(const href of ["/dashboard","/ventas","/inventario","/prestamos","/caja","/cierre","/dashboard/aprobaciones","/vendedor/registros"])assert.ok(links.some(item=>item.props.href===href));assert.equal(links.some(item=>item.props.href==="/dashboard/sedes"),role!=="SEDE");const checks=nodes(tree,"input").filter(item=>item.props.type==="checkbox");assert.equal(checks.length,3);assert.doesNotMatch(text(tree),/ESMIO/);assert.ok(button(tree,"Cerrar sesión"));}});
 test("supervisor sin permiso de CIERRE conserva la navegación de inconsistencias",()=>{const p=probe({session:{...admin,rolNombre:"ADMIN",perfilTipoLabel:"Supervisor"},includeCierre:false}),tree=p.render();assert.ok(!nodes(tree,"a").some(item=>item.props.href==="/cierre"));assert.ok(nodes(tree,"a").some(item=>item.props.href==="/ventas"));});

@@ -18,6 +18,7 @@ function load(path, imports, injected = {}, transform = value => value) {
   }).outputText;
   const loaded = { exports: {} };
   new Function('require', 'module', 'exports', 'console', ...Object.keys(injected), output)(name => {
+    if (name === '@/lib/payjoy-access') return load('lib/payjoy-access.ts', {});
     assert.ok(name in imports, `Dependencia inesperada: ${name}`);
     return imports[name];
   }, loaded, loaded.exports, { error() {}, warn() {} }, ...Object.values(injected));

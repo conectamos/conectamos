@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
+import { puedeVerPayJoy } from "@/lib/payjoy-access";
 import { getPayJoyPaymentSnapshot } from "@/lib/payjoy";
 import {
   deleteStoredPayJoyCutById,
@@ -480,7 +481,7 @@ async function getAdminUser() {
     return NextResponse.json({ error: "No autenticado" }, { status: 401 });
   }
 
-  if (!isAdmin(user.rolNombre)) {
+  if (!puedeVerPayJoy(user) || !isAdmin(user.rolNombre)) {
     return NextResponse.json(
       { error: "Solo el admin puede acceder a Cartera PayJoy." },
       { status: 403 }

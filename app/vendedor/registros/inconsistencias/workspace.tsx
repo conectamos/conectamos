@@ -3,12 +3,14 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { puedeVerPayJoy } from "@/lib/payjoy-access";
 import type { NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import styles from "./inconsistencies.module.css";
 
 type SessionProps = {
+  payjoyOculto?: boolean;
   nombre: string;
   sedeNombre: string;
   rolNombre: string;
@@ -186,6 +188,9 @@ export default function InconsistenciasCreditosWorkspace({
   mesActual: string;
   session: SessionProps;
 }) {
+  const proveedoresDisponibles = puedeVerPayJoy(session)
+    ? [...PROVEEDORES_MENSUALES]
+    : PROVEEDORES_MENSUALES.filter(proveedor => proveedor !== "PAYJOY");
   const [tipoPeriodo, setTipoPeriodo] = useState<TipoPeriodo>("MES");
   const [fechaDia, setFechaDia] = useState(fechaHoy);
   const [fechaDesde, setFechaDesde] = useState(`${mesActual}-01`);
@@ -193,7 +198,7 @@ export default function InconsistenciasCreditosWorkspace({
   const [mes, setMes] = useState(mesActual);
   const [proveedoresSeleccionados, setProveedoresSeleccionados] = useState<
     ProveedorMensual[]
-  >([...PROVEEDORES_MENSUALES]);
+  >([...proveedoresDisponibles]);
   const [reporte, setReporte] = useState<ReporteRevision | null>(null);
   const [cargando, setCargando] = useState(false);
   const [progreso, setProgreso] = useState("");
@@ -473,7 +478,7 @@ export default function InconsistenciasCreditosWorkspace({
     setProveedoresSeleccionados((actuales) =>
       actuales.includes(proveedor)
         ? actuales.filter((item) => item !== proveedor)
-        : PROVEEDORES_MENSUALES.filter(
+        : proveedoresDisponibles.filter(
             (item) => item === proveedor || actuales.includes(item)
           )
     );
@@ -517,7 +522,7 @@ export default function InconsistenciasCreditosWorkspace({
           {tipoPeriodo === "MES" ? <label>Mes de registros<input type="month" value={mes} max={mesActual} disabled={cargando || Boolean(marcandoRevision)} onChange={event => { setMes(event.target.value); limpiarInforme(); }} /></label> : tipoPeriodo === "DIA" ? <label>Fecha de registros<input type="date" value={fechaDia} max={fechaHoy} disabled={cargando || Boolean(marcandoRevision)} onChange={event => { setFechaDia(event.target.value); limpiarInforme(); }} /></label> : <div className={styles.dateRange}><label>Desde<input type="date" value={fechaDesde} max={fechaHoy} disabled={cargando || Boolean(marcandoRevision)} onChange={event => { setFechaDesde(event.target.value); limpiarInforme(); }} /></label><label>Hasta<input type="date" value={fechaHasta} max={fechaHoy} disabled={cargando || Boolean(marcandoRevision)} onChange={event => { setFechaHasta(event.target.value); limpiarInforme(); }} /></label></div>}
           <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void analizar()} disabled={cargando || Boolean(marcandoRevision) || periodoIncompleto || proveedoresSeleccionados.length === 0}><DashboardIcon name={cargando ? "refresh" : "search"} />{cargando ? "Consultando…" : "Analizar créditos"}</button>
         </div>
-        <div className={styles.providers}><div className={styles.providersHeading}><div><strong>Financieras</strong><span>{PROVEEDORES_MENSUALES.length} disponibles para consultar</span></div><div><button type="button" disabled={cargando || Boolean(marcandoRevision)} onClick={() => { setProveedoresSeleccionados([...PROVEEDORES_MENSUALES]); limpiarInforme(); }}>Seleccionar todas</button><button type="button" disabled={cargando || Boolean(marcandoRevision)} onClick={() => { setProveedoresSeleccionados([]); limpiarInforme(); }}>Limpiar</button></div></div><div className={styles.providerOptions}>{PROVEEDORES_MENSUALES.map(proveedor => <label key={proveedor} className={proveedoresSeleccionados.includes(proveedor) ? styles.providerSelected : undefined}><input type="checkbox" checked={proveedoresSeleccionados.includes(proveedor)} disabled={cargando || Boolean(marcandoRevision)} onChange={() => alternarProveedor(proveedor)} /><span>{ETIQUETAS_PROVEEDOR[proveedor]}</span></label>)}</div></div>
+        <div className={styles.providers}><div className={styles.providersHeading}><div><strong>Financieras</strong><span>{proveedoresDisponibles.length} disponibles para consultar</span></div><div><button type="button" disabled={cargando || Boolean(marcandoRevision)} onClick={() => { setProveedoresSeleccionados([...proveedoresDisponibles]); limpiarInforme(); }}>Seleccionar todas</button><button type="button" disabled={cargando || Boolean(marcandoRevision)} onClick={() => { setProveedoresSeleccionados([]); limpiarInforme(); }}>Limpiar</button></div></div><div className={styles.providerOptions}>{proveedoresDisponibles.map(proveedor => <label key={proveedor} className={proveedoresSeleccionados.includes(proveedor) ? styles.providerSelected : undefined}><input type="checkbox" checked={proveedoresSeleccionados.includes(proveedor)} disabled={cargando || Boolean(marcandoRevision)} onChange={() => alternarProveedor(proveedor)} /><span>{ETIQUETAS_PROVEEDOR[proveedor]}</span></label>)}</div></div>
       </section>
       {error && <div className={styles.error} role="alert"><DashboardIcon name="warning" /><span>{error}</span></div>}
       {cargando && <div className={styles.progress} role="status"><DashboardIcon name="refresh" /><div><strong>{progreso || "Comparando registros con las plataformas"}</strong><span>Procesando todos los bloques del periodo seleccionado.</span></div></div>}

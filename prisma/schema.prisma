@@ -222,6 +222,7 @@ model Usuario {
   rol                      Rol                         @relation(fields: [rolId], references: [id])
   sede                     Sede                        @relation(fields: [sedeId], references: [id])
   ventas                   Venta[]
+  registrosVentaCreados     RegistroVendedorVenta[]     @relation("RegistroVentaAutor")
   arqueosDiarios           ArqueoDiario[]
   importacionesCartera     CargaCarteraNuovo[]
   facturasProveedorCreadas FacturaProveedor[]          @relation("FacturaProveedorCreadaPor")
@@ -845,7 +846,8 @@ model PayJoyContactSuppression {
 
 model RegistroVendedorVenta {
   id                              Int       @id @default(autoincrement())
-  perfilVendedorId                Int
+  perfilVendedorId                Int?
+  usuarioRegistroId               Int?
   sedeId                          Int
   ciudad                          String?
   puntoVenta                      String?
@@ -927,11 +929,13 @@ model RegistroVendedorVenta {
   createdAt                       DateTime  @default(now())
   updatedAt                       DateTime  @updatedAt
 
-  perfilVendedor                 PerfilVendedor                  @relation(fields: [perfilVendedorId], references: [id], onDelete: Cascade)
+  perfilVendedor                 PerfilVendedor?                 @relation(fields: [perfilVendedorId], references: [id], onDelete: Cascade)
+  usuarioRegistro                Usuario?                        @relation("RegistroVentaAutor", fields: [usuarioRegistroId], references: [id], onDelete: SetNull)
   sede                           Sede                            @relation(fields: [sedeId], references: [id], onDelete: Cascade)
   revisionInconsistenciaCreditos RevisionInconsistenciaCredito[]
 
   @@index([perfilVendedorId, createdAt])
+  @@index([usuarioRegistroId, createdAt])
   @@index([sedeId, createdAt])
   @@index([documentoNumero, serialImei, eliminadoEn])
   @@index([serialImei, estadoVentaRegistro, createdAt])

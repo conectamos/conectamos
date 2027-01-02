@@ -1,3 +1,4 @@
+import { consultarPayJoyOculto } from "@/lib/payjoy-visibility";
 import { cookies } from "next/headers";
 import prisma from "@/lib/prisma";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/session";
@@ -137,6 +138,7 @@ export async function getSessionUser(sessionTokenOverride?: string) {
     rolId: user.rolId,
     rolNombre,
     sessionKey: session.sessionKey ?? null,
+    payjoyOculto: await consultarPayJoyOculto(perfil?.id ?? null, perfil?.tipo ?? null),
     perfilId: perfil?.id ?? null,
     perfilNombre: perfil?.nombre ?? null,
     perfilTipo: perfil?.tipo ?? null,

@@ -8,6 +8,7 @@ import { canAccessCrmInternal } from "@/lib/crm-internal-access";
 import { marketingAccessFor } from "@/lib/marketing-access";
 import { consultarPermisoIngresoInventario } from "@/lib/inventory-intake-policy";
 import { puedeConsultarExtensionesPayJoy } from "@/lib/payjoy-extensions-access";
+import { puedeVerPayJoy } from "@/lib/payjoy-access";
 import prisma from "@/lib/prisma";
 import {
   esAdministradorCentral,
@@ -736,6 +737,7 @@ export default async function DashboardPage({
   const esAdmin = esRolAdministrativo(session.rolNombre);
   const puedeVerBodegaIphone = puedeGestionarBodegaIphone(session);
   const puedeVerExtensionesPayJoy = puedeConsultarExtensionesPayJoy(session);
+  const puedeVerModuloPayJoy = puedeVerPayJoy(session);
   const esFacturador = esPerfilFacturador(session.perfilTipo);
   const esPerfilVentas = esPerfilRegistroVenta(session.perfilTipo);
   const esApoyoOperativo = esPerfilApoyoOperativo(session.perfilTipo);
@@ -954,7 +956,9 @@ export default async function DashboardPage({
           canViewIva={puedeVerIva}
           bolsaIva={resultadoIva?.status === "fulfilled" ? resultadoIva.value : null}
           iphoneNavigation={puedeVerBodegaIphone ? bodegaIphoneNavigation : undefined}
-          commercial={resumenComercialMensual}
+          commercial={puedeVerModuloPayJoy
+            ? resumenComercialMensual
+            : { ...resumenComercialMensual, topAsesoresPayJoy: [] }}
           commercialAvailable={resumenComercialDisponible}
           coverageLabel={coberturaDashboard}
           detailedRankings={
@@ -997,6 +1001,7 @@ export default async function DashboardPage({
           puedeVerFacturacion={puedeVerFacturacion}
           puedeVerReporteSiigo={puedeVerReporteSiigo}
           puedeVerExtensionesPayJoy={puedeVerExtensionesPayJoy}
+          puedeVerPayJoy={puedeVerModuloPayJoy}
           rolUsuario={rolUsuario}
           sedeId={sedeSeleccionada?.id ?? null}
           sedes={sedes}
@@ -1296,7 +1301,7 @@ export default async function DashboardPage({
 
   const mapModuleKeys = (keys: ModuleKey[]) =>
     keys
-      .filter((key) => (key === "equality" ? puedeVerEquality : true))
+      .filter((key) => key === "equality" ? puedeVerEquality : key === "payjoy" ? puedeVerModuloPayJoy : true)
       .map((key) => moduleCatalog[key]);
 
   const adminModuleSections: ModuleSectionConfig[] = esAdmin
@@ -1332,8 +1337,9 @@ export default async function DashboardPage({
         {
           eyebrow: "Plataformas",
           title: "Plataformas externas",
-          description:
-            "Accesos directos a SUMASPAY, PayJoy, NUOVO y Trustonic para consulta y seguimiento.",
+          description: puedeVerModuloPayJoy
+            ? "Accesos directos a SUMASPAY, PayJoy, NUOVO y Trustonic para consulta y seguimiento."
+            : "Accesos directos a SUMASPAY, NUOVO y Trustonic para consulta y seguimiento.",
           modules: mapModuleKeys(["sumaspay", "payjoy", "nuovo", "equality"]),
         },
       ]

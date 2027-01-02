@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
+import { puedeVerPayJoy } from "@/lib/payjoy-access";
 import prisma from "@/lib/prisma";
 import {
   esPerfilAdministrativo,
@@ -946,6 +947,9 @@ export async function GET(req: Request) {
     }
 
     const url = new URL(req.url);
+    if (identificarProveedor(url.searchParams.get("proveedor")) === "PAYJOY" && !puedeVerPayJoy(session)) {
+      return NextResponse.json({ error: "Tu perfil no tiene acceso a PAYJOY." }, { status: 403 });
+    }
 
     if (
       url.searchParams.has("desde") ||
@@ -1011,7 +1015,7 @@ export async function GET(req: Request) {
         .map((detalle) => {
           const proveedor = identificarProveedor(detalle.plataformaCredito);
 
-          if (!proveedor) {
+          if (!proveedor || (proveedor === "PAYJOY" && !puedeVerPayJoy(session))) {
             return null;
           }
 
@@ -1245,6 +1249,9 @@ export async function POST(req: Request) {
     const body = (await req.json()) as Record<string, unknown>;
     const registroId = Number(body.registroId);
     const proveedor = identificarProveedor(body.proveedor);
+    if (proveedor === "PAYJOY" && !puedeVerPayJoy(session)) {
+      return NextResponse.json({ error: "Tu perfil no tiene acceso a PAYJOY." }, { status: 403 });
+    }
 
     if (!Number.isInteger(registroId) || registroId <= 0 || !proveedor) {
       return NextResponse.json(

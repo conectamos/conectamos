@@ -1,6 +1,8 @@
 import { normalizarPerfilTipo, normalizarRolNombre } from "@/lib/access-control";
+import { puedeVerPayJoy } from "@/lib/payjoy-access";
 
 export type PayJoyExtensionsSession = {
+  payjoyOculto?: boolean;
   perfilTipo?: unknown;
   rolNombre?: unknown;
   perfilId?: number | null;
@@ -16,7 +18,7 @@ function esIdValido(value: unknown): value is number {
 }
 
 export function puedeConsultarExtensionesPayJoy(session: PayJoyExtensionsSession | null | undefined) {
-  if (!session) return false;
+  if (!session || !puedeVerPayJoy(session)) return false;
   const perfil = normalizarPerfilTipo(session.perfilTipo);
   const rol = normalizarRolNombre(session.rolNombre);
 

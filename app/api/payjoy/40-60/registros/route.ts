@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
+import { puedeVerPayJoy } from "@/lib/payjoy-access";
 import { calendarDayNumber, colombiaCalendarDate } from "@/lib/payjoy-40-60-age";
 import {
   deleteStoredFortySixtyRecordById,
@@ -29,7 +30,7 @@ async function getAdminUser() {
     return NextResponse.json({ error: "No autenticado" }, { status: 401 });
   }
 
-  if (!isAdmin(user.rolNombre)) {
+  if (!puedeVerPayJoy(user) || !isAdmin(user.rolNombre)) {
     return NextResponse.json(
       { error: "No autorizado para usar este modulo." },
       { status: 403 }

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
+import { puedeVerPayJoy } from "@/lib/payjoy-access";
 import {
   listPayJoyFortySixtyWeeks,
   parsePayJoyFortySixtyWorkbook,
@@ -15,7 +16,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "No autenticado" }, { status: 401 });
     }
 
-    if (!["ADMIN", "AUDITOR"].includes(String(user.rolNombre || "").toUpperCase())) {
+    if (!puedeVerPayJoy(user) || !["ADMIN", "AUDITOR"].includes(String(user.rolNombre || "").toUpperCase())) {
       return NextResponse.json(
         { error: "No autorizado para usar este modulo." },
         { status: 403 }

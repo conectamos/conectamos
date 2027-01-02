@@ -97,8 +97,8 @@ function setup(session, {
     "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: async () => {} },
     "@/lib/active-operational-entities": {
       EntidadOperativaInactivaError: class extends Error {},
-      validarPerfilActivoOperacion: async () => {},
-      validarSedesActivasOperacion: async () => {},
+      validarPerfilActivoOperacion: async (_tx, id) => { calls.push({ action: "validar-perfil", id }); },
+      validarSedesActivasOperacion: async (_tx, ids) => { calls.push({ action: "validar-sedes", ids }); },
     },
     "@/lib/vendor-sale-inventory": {
       buscarEquipoRegistroVentaPorImei: async (_imei, sedeId) => {
@@ -168,6 +168,65 @@ test("POST y PATCH de supervisor y administrador conservan los puntos disponible
       }
     }
   }
+});
+
+test("el administrador sin perfil registra la venta con su cuenta real y la sede elegida", async () => {
+  const session = { ...administrator, id: 70, nombre: "Administradora QA", usuario: "admin.qa",
+    perfilId: null, perfilNombre: null, perfilTipo: null, sedeId: 90 };
+  const x = setup(session);
+  const response = await x.request("POST", "SEDE 1", {
+    asesorNombre: "Nombre enviado ajeno", perfilVendedorId: 999, usuarioRegistroId: 999,
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  const creado = x.calls.find(({ action }) => action === "create").data;
+  assert.deepEqual([creado.perfilVendedorId, creado.usuarioRegistroId, creado.asesorNombre, creado.sedeId, creado.puntoVenta],
+    [null, 70, "Administradora QA", 1, "SEDE 1"]);
+  assert.deepEqual(x.calls.find(({ action }) => action === "validar-sedes").ids, [90, 1]);
+  assert.equal(x.calls.some(({ action }) => action === "validar-perfil"), false);
+  assert.equal(creado.estadoVentaRegistro, undefined);
+  assert.equal(creado.ventaIdRelacionada, undefined);
+  assert.equal(creado.numeroFactura, undefined);
+  assert.equal(creado.siigoInvoiceId, undefined);
+});
+
+test("los perfiles existentes conservan su identidad y las nuevas altas guardan al usuario autenticado", async () => {
+  for (const session of [vendedor, supervisor, administrator]) {
+    const x = setup({ ...session, nombre: "Cuenta base QA", perfilNombre: "Perfil real QA" });
+    const response = await x.request("POST", "SEDE 1", { asesorNombre: "Asesor declarado" });
+    assert.equal(response.status, 200, await response.clone().text());
+    const creado = x.calls.find(({ action }) => action === "create").data;
+    assert.equal(creado.perfilVendedorId, session.perfilId);
+    assert.equal(creado.usuarioRegistroId, session.id);
+    assert.equal(creado.asesorNombre, session === administrator ? "Perfil real QA" : "Asesor declarado");
+    assert.equal(x.calls.find(({ action }) => action === "validar-perfil").id, session.perfilId);
+  }
+});
+
+test("un auditor, perfil restringido sin identidad y visitante no adquieren permiso de crear", async () => {
+  const profiles = [
+    [{ ...administrator, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" }, 403],
+    [{ ...administrator, rolNombre: "ADMIN", perfilTipo: "AUDITOR" }, 403],
+    [{ ...administrator, rolNombre: "ADMIN", perfilTipo: "VENDEDOR", perfilId: null }, 403],
+    [{ ...administrator, perfilTipo: "FACTURADOR" }, 403],
+    [{ ...administrator, perfilTipo: "BODEGA" }, 403],
+    [{ ...administrator, perfilTipo: "DESCONOCIDO" }, 403],
+    [{ ...supervisor, perfilTipo: "BODEGA" }, 403],
+    [{ ...supervisor, perfilId: null }, 403],
+    [null, 401],
+  ];
+  for (const [session, status] of profiles) {
+    const x = setup(session);
+    const response = await x.request("POST", "SEDE 1");
+    assert.equal(response.status, status, await response.clone().text());
+    assert.deepEqual(x.calls, []);
+  }
+});
+
+test("un rol supervisor sin tipo de perfil confirmado no adquiere acceso nuevo", async () => {
+  const x = setup({ ...supervisor, perfilTipo: null });
+  const response = await x.request("POST", "SEDE 1");
+  assert.equal(response.status, 403, await response.clone().text());
+  assert.deepEqual(x.calls, []);
 });
 
 test("PATCH autorizado de perfil vendedor conserva su sede histórica y evita cambiarla a una restringida", async () => {

@@ -25,6 +25,7 @@ export default async function InconsistenciasCreditosPage() {
         sedeNombre: session.sedeNombre ?? "Tu sede",
         rolNombre: session.rolNombre ?? "USUARIO",
         perfilNombre: session.perfilNombre ?? session.nombre,
+        payjoyOculto: session.payjoyOculto,
         perfilTipoLabel:
           session.perfilTipoLabel ?? session.rolNombre ?? "Supervisor",
       }}

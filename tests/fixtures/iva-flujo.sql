@@ -43,7 +43,8 @@ CREATE TABLE "Venta" (
 );
 CREATE TABLE "RegistroVendedorVenta" (
     "id" SERIAL NOT NULL,
-    "perfilVendedorId" INTEGER NOT NULL,
+    "perfilVendedorId" INTEGER,
+    "usuarioRegistroId" INTEGER,
     "sedeId" INTEGER NOT NULL,
     "ciudad" TEXT,
     "puntoVenta" TEXT,

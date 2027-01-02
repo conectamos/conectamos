@@ -38,6 +38,7 @@ const utilsOriginal = loadTypeScript("lib/ventas-utils.ts", {
 const periodoActual = utilsOriginal.getBogotaMonthRangeFromInput("2026-10");
 const utils = { ...utilsOriginal, getCurrentBogotaMonthRange: () => periodoActual };
 const access = loadTypeScript("lib/access-control.ts");
+const payjoyAccess = loadTypeScript("lib/payjoy-access.ts");
 const iphoneAccess = loadTypeScript("lib/bodega-iphone-access.ts", {
   "@/lib/access-control": access,
   "@/lib/bodega-iphone-domain": loadTypeScript("lib/bodega-iphone-domain.ts", {
@@ -54,7 +55,7 @@ const crmInternalAccess = loadTypeScript("lib/crm-internal-access.ts", {
   "server-only": {}, "@/lib/auth": { getSessionUser: async () => null },
   "@/lib/access-control": access, "./crm-core": crmAccess,
 });
-const extensionsAccess = loadTypeScript("lib/payjoy-extensions-access.ts", { "@/lib/access-control": access });
+const extensionsAccess = loadTypeScript("lib/payjoy-extensions-access.ts", { "@/lib/access-control": access, "@/lib/payjoy-access": payjoyAccess });
 const sedesHelpers = loadTypeScript("lib/sedes.ts");
 const sedes = [
   { id: 4, nombre: "BODEGA PRINCIPAL" },
@@ -79,7 +80,7 @@ function comercialFixture(period) {
     periodo: utils.getBogotaMonthRangeFromInput(period), utilidad: 5_002_300.75,
     caja: 9_100_000, ingresos: 51_105_000.5, ventas: 17, cajaVentas: 9_000_000,
     cajaOperativa: 100_000, topSedesJalador: [], topVentasSede: [], topJaladores: [],
-    topCerradores: [], topAsesoresPayJoy: [], topFinancieras: ranking,
+    topCerradores: [], topAsesoresPayJoy: [{ nombre: "Asesor PAYJOY QA", total: 3 }], topFinancieras: ranking,
     topMarcasVendidas: [], topReferenciasVendidas: [], referenciasVendidas: [],
     tendenciaDiaria: [{ fecha: "2026-09-01", etiqueta: "1", ventas: 17, ingresos: 51_105_000.5, utilidad: 5_002_300.75 }],
     rendimientoPorSede: [{ sedeId: 2, nombre: "SEDE 2", ventas: 17, ingresos: 51_105_000.5, utilidad: 5_002_300.75 }],
@@ -108,6 +109,7 @@ function probePage(session, failures = []) {
     "@/lib/prisma": { __esModule: true, default: { sede: { findMany: record("sedes", sedes) } } },
     "@/lib/access-control": access,
     "@/lib/payjoy-extensions-access": extensionsAccess,
+    "@/lib/payjoy-access": payjoyAccess,
     "@/lib/ventas-utils": utils,
     "@/lib/dashboard-commercial-summary": { getMonthlyCommercialSummary: record("commercial", (args) => comercialFixture(args.period)) },
     "@/lib/dashboard-financial-summary": { getDashboardCashSummary: record("financial", financialFixture) },
@@ -169,7 +171,7 @@ function operationsNavigation(props) {
   const sidebarItems = sidebar.items;
   const catalogGroups = tools.groups || tools.toolGroups;
   return {
-    sidebarItems, catalogGroups,
+    tree, sidebarItems, catalogGroups,
     sidebar: sidebarItems.flatMap(item => item.subItems ?? [item]),
     quick: tools.quickActions,
     catalog: catalogGroups.flatMap(group => group.links),
@@ -192,6 +194,30 @@ test("CRM aparece para administración central y auditores sin herencia de otros
     for (const key of ["sidebar", "catalog"]) {
       assert.equal(navigation[key].filter(item => item.href === "/dashboard/crm").length, identity.allowed ? 1 : 0);
     }
+  }
+});
+
+test("el perfil con PAYJOY oculto conserva sus otros módulos y las cifras comerciales", async () => {
+  for (const [perfilNombre, rolNombre, perfilTipo, payjoyOculto] of [
+    ["Laura QA", "AUDITOR", "AUDITOR", true],
+    ["Otro auditor QA", "AUDITOR", "AUDITOR", false],
+    ["Admin QA", "ADMIN", "ADMINISTRADOR", false],
+  ]) {
+    const result = await runPage({ ...baseSession, perfilNombre, rolNombre, perfilTipo, payjoyOculto });
+    assert.equal(result.props.puedeVerPayJoy, !payjoyOculto);
+    assert.equal(result.props.puedeVerExtensionesPayJoy, !payjoyOculto);
+    const navigation = operationsNavigation(result.props);
+    for (const area of ["sidebar", "catalog", "quick"]) {
+      const payjoy = navigation[area].filter(item => /payjoy/i.test(item.href));
+      if (area === "sidebar" || payjoyOculto) assert.equal(payjoy.length, 0, area);
+      else assert.ok(payjoy.length > 0, area);
+    }
+    assert.ok(navigation.catalog.some(item => item.href === "/dashboard/sumaspay"));
+    assert.equal(Boolean(findProps(navigation.tree, props => "asesores" in props)), !payjoyOculto);
+    assert.equal(result.props.commercial.ventas, 17);
+    assert.equal(result.props.commercial.topFinancieras[0].nombre, "PAYJOY");
+    assert.equal(result.props.commercial.topAsesoresPayJoy.length, payjoyOculto ? 0 : 1);
+    assert.equal(result.props.esAdmin, true);
   }
 });
 

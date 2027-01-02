@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
+import { puedeVerPayJoy } from "@/lib/payjoy-access";
 import { puedeAccederPanelVendedor } from "@/lib/access-control";
 import {
   obtenerCreditoPayJoyPorImei,
@@ -17,7 +18,7 @@ async function requireVendor() {
     };
   }
 
-  if (!puedeAccederPanelVendedor(session.perfilTipo, session.rolNombre)) {
+  if (!puedeVerPayJoy(session) || !puedeAccederPanelVendedor(session.perfilTipo, session.rolNombre)) {
     return {
       ok: false as const,
       response: NextResponse.json(

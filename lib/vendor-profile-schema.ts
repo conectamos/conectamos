@@ -182,6 +182,8 @@ async function runEnsureVendorProfilesSchema() {
 
   await prisma.$executeRawUnsafe(`
     ALTER TABLE "RegistroVendedorVenta"
+      ALTER COLUMN "perfilVendedorId" DROP NOT NULL,
+      ADD COLUMN IF NOT EXISTS "usuarioRegistroId" INTEGER,
       ADD COLUMN IF NOT EXISTS "financierasDetalle" JSONB,
       ADD COLUMN IF NOT EXISTS "referenciaFamiliar1Nombre" TEXT,
       ADD COLUMN IF NOT EXISTS "referenciaFamiliar1Telefono" TEXT,
@@ -441,6 +443,11 @@ async function runEnsureVendorProfilesSchema() {
   `);
 
   await prisma.$executeRawUnsafe(`
+    CREATE INDEX IF NOT EXISTS "RegistroVendedorVenta_usuarioRegistroId_createdAt_idx"
+    ON "RegistroVendedorVenta"("usuarioRegistroId", "createdAt");
+  `);
+
+  await prisma.$executeRawUnsafe(`
     DO $$
     BEGIN
       CREATE INDEX "RegistroVendedorVenta_sedeId_createdAt_idx"
@@ -539,6 +546,19 @@ async function runEnsureVendorProfilesSchema() {
         REFERENCES "PerfilVendedor"("id")
         ON DELETE CASCADE
         ON UPDATE CASCADE;
+    EXCEPTION
+      WHEN duplicate_object THEN NULL;
+    END
+    $$;
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    DO $$
+    BEGIN
+      ALTER TABLE "RegistroVendedorVenta"
+        ADD CONSTRAINT "RegistroVendedorVenta_usuarioRegistroId_fkey"
+        FOREIGN KEY ("usuarioRegistroId") REFERENCES "Usuario"("id")
+        ON DELETE SET NULL ON UPDATE CASCADE;
     EXCEPTION
       WHEN duplicate_object THEN NULL;
     END

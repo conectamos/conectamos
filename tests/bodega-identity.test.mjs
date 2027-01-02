@@ -71,17 +71,27 @@ function profilesProbe(rows = [profile(10, "BODEGA"), profile(20, "AUDITOR", [])
   });
   return { state, prisma, service };
 }
-function authProbe({ base = "USUARIO", tipo = "BODEGA", sede = warehouse, profileId = 10, validKey = true, idle = false, active = true, profileActive = true } = {}) {
+function authProbe({ base = "USUARIO", tipo = "BODEGA", sede = warehouse, profileId = 10, validKey = true, idle = false, active = true, profileActive = true, profileName, payjoyOcultos = [] } = {}) {
   const user = { id: 1, nombre: "Acceso QA", usuario: "qa", activo: active, sedeId: sede.id, sede, rolId: 2, rol: { nombre: base }, activeSessionKey: "user-key", activeSessionLastSeenAt: new Date() };
-  const perfil = tipo ? profile(10, tipo, [sede.id]) : null;
+  const perfil = tipo ? profile(profileId ?? 10, tipo, [sede.id]) : null;
   if (perfil) perfil.activo = profileActive;
-  const state = { cookieReads: 0, profileWhere: null };
+  if (perfil && profileName) perfil.nombre = profileName;
+  const state = { cookieReads: 0, profileWhere: null, configQueries: [] };
+  const prisma = {
+    usuario: { findUnique: async () => clone(user) },
+    perfilVendedor: { findFirst: async ({ where }) => { state.profileWhere = where; return perfil && matches(perfil, where) ? clone(perfil) : null; } },
+    $queryRaw: async (partes, ...args) => {
+      state.configQueries.push({ sql: partes.join(""), args });
+      return [{ valor: clone(payjoyOcultos) }];
+    },
+  };
+  const visibility = load("lib/payjoy-visibility.ts", {
+    "@/lib/prisma": { __esModule: true, default: prisma },
+  });
   const auth = load("lib/auth.ts", {
     "next/headers": { cookies: async () => { state.cookieReads++; return { get: () => ({ value: "valid-token" }) }; } },
-    "@/lib/prisma": { __esModule: true, default: {
-      usuario: { findUnique: async () => clone(user) },
-      perfilVendedor: { findFirst: async ({ where }) => { state.profileWhere = where; return perfil && matches(perfil, where) ? clone(perfil) : null; } },
-    } },
+    "@/lib/prisma": { __esModule: true, default: prisma },
+    "@/lib/payjoy-visibility": visibility,
     "@/lib/session": { SESSION_COOKIE_NAME: "session", verifySessionToken: token => token === "valid-token" ? { userId: 1, profileId, sessionKey: validKey ? profileId ? "profile-key" : "user-key" : "invalid" } : null },
     "@/lib/access-control": access,
     "@/lib/vendor-profiles": { etiquetaTipoPerfilVendedor: tipo => tipo === "BODEGA" ? "Bodega" : tipo },
@@ -135,6 +145,30 @@ test("perfiles anteriores mantienen sus roles efectivos", async () => {
   assert.equal((await authProbe({ base: "USUARIO", tipo: "ADMINISTRADOR" }).getSessionUser()).rolNombre, "ADMIN");
   assert.equal((await authProbe({ base: "USUARIO", tipo: "AUDITOR" }).getSessionUser()).rolNombre, "AUDITOR");
   assert.equal((await authProbe({ base: "USUARIO", tipo: "VENDEDOR" }).getSessionUser()).rolNombre, "USUARIO");
+});
+test("la sesión auditor de Laura recibe el permiso PayJoy desde su ID de perfil seleccionado", async () => {
+  for (const [profileId, esperado] of [[17, true], [18, false]]) {
+    const auth = authProbe({ base: "ADMIN", tipo: "AUDITOR", profileId,
+      profileName: "Laura Gómez", payjoyOcultos: [17] });
+    const session = await auth.getSessionUser("valid-token");
+    assert.equal(session.rolNombre, "AUDITOR");
+    assert.equal(session.perfilId, profileId);
+    assert.equal(session.perfilNombre, "Laura Gómez");
+    assert.equal(session.payjoyOculto, esperado);
+    assert.equal(auth.state.configQueries.length, 1);
+    assert.match(auth.state.configQueries[0].sql, /SELECT "valor" FROM "ConfiguracionSistema"/);
+    assert.deepEqual(auth.state.configQueries[0].args, ["PAYJOY_PERFILES_OCULTOS"]);
+  }
+});
+test("el nombre de Laura no oculta PayJoy al perfil administrador ni a la cuenta base", async () => {
+  for (const [tipo, profileId] of [["ADMINISTRADOR", 17], [null, null]]) {
+    const auth = authProbe({ base: "ADMIN", tipo, profileId,
+      profileName: "Laura Gómez", payjoyOcultos: [17] });
+    const session = await auth.getSessionUser("valid-token");
+    assert.equal(session.rolNombre, "ADMIN");
+    assert.equal(session.payjoyOculto, false);
+    assert.deepEqual(auth.state.configQueries, []);
+  }
 });
 test("catálogo permite BODEGA y normaliza su avatar sin nuevos recursos", () => {
   const { service } = profilesProbe();

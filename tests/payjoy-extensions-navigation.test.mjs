@@ -20,7 +20,8 @@ function load(path, imports = {}) {
 }
 
 const access = load("../lib/access-control.ts");
-const extensionsAccess = load("../lib/payjoy-extensions-access.ts", { "@/lib/access-control": access });
+const payjoyAccess = load("../lib/payjoy-access.ts");
+const extensionsAccess = load("../lib/payjoy-extensions-access.ts", { "@/lib/access-control": access, "@/lib/payjoy-access": payjoyAccess });
 const navigation = load("../lib/payjoy-navigation.ts", { "@/lib/access-control": access });
 const baseSession = {
   id: 3, nombre: "Cuenta QA", usuario: "qa", rolNombre: "SEDE", sedeId: 2,

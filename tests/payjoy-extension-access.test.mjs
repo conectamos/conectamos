@@ -17,11 +17,12 @@ function load(relativePath, imports = {}, environment = {}) {
 }
 
 const accessControl = load("../lib/access-control.ts");
+const payjoyAccess = load("../lib/payjoy-access.ts");
 const {
   puedeConsultarExtensionesPayJoy: puedeConsultar,
   puedeGestionarExtensionesPayJoy: puedeGestionar,
   scopeRegistrosExtensionesPayJoy: scope,
-} = load("../lib/payjoy-extensions-access.ts", { "@/lib/access-control": accessControl });
+} = load("../lib/payjoy-extensions-access.ts", { "@/lib/access-control": accessControl, "@/lib/payjoy-access": payjoyAccess });
 
 const perfil = (perfilTipo, rolNombre = "SEDE") => ({ perfilTipo, rolNombre, perfilId: 7, sedeId: 3 });
 const denegado = { perfilVendedorId: -1, sedeId: -1 };
