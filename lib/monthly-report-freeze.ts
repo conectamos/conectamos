@@ -16,6 +16,12 @@ type StoredReport = Pick<MonthlyReportsView, "mensual" | "rankings" | "financier
   priorAt: string | null;
 };
 type OldBalance = { scope: number; saved: Date; summary: FinancialDashboardSummary };
+type PreviousFreeze = {
+  version: string;
+  saved: Date;
+  sedes: MonthlyReportsView["sedes"];
+  reports: Record<string, StoredReport>;
+};
 const inventoryFields = ["valorBodega", "valorGarantia", "valorPendiente", "deudaEquipos"] as const;
 
 async function storageReady(db: Tx) {
@@ -60,19 +66,25 @@ async function originalBalances(tx: Tx, key: string, end: Date) {
 }
 
 function historicalBalance(
-  original: OldBalance | undefined, calculated: FinancialDashboardSummary, key: string,
+  original: FinancialDashboardSummary | undefined, calculated: FinancialDashboardSummary,
 ) {
   if (!original) return calculated;
-  // Keep the earliest consolidated baseline captured before the December
-  // transfers and payments. Compare it with the independent reconstruction.
-  if (key === "2026-11" && original.scope === 0 && original.saved < new Date("2026-12-02T05:00:00Z")) {
-    return original.summary;
-  }
   // Old balances already preserve the cash, receivables and expenses as
   // observed at their original capture. Only reconstruct affected inventory.
-  const result = { ...original.summary };
+  const result = { ...original };
   for (const field of inventoryFields) result[field] = calculated[field];
   return result;
+}
+
+async function commercialAtClose(tx: Tx, period: string, sedeId: number | null) {
+  const data = await getMonthlyCommercialSummary({ period, sedeId, capture: tx });
+  return {
+    mensual: { utilidad: data.utilidad, ventas: data.ventas, financieraLider: data.topFinancieras[0] ?? null },
+    rankings: {
+      oficina: data.topSedesJalador, sede: data.topVentasSede,
+      jalador: data.topJaladores, cerrador: data.topCerradores, financiera: data.topFinancieras,
+    },
+  };
 }
 
 export async function captureMonthlyReports(key: string) {
@@ -90,10 +102,17 @@ export async function captureMonthlyReports(key: string) {
              transaction_timestamp() AS started
     `;
     if (!lock.locked || !lock.closed) return { busy: true };
-    const existing = await tx.$queryRaw<unknown[]>`SELECT 1 FROM dashboard_monthly_report_freezes WHERE period_key=${key}`;
-    if (existing.length) return { busy: false };
+    // Only the first November reconstruction predates the fixes for returns
+    // and cost edits. Do not re-open other periods, even on a restart.
+    const [existing] = await tx.$queryRaw<PreviousFreeze[]>`
+      SELECT audit->>'version' AS version, captured_at AS saved,
+        CASE WHEN period_key='2026-11' AND audit->>'version'='1' THEN sedes END AS sedes,
+        CASE WHEN period_key='2026-11' AND audit->>'version'='1' THEN reports END AS reports
+      FROM dashboard_monthly_report_freezes WHERE period_key=${key}
+    `;
+    if (existing && (key !== "2026-11" || existing.version !== "1")) return { busy: false };
 
-    const sedes = await tx.sede.findMany({
+    const sedes = existing?.sedes ?? await tx.sede.findMany({
       where: { createdAt: { lt: period.end } },
       select: { id: true, nombre: true }, orderBy: ORDEN_CATALOGO_SEDES,
     });
@@ -105,22 +124,20 @@ export async function captureMonthlyReports(key: string) {
     const uncertain = new Set(history.uncertainSedes);
     for (const sedeId of [...sedes.map(sede => sede.id), null]) {
       const scope = sedeId ?? 0;
-      const commercial = await getMonthlyCommercialSummary({ period: key, sedeId, capture: tx });
+      const saved = existing?.reports[scope];
+      if (existing && !saved) throw new Error("Falta una sede en el cierre anterior");
+      const { mensual, rankings } = saved ?? await commercialAtClose(tx, key, sedeId);
       const calculated = await getFinancialDashboardSummary({ sedeId, fechaCorte: period.end, capture: tx, history });
       const original = originals.get(scope);
-      const financiero = historicalBalance(original, calculated, key);
+      const financiero = historicalBalance(saved?.financiero ?? original?.summary, calculated);
       const totales = calcularTotalesFinancieros(financiero);
-      if (!Object.values(totales).every(Number.isFinite) || !Number.isFinite(commercial.utilidad)) {
+      if (!Object.values(totales).every(Number.isFinite) || !Number.isFinite(mensual.utilidad)) {
         throw new Error("Importe de cierre inválido");
       }
       reports[scope] = {
-        mensual: { utilidad: commercial.utilidad, ventas: commercial.ventas, financieraLider: commercial.topFinancieras[0] ?? null },
-        rankings: {
-          oficina: commercial.topSedesJalador, sede: commercial.topVentasSede,
-          jalador: commercial.topJaladores, cerrador: commercial.topCerradores, financiera: commercial.topFinancieras,
-        },
+        mensual, rankings,
         financiero, totales, needsReview: sedeId ? uncertain.has(sedeId) : uncertain.size > 0,
-        priorAt: original?.saved.toISOString() ?? null,
+        priorAt: saved?.priorAt ?? existing?.saved.toISOString() ?? original?.saved.toISOString() ?? null,
       };
     }
 
@@ -136,12 +153,25 @@ export async function captureMonthlyReports(key: string) {
     // Bodega iPhone has its own internal settlements at consolidated level.
     if (inventoryFields.some(field => (key === "2026-11" || field !== "deudaEquipos") &&
         Math.abs(inventoryDelta[field]) >= 0.005)) all.needsReview = true;
+    const baseline = existing?.reports[0].financiero ?? originals.get(0)?.summary;
     const audit = {
-      version: 1, started: lock.started.toISOString(), previous: originals.size,
+      version: 2, started: lock.started.toISOString(), previous: originals.size,
       changed: history.changes.size, restored: history.removed.length,
       uncertainSedes: [...uncertain], inventoryDelta,
+      originalDelta: baseline && Object.fromEntries(inventoryFields.map(field => [
+        field, all.financiero[field] - baseline[field],
+      ])),
     };
-    const inserted = await tx.$executeRaw`
+    // Preserve the entire first edition in the same atomic write. A crash
+    // before commit leaves both the old data and the retry condition intact.
+    const inserted = existing ? await tx.$executeRaw`
+      UPDATE dashboard_monthly_report_freezes
+      SET reports=${JSON.stringify(reports)}::jsonb,
+          audit=${JSON.stringify(audit)}::jsonb || jsonb_build_object('previousFreeze',
+            jsonb_build_object('reports',reports,'audit',audit,'capturedAt',captured_at)),
+          captured_at=clock_timestamp()
+      WHERE period_key='2026-11' AND audit->>'version'='1' AND cutoff=${period.end}::timestamptz
+    ` : await tx.$executeRaw`
       INSERT INTO dashboard_monthly_report_freezes (period_key,cutoff,reconstructed,sedes,reports,audit)
       VALUES (${key}, ${period.end}, ${reconstructed}, ${JSON.stringify(sedes)}::jsonb,
               ${JSON.stringify(reports)}::jsonb, ${JSON.stringify(audit)}::jsonb)

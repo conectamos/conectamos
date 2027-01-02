@@ -19,7 +19,7 @@ type History = {
 };
 
 const payments = new Set(["PAGO_DEUDA_INVENTARIO", "PAGO_PRESTAMO_APROBADO", "PAGO_PRESTAMO_APROBADO_LOTE"]);
-const normalize = (s?: string | null) => (s || "").trim().toUpperCase();
+const normalize = (s?: string | null) => (s || "").trim().toUpperCase().replaceAll("Í", "I");
 
 // A payment advances fechaMovimiento, but it is not a physical return. Prefer
 // the state immediately before the first actual transition after the boundary.
@@ -82,6 +82,16 @@ function reconstruct(row: History): BalanceItem | undefined {
   return { state, financial, cost };
 }
 
+// A recorded transition out of GARANTIA, for example, also documents the
+// state at the boundary even when an older import has no transition text.
+function unknownTransition(events: Event[]) {
+  const manual = "CAMBIO_ESTADO_INVENTARIO";
+  const next = events.find(e => !e.before && (e.kind === manual || physical(e, true)));
+  if (next) return next.kind === manual && !physical(next, true);
+  const prior = events.findLast(e => e.before && (e.kind === manual || physical(e, false)));
+  return prior?.kind === manual && !physical(prior, false);
+}
+
 /** Read the affected equipment only, in the same transaction as the report.
  * Prisma timestamps here are timestamp without time zone, stored as UTC.
  * A correction in Bodega Principal refers to the last site before the
@@ -109,16 +119,18 @@ export async function inventoryAtClose(tx: Prisma.TransactionClient, end: Date) 
     first_after AS (
       SELECT DISTINCT ON (m.imei) m.imei, m."sedeId", m."tipoMovimiento"
       FROM "MovimientoInventario" m, boundary WHERE m."createdAt" >= cut
+        AND m."tipoMovimiento" <> 'EDICION_PRINCIPAL'
       ORDER BY m.imei, m."createdAt", m.id
     ),
     last_before AS (
       SELECT DISTINCT ON (m.imei) m.imei, m."sedeId", m."tipoMovimiento"
       FROM "MovimientoInventario" m JOIN first_after a ON a.imei=m.imei, boundary
-      WHERE m."createdAt" < cut
+      WHERE m."createdAt" < cut AND m."tipoMovimiento" <> 'EDICION_PRINCIPAL'
       ORDER BY m.imei, m."createdAt" DESC, m.id DESC
     ),
     missing AS (
-      SELECT b.imei, b."sedeId"
+      SELECT b.imei, b."sedeId",
+        a."tipoMovimiento" IN ('CORRECCION_RETORNO_PRINCIPAL','ELIMINACION_PRINCIPAL_CORRECCION_ENVIO') AS returned
       FROM last_before b JOIN first_after a USING (imei)
       WHERE b."sedeId" IS NOT NULL AND b."tipoMovimiento" NOT IN
         ('ELIMINADO','PRESTAMO_DEVUELTO_SALIDA','PRESTAMO_DEVUELTO','CORRECCION_RETORNO_PRINCIPAL','CORRECCION_RETORNO_PAGADO_PRINCIPAL')
@@ -131,20 +143,26 @@ export async function inventoryAtClose(tx: Prisma.TransactionClient, end: Date) 
           WHERE i.imei=b.imei AND i."sedeId"=b."sedeId" AND i."createdAt" < cut)
     ),
     targets AS (
-      SELECT * FROM changed
+      SELECT *, false AS returned FROM changed
       UNION ALL
-      SELECT NULL, imei, "sedeId", NULL, NULL, NULL, NULL FROM missing
+      SELECT NULL, imei, "sedeId", NULL, NULL, NULL, NULL, returned FROM missing
     ),
     evidence AS (
       SELECT t.id,t.imei,t."sedeId",
         jsonb_agg(jsonb_build_object(
-          'kind',m."tipoMovimiento",'financial',m."estadoFinanciero",'cost',m.costo,
+          'kind',m."tipoMovimiento",
+          'financial',CASE WHEN m."tipoMovimiento" <> 'EDICION_PRINCIPAL' THEN m."estadoFinanciero" END,
+          'cost',m.costo,
           'before',m."createdAt"<cut,
           'note',CASE WHEN m."tipoMovimiento" IN ('CAMBIO_ESTADO_INVENTARIO','CAMBIO_EQUIPO_ANTERIOR')
                       THEN right(m.observacion,64) END
         ) ORDER BY m."createdAt",m.id) AS events
-      FROM targets t JOIN "MovimientoInventario" m ON m.imei=t.imei AND m."sedeId"=t."sedeId"
-        AND (t.id IS NULL OR m."createdAt">=t."createdAt"), boundary
+      FROM targets t CROSS JOIN boundary JOIN "MovimientoInventario" m ON m.imei=t.imei
+        AND (m."sedeId"=t."sedeId" OR
+          (m."sedeId" IS NULL AND m."tipoMovimiento"='EDICION_PRINCIPAL' AND m."createdAt"<cut))
+        AND (t.id IS NULL OR m."createdAt">=t."createdAt")
+        -- Any subsequent shipment after a return starts a separate cycle.
+        AND (NOT t.returned OR m."createdAt"<cut)
       GROUP BY t.id,t.imei,t."sedeId"
     ),
     sold AS (
@@ -159,9 +177,7 @@ export async function inventoryAtClose(tx: Prisma.TransactionClient, end: Date) 
   `;
   for (const row of rows) {
     const value = reconstruct(row);
-    if (row.events.some(e => e.kind === "CAMBIO_ESTADO_INVENTARIO" && physical(e, true) === undefined)) {
-      uncertain.add(row.sedeId);
-    }
+    if (unknownTransition(row.events)) uncertain.add(row.sedeId);
     if (!value) uncertain.add(row.sedeId);
     else if (row.id == null) removed.push({ sedeId: row.sedeId, ...value });
     else changes.set(row.id, value);
