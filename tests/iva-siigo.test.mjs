@@ -50,7 +50,7 @@ function documento(cambios = {}, linea = celular) {
 
 const facturaId = "00000000-0000-4000-8000-000000000051";
 function proveedor({ porcentaje = 19, discount = "Value", respuesta = {}, fallo, notas = [],
-  tipoNota = { id: 22, automatic_number: true }, original, tipoFactura = {} } = {}) {
+  tipoNota = { id: 22, automatic_number: true }, original, tipoFactura = {}, detallesNotas = {}, listadoNotas } = {}) {
   const enviados = [];
   const consultas = [];
   const api = load("siigo", { "@/lib/iva": iva }, async (url, opciones) => {
@@ -58,6 +58,12 @@ function proveedor({ porcentaje = 19, discount = "Value", respuesta = {}, fallo,
     assert.equal(origin, "https://siigo.invalid");
     consultas.push(pathname);
     if (opciones.method === "GET") assert.equal(opciones.headers.has("Idempotency-Key"), false);
+    if (pathname.startsWith("/v1/credit-notes/")) {
+      assert.equal(opciones.method, "GET");
+      const id = decodeURIComponent(pathname.slice("/v1/credit-notes/".length));
+      const detalle = detallesNotas[id] ?? notas.find(nota => nota.id === id);
+      return Response.json(detalle ?? { error: "Nota de prueba no encontrada" }, { status: detalle ? 200 : 404 });
+    }
     switch (pathname) {
       case "/auth": return Response.json({ access_token: "local" });
       case "/v1/taxes": return Response.json([{ id: 24, type: "IVA", percentage: porcentaje, active: true }]);
@@ -78,7 +84,7 @@ function proveedor({ porcentaje = 19, discount = "Value", respuesta = {}, fallo,
       case "/v1/credit-notes":
       case "/v1/invoices": {
         const esNota = pathname.endsWith("credit-notes");
-        if (esNota && opciones.method === "GET") return Response.json({ results: notas });
+        if (esNota && opciones.method === "GET") return Response.json(listadoNotas === undefined ? { results: notas } : listadoNotas);
         assert.equal(opciones.method, "POST");
         const cuerpo = JSON.parse(opciones.body);
         enviados.push({ cuerpo, clave: opciones.headers.get("Idempotency-Key") });
@@ -254,6 +260,10 @@ function flujo() {
     $queryRaw: async (partes, ...valores) => {
       const sql = partes.join("");
       if (!sql.includes('FROM "SiigoEventoFiscal"')) return [];
+      if (sql.includes("'NOTA_OBSERVADA'")) {
+        const observada = eventos.find(e => e.accion === "NOTA_OBSERVADA" && e.clave === valores[0]);
+        return observada ? [{ id: observada.detalle.id }] : [];
+      }
       const controles = eventos.filter(e => e.accion === "CONTEXTO");
       if (sql.includes("->>'numero'")) {
         return controles.filter(({ detalle }) => String(detalle.documento) === valores[0] &&
@@ -405,6 +415,7 @@ test("FV pendiente y NC conservan sus propios controles aunque se modifique la s
   mock.createSiigoCreditNoteForRegistro = async input => {
     assert.deepEqual(input.control, controlFvPrueba);
     await input.guardarControl(controlNC);
+    await input.guardarNotaObservada?.(nc.id);
     creada = true;
     return nc;
   };
@@ -446,6 +457,42 @@ test("la pérdida de la respuesta de una NC solo permite consultar el documento 
   await assert.rejects(emitir(), /ya se intentó enviar/);
   assert.equal(envios, 1);
   assert.equal(bolsa.length, 0);
+});
+
+test("una NC observada pendiente se consulta por el mismo ID y se confirma sin otro POST", async () => {
+  const { actual, api, mock, bolsa, eventos } = flujo();
+  actual.siigoInvoiceId = "fv1";
+  actual.estadoFacturacion = "FACTURADO";
+  const nc = documento({ id: "nc1", name: "NC1", date: "2027-02-03", invoice: { id: "fv1" } });
+  const consultas = [];
+  let envios = 0;
+  let pendiente = true;
+  mock.findSiigoCreditNoteForInvoice = async input => {
+    consultas.push(input.creditNoteId);
+    if (!input.creditNoteId) return null;
+    assert.equal(input.creditNoteId, nc.id);
+    if (pendiente) throw new mock.SiigoValidationError("La nota crédito existente está pendiente de aceptación por la DIAN.");
+    return { id: nc.id, total: nc.total, fecha: nc.date, documento: nc };
+  };
+  mock.createSiigoCreditNoteForRegistro = async input => {
+    await input.guardarControl({ ...controlFvPrueba, documento: 9, factura: "fv1" });
+    envios++;
+    await input.guardarNotaObservada(nc.id);
+    return nc;
+  };
+  const emitir = () => api.emitirNotaFiscal({ ...registro, siigoInvoiceId: "fv1" }, "Prueba");
+  await assert.rejects(emitir(), /pendiente de aceptación/);
+  assert.equal(actual.estadoFacturacion, "FACTURADO");
+  assert.equal(actual.siigoCreditNoteId, undefined);
+  assert.equal(bolsa.length, 0);
+  assert.equal(eventos.filter(e => e.accion === "NOTA_OBSERVADA").length, 1);
+  pendiente = false;
+  await emitir();
+  assert.deepEqual(consultas, [null, "nc1", "nc1"]);
+  assert.equal(envios, 1);
+  assert.equal(actual.siigoCreditNoteId, "nc1");
+  assert.equal(bolsa.length, 1);
+  assert.equal(bolsa[0].tipo, "NC");
 });
 
 test("reserva concurrente, recuperación con clave estable y reversión única sin borrar la factura", async () => {
@@ -566,9 +613,103 @@ test("una NC vinculada sin aceptación DIAN o con otro IVA impide otra emisión 
     { annulled: true }, { invoice: { name: "FV1" } }, { date: undefined }, { total: 1 }, { payments: [] },
     { items: [{ ...nota.items[0], taxes: [{ ...nota.items[0].taxes[0], value: 0 }] }] },
   ]) {
-    await assert.rejects(buscar([{ ...nota, ...cambios }]), /conciliación/);
+    await assert.rejects(buscar([{ ...nota, ...cambios }]), /conciliación|pendiente|rechazó|fecha de emisión/);
   }
   await assert.rejects(buscar([nota, { ...nota, id: "nc2" }]), /conciliación/);
+});
+
+test("el detalle de NC confirma un listado resumido o pendiente sin emitir otro documento", async () => {
+  const ahora = new Date();
+  const nota = documento({ id: "nc1", name: "NC1", date: ahora.toISOString().slice(0, 10), invoice: { id: "fv1" } });
+  for (const resumen of [
+    { id: "nc1", invoice: { name: "FV1" } },
+    { ...nota, stamp: { status: "Sending" }, total: undefined, items: undefined, date: undefined },
+  ]) {
+    const { api, consultas, enviados } = proveedor({ notas: [resumen], detallesNotas: { nc1: nota } });
+    const encontrada = await api.findSiigoCreditNoteForInvoice({
+      invoiceId: "fv1", invoiceName: "FV1", invoiceCreatedAt: ahora, fiscal: registro.fiscal,
+    });
+    assert.equal(encontrada.id, "nc1");
+    assert.equal(encontrada.status, "Accepted");
+    assert.equal(encontrada.fecha, nota.date);
+    assert.equal(consultas.filter(path => path === "/v1/credit-notes/nc1").length, 1);
+    assert.equal(enviados.length, 0);
+  }
+});
+
+test("la NC observada se consulta aun sin aparecer en listado y conserva los controles originales", async () => {
+  const ahora = new Date();
+  const nota = documento({ id: "nc1", name: "NC1", date: ahora.toISOString().slice(0, 10),
+    invoice: { id: "fv1" }, customer: { identification: controlFvPrueba.cliente },
+    seller: controlFvPrueba.vendedor, cost_center: controlFvPrueba.centro, payments: controlFvPrueba.pagos });
+  const argumentos = { creditNoteId: "nc1", invoiceId: "fv1", invoiceName: "FV1", invoiceCreatedAt: ahora,
+    fiscal: registro.fiscal, controlFactura: controlFvPrueba };
+  const { api, enviados } = proveedor({ detallesNotas: { nc1: nota } });
+  assert.equal((await api.findSiigoCreditNoteForInvoice(argumentos)).id, "nc1");
+  assert.equal(enviados.length, 0);
+  for (const cambio of [{ customer: { identification: "999" } }, { seller: 99 },
+    { cost_center: 99 }, { payments: [{ id: 9, value: 1700000 }] }]) {
+    const { api: incompatible, enviados: sinEnvios } = proveedor({ detallesNotas: { nc1: { ...nota, ...cambio } } });
+    await assert.rejects(incompatible.findSiigoCreditNoteForInvoice(argumentos), /conciliación/);
+    assert.equal(sinEnvios.length, 0);
+  }
+});
+
+test("una NC con detalle realmente pendiente o referencia ajena bloquea con causa específica", async () => {
+  const ahora = new Date();
+  const nota = documento({ id: "nc1", name: "NC1", date: ahora.toISOString().slice(0, 10), invoice: { id: "fv1" } });
+  const resumen = { id: "nc1", invoice: { id: "fv1" } };
+  for (const [cambio, mensaje] of [
+    [{ stamp: { status: "Sending" } }, /pendiente de aceptación por la DIAN/],
+    [{ stamp: { status: "Rejected" } }, /DIAN rechazó/],
+    [{ invoice: { id: "otra-factura" } }, /corresponde a otra factura/],
+    [{ invoice: { name: "FV1" } }, /no identifica la factura original/],
+    [{ id: "otra-nota" }, /no coincide con su identificador/],
+    [{ date: undefined }, /fecha de emisión/],
+    [{ total: 1 }, /conciliación/],
+  ]) {
+    const { api, enviados } = proveedor({ notas: [resumen], detallesNotas: { nc1: { ...nota, ...cambio } } });
+    await assert.rejects(api.findSiigoCreditNoteForInvoice({ invoiceId: "fv1", invoiceCreatedAt: ahora,
+      fiscal: registro.fiscal }), mensaje);
+    assert.equal(enviados.length, 0);
+  }
+});
+
+test("el listado de NC deduplica el mismo ID y rechaza candidatos distintos o respuestas incompletas", async () => {
+  const ahora = new Date();
+  const nota = documento({ id: "nc1", name: "NC1", date: ahora.toISOString().slice(0, 10), invoice: { id: "fv1" } });
+  const argumentos = { invoiceId: "fv1", invoiceCreatedAt: ahora, fiscal: registro.fiscal };
+  const repetida = proveedor({ notas: [nota, nota] });
+  assert.equal((await repetida.api.findSiigoCreditNoteForInvoice(argumentos)).id, "nc1");
+  assert.equal(repetida.consultas.filter(path => path === "/v1/credit-notes/nc1").length, 1);
+  for (const opciones of [
+    { notas: [nota, { ...nota, id: "nc2" }] },
+    { notas: [{ ...nota, id: "nc2" }] },
+    { listadoNotas: {} },
+    { listadoNotas: { results: null } },
+  ]) {
+    const { api, enviados } = proveedor(opciones);
+    await assert.rejects(api.findSiigoCreditNoteForInvoice({ ...argumentos, creditNoteId: "nc1" }),
+      /identificadores distintos|listado verificable/);
+    assert.equal(enviados.length, 0);
+  }
+});
+
+test("el ID devuelto por el POST de NC se conserva antes de validar una respuesta incompatible", async () => {
+  const { api: factura } = proveedor();
+  const original = { ...await factura.createSiigoInvoiceForRegistro(registro), id: facturaId,
+    stamp: { status: "Accepted", cufe: "qa" } };
+  const { api, enviados } = proveedor({ original, respuesta: { invoice: { id: "otra-factura" } } });
+  const observadas = [];
+  await assert.rejects(api.createSiigoCreditNoteForRegistro({ ...registro,
+    guardarNotaObservada: async id => {
+      assert.equal(enviados.length, 1);
+      await Promise.resolve();
+      observadas.push(id);
+    },
+  }, facturaId), /conciliación|no corresponde/);
+  assert.deepEqual(observadas, ["nc1"]);
+  assert.equal(enviados.length, 1);
 });
 
 function stand({ dias = 30, costos = [2000000], anterior = null, estado = "Accepted", envio = true } = {}) {

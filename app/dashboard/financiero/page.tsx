@@ -240,7 +240,7 @@ export default function PanelFinancieroPage() {
           <section className={styles.balance} aria-label="Balance financiero" aria-busy={!resumen}>
             <div className={styles.netResult}>
               <h2>Balance operativo</h2><p className={summaryValue(resultadoNeto)}>{resumen ? formatoPesos(resultadoNeto) : "—"}</p>
-              <p className={styles.resultDescription}>Activos menos pasivos antes de liquidar el IVA</p>
+              <p className={styles.resultDescription}>Activos menos pasivos, incluido el IVA estimado</p>
               {resumen && <span className="sr-only">{resultadoNeto >= 0 ? "Balance saludable" : "Balance bajo presión"}</span>}
             </div>
             <div className={styles.balanceItem}><h2>Activos</h2><p className={summaryValue(activos)}>{resumen ? formatoPesos(activos) : "—"}</p></div>
@@ -275,7 +275,11 @@ export default function PanelFinancieroPage() {
                   <FinancialRow icon="inventory" label="Deuda de equipos" value={resumen.deudaEquipos} commitment />
                   <FinancialRow icon="clock" label="Equipos pendientes" value={resumen.valorPendiente} commitment />
                   <FinancialRow icon="shield" label="Garantías" value={resumen.valorGarantia} commitment />
+                  <FinancialRow icon="document" label="IVA estimado por pagar" value={Math.max(0, Number(resumen.ivaEstimadoPorPagar ?? 0))} commitment />
                 </dl>
+                {Number(resumen.ivaSaldoAFavor ?? 0) > 0 && (
+                  <p className={styles.menuStatus}>Saldo a favor de IVA {formatoPesos(Number(resumen.ivaSaldoAFavor))} · valor informativo</p>
+                )}
                 <div className={styles.detailLinks}>
                   <Link href="/dashboard/financiero/abonos/detalle">Detalle de abonos<DashboardIcon name="arrow" className="h-4 w-4" /></Link>
                   <Link href="/dashboard/financiero/cartera/detalle">Detalle de cartera<DashboardIcon name="arrow" className="h-4 w-4" /></Link>

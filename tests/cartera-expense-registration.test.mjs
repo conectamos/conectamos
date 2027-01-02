@@ -37,6 +37,10 @@ function databaseProbe() {
   const clone = value => structuredClone(value);
   const listExpenses = async ({ where = {} } = {}) => state.expenses.filter(item => !where.sedeId || item.sedeId === where.sedeId).map(clone);
   const db = {
+    $queryRaw: async sql => {
+      assert.match(sql.join("?"), /FROM "VentaFiscal"/);
+      return [{ ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 0, valorBodega: 0 }];
+    },
     $executeRaw: async (template) => {
       const sql = template.join("?"); state.calls.push({ sql }); state.schemaAttempts++;
       assert.match(sql, /CREATE TABLE IF NOT EXISTS "CarteraRegistroSolicitud"/);

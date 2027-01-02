@@ -80,6 +80,14 @@ export async function leerControlSiigo(clave: string): Promise<ControlSiigo | nu
   return fila?.detalle ?? null;
 }
 
+async function leerNotaObservada(clave: string): Promise<string | null> {
+  const [fila] = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT "detalle"->>'id' AS id FROM "SiigoEventoFiscal"
+    WHERE "clave" = ${clave} AND "accion" = 'NOTA_OBSERVADA' ORDER BY "id" LIMIT 1
+  `;
+  return fila?.id ?? null;
+}
+
 // Persistir antes del POST sin mantener abierta la transacción durante la
 // llamada al proveedor. Un envío incierto conserva la reserva del consecutivo.
 export async function guardarControlSiigo(clave: string, autor: string, datos: ControlSiigo) {
@@ -232,12 +240,19 @@ async function emitir(registro: Registro, canal: Canal, autor: string) {
         invoiceId, invoiceName: actual.siigoInvoiceName || actual.numeroFactura,
         invoiceCreatedAt: actual.siigoInvoiceCreatedAt, fiscal: doc.fiscal,
         controlFactura, control: await leerControlSiigo(clave),
+        creditNoteId: await leerNotaObservada(clave),
       };
       let confirmada = await findSiigoCreditNoteForInvoice(datos);
       if (!confirmada) {
-        exigir(!datos.control, "La nota crédito ya se intentó enviar. Consulta el documento original en Siigo antes de conciliar.");
-        const creada = await createSiigoCreditNoteForRegistro({ ...doc, control: controlFactura }, invoiceId, datos.invoiceName);
-        confirmada = await findSiigoCreditNoteForInvoice({ ...datos, control: await leerControlSiigo(clave) });
+        exigir(!datos.control && !datos.creditNoteId, "La nota crédito ya se intentó enviar. Consulta el documento original en Siigo antes de conciliar.");
+        const creada = await createSiigoCreditNoteForRegistro({
+          ...doc, control: controlFactura,
+          guardarNotaObservada: (notaId: string) => prisma.$transaction(tx => auditarSiigo(tx, clave, autor, "NOTA_OBSERVADA", {
+            id: notaId, ventaId: venta.ventaId, registroId: registro.id,
+          })),
+        }, invoiceId, datos.invoiceName);
+        exigir(creada.id, "Siigo no devolvió el identificador de la nota crédito.");
+        confirmada = await findSiigoCreditNoteForInvoice({ ...datos, creditNoteId: creada.id, control: await leerControlSiigo(clave) });
         exigir(!confirmada || confirmada.id === creada.id, "La nota consultada difiere de la emitida.");
       }
       exigir(confirmada && confirmada.total === doc.fiscal.total,

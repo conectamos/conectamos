@@ -94,6 +94,12 @@ export function laboratorio(opciones = {}) {
     if (init.method === "GET") {
       assert.equal(init.body, undefined);
       assert.equal(headers.has("Idempotency-Key"), false);
+      const detalle = /^\/v1\/credit-notes\/([^/]+)$/.exec(url.pathname);
+      if (detalle) {
+        const id = decodeURIComponent(detalle[1]).toLowerCase();
+        const nota = notas.find(n => n.id?.toLowerCase() === id);
+        return nota ? Response.json(nota) : Response.json({ error: "Nota no encontrada" }, { status: 404 });
+      }
       switch (url.pathname) {
         case "/v1/taxes": return Response.json([{ id: 2131, type: "IVA", percentage: 19, active: true, ...opciones.impuesto }]);
         case "/v1/document-types": return Response.json([url.searchParams.get("type") === "NC" ? tipoNC : tipoFV]);

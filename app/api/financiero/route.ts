@@ -16,6 +16,50 @@ import { aplicarAbonosFinancieros } from "@/lib/abonos-financieros-saldos";
 
 const CONCEPTO_GASTO_CARTERA = "GASTO CARTERA";
 
+// Corte vivo acumulado. El IVA se causa en la venta, incluso si la emisión
+// está pausada. La bolsa de documentos Siigo y los cobros no son otra venta.
+// Aún no se registran pagos de IVA en CONECTAMOS.
+async function consultarIvaYBodega(sedeId: number | null) {
+  const [corte] = await prisma.$queryRaw<{
+    ivaEstimadoPorPagar: number;
+    ivaSaldoAFavor: number;
+    valorBodega: number;
+  }[]>`
+    WITH p AS (
+      SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'America/Bogota')::date AS hoy,
+             ${sedeId}::integer AS sede
+    ), ventas AS (
+      SELECT coalesce(sum(v.iva), 0) AS generado
+      FROM "VentaFiscal" v CROSS JOIN p
+      WHERE v.fecha <= p.hoy AND (p.sede IS NULL OR v."sedeId" = p.sede)
+        AND NOT EXISTS (
+          SELECT 1 FROM "ReversionFiscal" r
+          WHERE r."ventaId" = v."ventaId" AND r.fecha <= p.hoy
+        )
+    ), compras AS (
+      -- La compra conserva su sede de origen. Las centrales solo entran en el global.
+      SELECT coalesce(sum(c."ivaDescontable"), 0) AS descontable
+      FROM "IvaCompra" c CROSS JOIN p
+      WHERE c."fechaAdquisicion" <= p.hoy AND (p.sede IS NULL OR c."sedeId" = p.sede)
+    ), stock AS (
+      -- El activo sigue la ubicación actual. Un traslado no crea otra compra.
+      -- Sin un vínculo verificado se mantiene el costo histórico de cada fila.
+      SELECT DISTINCT c.id AS compra, CASE WHEN c.id IS NULL THEN i.id END AS inventario,
+             coalesce(c."costoContable", i.costo::numeric) AS costo
+      FROM "InventarioSede" i CROSS JOIN p
+      LEFT JOIN "IvaCompra" c ON c.id = i."ivaCompraId" AND c.imei = i.imei
+        AND c.total = i.costo::numeric AND c."ivaDescontable" > 0 AND c."fechaAdquisicion" <= p.hoy
+      WHERE upper(trim(i."estadoActual")) = 'BODEGA' AND (p.sede IS NULL OR i."sedeId" = p.sede)
+    )
+    SELECT greatest(generado - descontable, 0)::float8 AS "ivaEstimadoPorPagar",
+           greatest(descontable - generado, 0)::float8 AS "ivaSaldoAFavor",
+           (SELECT coalesce(sum(costo), 0)::float8 FROM stock) AS "valorBodega"
+    FROM ventas CROSS JOIN compras
+  `;
+  if (!corte) throw new Error("No se pudo consultar el IVA y el inventario del corte financiero");
+  return corte;
+}
+
 function n(v: unknown) {
   if (!v) return 0;
 
@@ -103,6 +147,7 @@ export async function GET(req: Request) {
       abonos,
       gastosCartera,
       prestamosActivosPorCobrar,
+      corteIva,
     ] =
       await Promise.all([
         prisma.venta.findMany({
@@ -179,6 +224,7 @@ export async function GET(req: Request) {
             sedeDestinoId: true,
           },
         }),
+        consultarIvaYBodega(sedeCoberturaId),
       ]);
 
     const cobroIphone = await obtenerCobroIphoneParaBalance(prisma, sedeCoberturaId);
@@ -277,10 +323,6 @@ export async function GET(req: Request) {
       .filter((i) => String(i.estadoActual || "").trim().toUpperCase() === "GARANTIA")
       .reduce((acc, i) => acc + n(i.costo), 0);
 
-    const valorBodega = inventarioSede
-      .filter((i) => String(i.estadoActual || "").trim().toUpperCase() === "BODEGA")
-      .reduce((acc, i) => acc + n(i.costo), 0);
-
     const totalGastosCartera = gastosCartera.reduce(
       (acc, item) => acc + n(item.valor),
       0
@@ -348,7 +390,9 @@ export async function GET(req: Request) {
         financieras,
         valorPendiente,
         valorGarantia,
-        valorBodega,
+        valorBodega: corteIva.valorBodega,
+        ivaEstimadoPorPagar: corteIva.ivaEstimadoPorPagar,
+        ivaSaldoAFavor: corteIva.ivaSaldoAFavor,
         totalGastosCartera,
         prestamosPorCobrar,
       },

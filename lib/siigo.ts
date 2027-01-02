@@ -171,6 +171,7 @@ export type RegistroSiigoInput = {
   fiscal?: DocumentoFiscalSiigo;
   control?: ControlSiigo | null;
   guardarControl?: (control: ControlSiigo) => Promise<void>;
+  guardarNotaObservada?: (notaId: string) => Promise<void>;
   siigoIdempotencyKey?: string;
   siigoObservaciones?: string;
   siigoPaymentDueDays?: unknown;
@@ -1941,7 +1942,8 @@ async function fetchSiigoReportDocuments(
   config: SiigoAuthConfig,
   path: "/invoices" | "/credit-notes",
   dateStart: string,
-  dateEnd: string
+  dateEnd: string,
+  estricto = false
 ) {
   const pageSize = 100;
   const documents: SiigoReportDocument[] = [];
@@ -1962,7 +1964,10 @@ async function fetchSiigoReportDocuments(
         method: "GET",
       }
     );
-    const results = Array.isArray(response.results) ? response.results : [];
+    if (estricto && !Array.isArray(response?.results)) {
+      throw new SiigoValidationError("Siigo no devolvió un listado verificable de notas crédito. No se emitirá otra nota.");
+    }
+    const results = Array.isArray(response?.results) ? response.results : [];
 
     documents.push(
       ...results.filter((document) =>
@@ -1970,18 +1975,19 @@ async function fetchSiigoReportDocuments(
       )
     );
 
-    const totalResults = Number(response.pagination?.total_results || 0);
+    const totalResults = Number(response?.pagination?.total_results || 0);
 
     if (
       results.length < pageSize ||
       (totalResults > 0 && documents.length >= totalResults)
     ) {
-      break;
+      return documents;
     }
 
     await wait(500);
   }
 
+  if (estricto) throw new SiigoValidationError("No se completó la consulta de notas crédito. Requiere conciliación antes de continuar.");
   return documents;
 }
 
@@ -2035,6 +2041,7 @@ function getSiigoDocumentCreatedAt(document: SiigoReportDocument) {
 }
 
 export async function findSiigoCreditNoteForInvoice(input: {
+  creditNoteId?: string | null;
   control?: ControlSiigo | null;
   controlFactura?: ControlSiigo | null;
   invoiceId: string | null;
@@ -2055,20 +2062,44 @@ export async function findSiigoCreditNoteForInvoice(input: {
     getSiigoAuthConfig(),
     "/credit-notes",
     siigoDateOnly(start),
-    siigoDateOnly(end)
+    siigoDateOnly(end),
+    true
   );
   // Una nota pendiente o incompatible tampoco permite crear una segunda.
   const matches = creditNotes.filter((nota) => {
     const ref = getCreditNoteInvoiceReference(nota);
     return ref.id === expectedId || Boolean(expectedName && ref.name === expectedName);
   });
-  if (!matches.length) return null;
-  const [match] = matches;
-  const id = String(match.id || "").trim();
-  const fecha = fechaAceptadaDian(match);
-  if (matches.length !== 1 || !id || getCreditNoteInvoiceReference(match).id !== expectedId || !fecha) {
-    throw new SiigoValidationError("La nota crédito requiere conciliación de su referencia, fecha o aceptación DIAN. No se emitirá otra nota.");
+  const ids = new Set(matches.map(nota => String(nota.id || "").trim()));
+  if (ids.has("")) throw new SiigoValidationError("Una nota crédito vinculada no tiene identificador verificable. Requiere conciliación.");
+  const observado = String(input.creditNoteId || "").trim();
+  if (ids.size > 1 || (observado && [...ids].some(id => id !== observado))) {
+    throw new SiigoValidationError("Hay notas crédito con identificadores distintos para esta factura. Requiere conciliación. No se emitirá otra nota.");
   }
+  const id = observado || [...ids][0];
+  if (!id) return null;
+  // El listado puede resumir la respuesta o conservar un estado anterior.
+  // El detalle del mismo ID es la fuente verificable para la conciliación.
+  const match = await siigoFetch<SiigoCreditNoteResponse>(
+    getSiigoAuthConfig(), `/credit-notes/${encodeURIComponent(id)}`, { method: "GET" }
+  );
+  if (!match || String(match.id || "").trim() !== id) {
+    throw new SiigoValidationError("El detalle de la nota crédito no coincide con su identificador. Requiere conciliación.");
+  }
+  const referencia = getCreditNoteInvoiceReference(match).id;
+  if (!referencia || referencia !== expectedId) {
+    throw new SiigoValidationError(referencia
+      ? "La nota crédito consultada corresponde a otra factura. Requiere conciliación."
+      : "La nota crédito consultada no identifica la factura original. Requiere conciliación.");
+  }
+  const aceptacion = String(match.stamp?.status || "").trim().toUpperCase();
+  if (aceptacion !== "ACCEPTED") {
+    throw new SiigoValidationError(aceptacion === "REJECTED"
+      ? "La DIAN rechazó la nota crédito existente. Corrige ese documento en Siigo. No se emitirá otra nota."
+      : "La nota crédito existente está pendiente de aceptación por la DIAN. Se conserva la venta. No se emitirá otra nota.");
+  }
+  const fecha = fechaAceptadaDian(match);
+  if (!fecha) throw new SiigoValidationError("La nota crédito aceptada requiere verificar su fecha de emisión o su estado de anulación. No se emitirá otra nota.");
   validarRespuesta(match, input.fiscal, input.control);
   if (input.controlFactura) validarAnulacion(match, input.controlFactura);
 
@@ -3102,13 +3133,14 @@ export async function createSiigoCreditNoteForRegistro(
   const control = crearControl(payload, doc.tipoDescuento, original.cliente, resolvedInvoiceId);
   return conConsecutivo("NC", doc.id, doc.number, async () => {
     await registro.guardarControl?.(control);
-    return enviarNota(config, payload, idempotencyKey, fiscal, control, invoice);
+    return enviarNota(config, payload, idempotencyKey, fiscal, control, invoice, registro.guardarNotaObservada);
   });
 }
 
 async function enviarNota(
   config: SiigoConfig, payload: ReturnType<typeof buildCreditNotePayload>, idempotencyKey: string,
-  fiscal: DocumentoFiscalSiigo, control: ControlSiigo, invoice: SiigoInvoiceResponse
+  fiscal: DocumentoFiscalSiigo, control: ControlSiigo, invoice: SiigoInvoiceResponse,
+  guardarNotaObservada?: (notaId: string) => Promise<void>
 ) {
   const resolvedInvoiceId = payload.invoice;
   const creditNoteDocumentId = payload.document.id;
@@ -3124,6 +3156,8 @@ async function enviarNota(
         idempotencyKey,
       }
     );
+    const notaId = String(nota?.id || "").trim();
+    if (notaId) await guardarNotaObservada?.(notaId);
     validarRespuesta(nota, fiscal, control);
     const vinculada = nota.invoice as { id?: string } | undefined;
     if (vinculada?.id !== resolvedInvoiceId) {

@@ -101,6 +101,13 @@ function harness({ esAdmin = true, sedeId = 1, authorized = true, saleRows = sal
       },
     }];
   }));
+  prisma.$queryRaw = async (sql, sede) => {
+    if (sql.join("?").includes("to_regclass")) return [{ disponible: false }];
+    assert.match(sql.join("?"), /FROM "VentaFiscal"/);
+    const valorBodega = tables.inventarioSede.filter(i => i.estadoActual === "BODEGA" && (sede === null || i.sedeId === sede))
+      .reduce((total, item) => total + item.costo, 0);
+    return [{ ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 0, valorBodega }];
+  };
   const imports = {
     "@/lib/prisma": { __esModule: true, default: prisma },
     "next/server": { NextResponse: { json: (body, init) => Response.json(body, init) } },

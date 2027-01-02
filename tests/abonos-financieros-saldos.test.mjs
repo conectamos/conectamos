@@ -82,6 +82,10 @@ function fixture({ esAdmin = true, sedeId = 1, abonos = [] } = {}) {
       findFirst: async args => selected(args)[0] ?? null,
     }];
   }));
+  prisma.$queryRaw = async sql => {
+    assert.match(sql.join("?"), /FROM "VentaFiscal"/);
+    return [{ ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 0, valorBodega: 0 }];
+  };
   const loader = modules(prisma, { mocks: {
     "next/server": { NextResponse: { json: (body, init) => Response.json(body, init) } },
     "@/lib/financial-access": {
@@ -118,7 +122,7 @@ test("cada abono de financiera disminuye el saldo de su entidad y aumenta sólo 
   const initial = fixture();
   for (const sedeId of [1, 2, 3, undefined]) {
     const live = await h.live(sedeId);
-    assert.deepEqual(await h.report(sedeId), live);
+    assert.deepEqual({ ...await h.report(sedeId), ivaEstimadoPorPagar: 0, ivaSaldoAFavor: 0 }, live);
     // Los abonos trasladan valor entre activos sin duplicar ni omitir contrapartidas.
     assert.equal(h.totals(live).activos, initial.totals(await initial.live(sedeId)).activos);
   }

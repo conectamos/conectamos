@@ -24,7 +24,7 @@ const vacio = {
   totalGastosCartera: 0,
 };
 
-test("el rediseño conserva los cuatro totales anteriores para el mismo corte y cobertura", () => {
+test("los cortes compatibles sin IVA pendiente conservan los cuatro totales anteriores", () => {
   const coberturas = [
     vacio,
     {
@@ -69,6 +69,55 @@ test("resultado neto y caja disponible siguen siendo valores independientes", ()
   };
   assert.equal(calcularBalanceFinanciero(corte).resultadoNeto, 2_500_000);
   assert.equal(corte.cajaDisponible, 1_000_000);
+});
+
+test("el IVA pendiente se acumula una vez en pasivos y reduce el balance sin modificar caja ni financieras", () => {
+  const corte = {
+    ...vacio,
+    cajaDisponible: 1_000_000,
+    financieras: { PAYJOY: 2_000_000 },
+    deudaEquipos: 500_000,
+  };
+  const anterior = calcularBalanceFinanciero(corte);
+  for (const ivaEstimadoPorPagar of [159_663.87, 319_327.74]) {
+    const actual = { ...corte, ivaEstimadoPorPagar, ivaSaldoAFavor: 0 };
+    const original = structuredClone(actual);
+    const resultado = calcularBalanceFinanciero(actual);
+    assert.deepEqual(resultado, {
+      totalFinancieras: 2_000_000,
+      activos: 3_000_000,
+      pasivos: 500_000 + ivaEstimadoPorPagar,
+      resultadoNeto: 3_000_000 - (500_000 + ivaEstimadoPorPagar),
+    });
+    assert.equal(calcularBalanceFinanciero(actual).activos, anterior.activos);
+    assert.equal(calcularBalanceFinanciero(actual).totalFinancieras, anterior.totalFinancieras);
+    assert.deepEqual(obtenerSaldosFinancieras(actual, []), obtenerSaldosFinancieras(corte, []));
+    assert.deepEqual(calcularBalanceFinanciero(actual), resultado, "Refrescar el mismo corte no acumula el IVA dos veces");
+    assert.deepEqual(actual, original, "La vista conserva el corte recibido y no descuenta IVA de la caja");
+  }
+});
+
+test("el IVA por pagar puede volver negativo el balance y conserva la alerta sin convertirlo en salida de caja", () => {
+  const corte = { ...vacio, cajaDisponible: 100_000, deudaEquipos: 50_000, ivaEstimadoPorPagar: 100_000 };
+  const resumen = calcularBalanceFinanciero(corte);
+  assert.deepEqual(resumen, {
+    totalFinancieras: 0, activos: 100_000, pasivos: 150_000, resultadoNeto: -50_000,
+  });
+  const alertas = obtenerAlertasFinancieras(corte, resumen.resultadoNeto);
+  assert.deepEqual(alertas.map(alerta => alerta.title), ["Resultado neto en rojo"]);
+  assert.match(alertas[0].detail, /\$ 50\.000/);
+  assert.equal(corte.cajaDisponible, 100_000);
+});
+
+test("el IVA a favor es informativo y un IVA pendiente negativo no reduce los pasivos", () => {
+  const corte = { ...vacio, cajaDisponible: 100_000, deudaEquipos: 50_000 };
+  const anterior = calcularBalanceFinanciero(corte);
+  for (const ivaEstimadoPorPagar of [0, -190_000]) {
+    const actual = { ...corte, ivaEstimadoPorPagar, ivaSaldoAFavor: 190_000 };
+    assert.deepEqual(calcularBalanceFinanciero(actual), anterior);
+    assert.equal(actual.cajaDisponible, corte.cajaDisponible);
+    assert.deepEqual(actual.financieras, corte.financieras);
+  }
 });
 
 test("mantiene todas las cinco alertas y sus accesos cuando se cumplen simultáneamente", () => {

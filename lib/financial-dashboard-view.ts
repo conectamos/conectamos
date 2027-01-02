@@ -12,6 +12,8 @@ export type FinancialSummary = {
   valorGarantia: number;
   valorBodega: number;
   totalGastosCartera: number;
+  ivaEstimadoPorPagar?: number;
+  ivaSaldoAFavor?: number;
 };
 
 export type FinancialAlert = {
@@ -39,7 +41,8 @@ export function calcularBalanceFinanciero(resumen: FinancialSummary | null) {
     Number(resumen?.deudaEquipos || 0) +
     Number(resumen?.valorPendiente || 0) +
     Number(resumen?.valorGarantia || 0) +
-    Number(resumen?.totalGastosCartera || 0);
+    Number(resumen?.totalGastosCartera || 0) +
+    Math.max(0, Number(resumen?.ivaEstimadoPorPagar ?? 0));
 
   return { totalFinancieras, activos, pasivos, resultadoNeto: activos - pasivos };
 }
