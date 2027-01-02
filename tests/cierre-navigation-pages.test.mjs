@@ -39,6 +39,7 @@ for (const path of [
         "@/lib/monthly-reports-report": { getMonthlyReportsView: async () => ({ consulta: { period: "2026-11", sedeId: "TODAS" } }) },
         "./workspace": { __esModule: true, default: component },
         "./reports-dashboard": { __esModule: true, default: component },
+        "./reports.module.css": { __esModule: true, default: {} },
         "./_components/auditoria-workspace": { AuditoriaWorkspace: component },
       }).default;
       if (path.includes("inconsistencias") && ["VENDEDOR", "APOYO_OPERATIVO"].includes(perfilTipo)) {

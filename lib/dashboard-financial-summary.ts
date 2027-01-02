@@ -260,7 +260,7 @@ async function restoreHistoricalFinancialMonthlySnapshots() {
       );
     }
 
-    const affectedRows = await prisma.$executeRawUnsafe(
+    await prisma.$executeRawUnsafe(
       `
         INSERT INTO dashboard_financial_monthly_snapshots (
           period_key,
@@ -285,14 +285,7 @@ async function restoreHistoricalFinancialMonthlySnapshots() {
           $8::timestamptz
         FROM "Sede" AS sede
         WHERE UPPER(TRIM(sede.nombre)) = UPPER(TRIM($2))
-        ON CONFLICT (period_key, sede_scope) DO UPDATE SET
-          sede_id = EXCLUDED.sede_id,
-          fecha_corte = EXCLUDED.fecha_corte,
-          summary_json = EXCLUDED.summary_json,
-          activos = EXCLUDED.activos,
-          pasivos = EXCLUDED.pasivos,
-          resultado_neto = EXCLUDED.resultado_neto,
-          captured_at = EXCLUDED.captured_at
+        ON CONFLICT (period_key, sede_scope) DO NOTHING
       `,
       seed.periodKey,
       seed.sedeNombre,
@@ -304,11 +297,6 @@ async function restoreHistoricalFinancialMonthlySnapshots() {
       seed.capturedAt
     );
 
-    if (affectedRows !== 1) {
-      throw new Error(
-        `No se encontro la sede para restaurar el cierre de ${seed.sedeNombre}.`
-      );
-    }
   }
 }
 
@@ -500,7 +488,7 @@ export async function getDashboardCashSummary(options?: {
 async function readCashSummary(options: {
   sedeId?: number | null;
   fechaCorte?: Date | null;
-} | undefined, inventoryOnly: boolean | number[]) {
+} | undefined, inventoryOnly: boolean | number[], db: Prisma.TransactionClient = prisma) {
   const fechaCorte = options?.fechaCorte ?? null;
   const whereSede = Array.isArray(inventoryOnly) ? { sedeId: { in: inventoryOnly } } : inventoryOnly
     ? { ...(options?.sedeId ? { sedeId: options.sedeId } : {}), sede: { soloInventarioPorCobrar: true } }
@@ -513,7 +501,7 @@ async function readCashSummary(options: {
     : {};
 
   const [ventas, movimientosCaja] = await Promise.all([
-    prisma.venta.aggregate({
+    db.venta.aggregate({
       where: {
         ...whereSede,
         ...whereFechaVenta,
@@ -522,7 +510,7 @@ async function readCashSummary(options: {
         cajaOficina: true,
       },
     }),
-    prisma.cajaMovimiento.groupBy({
+    db.cajaMovimiento.groupBy({
       by: ["tipo"],
       where: {
         ...whereMovimientos,
@@ -906,25 +894,25 @@ export async function getFinancialDashboardSummary(options?: {
   };
 }
 
-async function normalizeSnapshotCash(snapshot: ReturnType<typeof mapFinancialSnapshotRow>, sedeId: number | null | undefined, fechaCorte: Date) {
+async function normalizeSnapshotCash(snapshot: ReturnType<typeof mapFinancialSnapshotRow>, sedeId: number | null | undefined, fechaCorte: Date, db: Prisma.TransactionClient = prisma) {
   let summary = snapshot.summary;
   if (sedeId) {
-    const sede = await prisma.sede.findUnique({ where: { id: sedeId }, select: { soloInventarioPorCobrar: true } });
+    const sede = await db.sede.findUnique({ where: { id: sedeId }, select: { soloInventarioPorCobrar: true } });
     if (sede?.soloInventarioPorCobrar) {
       summary = { ...summary, cajaGeneralVentas: 0, saldoCaja: 0, cajaDisponible: 0 };
     }
   } else {
     // Remove only the old inventory-only contribution, preserving the frozen
     // amounts of ordinary branches and every non-cash field of the snapshot.
-    const currentSedes = await prisma.sede.findMany({ where: { soloInventarioPorCobrar: true }, select: { id: true } });
+    const currentSedes = await db.sede.findMany({ where: { soloInventarioPorCobrar: true }, select: { id: true } });
     const currentIds = new Set(currentSedes.map(sede => sede.id));
     const savedIds = new Set(snapshot.cashExcludedSedeIds ?? []);
     const excludedIds = [...currentIds].filter(id => !savedIds.has(id));
     const restoredIds = [...savedIds].filter(id => !currentIds.has(id));
     const zero = { cajaGeneralVentas: 0, saldoCaja: 0, cajaDisponible: 0 };
     const [excluded, restored] = await Promise.all([
-      excludedIds.length ? readCashSummary({ fechaCorte }, excludedIds) : zero,
-      restoredIds.length ? readCashSummary({ fechaCorte }, restoredIds) : zero,
+      excludedIds.length ? readCashSummary({ fechaCorte }, excludedIds, db) : zero,
+      restoredIds.length ? readCashSummary({ fechaCorte }, restoredIds, db) : zero,
     ]);
     summary = {
       ...summary,
@@ -934,6 +922,12 @@ async function normalizeSnapshotCash(snapshot: ReturnType<typeof mapFinancialSna
     };
   }
   return { ...snapshot, summary };
+}
+
+// Preserve exactly what Reports displayed under the inventory-only policy.
+// Apply this once inside the freeze transaction, never on subsequent reads.
+export async function displayedHistoricalBalance(db: Prisma.TransactionClient, row: FinancialSnapshotRow & { fechaCorte: Date }) {
+  return (await normalizeSnapshotCash(mapFinancialSnapshotRow(row), row.sedeId, row.fechaCorte, db)).summary;
 }
 
 export async function getFinancialDashboardSummaryForMonthlyReport(options: {

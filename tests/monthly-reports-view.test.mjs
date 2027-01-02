@@ -7,7 +7,7 @@ import ts from "typescript";
 import { monthlyReportsBefore } from "./fixtures/monthly-reports-before.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-function loadTypeScript(relativePath, imports = {}) {
+function loadTypeScript(relativePath, imports = {}, clock = Date) {
   const { outputText } = ts.transpileModule(readFileSync(join(ROOT, relativePath), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
   });
@@ -16,7 +16,7 @@ function loadTypeScript(relativePath, imports = {}) {
     assert.ok(specifier in imports, `Dependencia inesperada: ${specifier}`);
     return imports[specifier];
   };
-  new Function("require", "module", "exports", outputText)(requireMock, testModule, testModule.exports);
+  new Function("require", "module", "exports", "Date", outputText)(requireMock, testModule, testModule.exports, clock);
   return testModule.exports;
 }
 
@@ -70,7 +70,7 @@ function financialFixture(sedeId, empty = false) {
   };
 }
 
-function createModules({ source = "live", empty = false } = {}) {
+function createModules({ source = "live", empty = false, frozen = null } = {}) {
   const calls = [];
   const listSedes = async (args) => { calls.push({ operation: "sedes", args }); return [...sedes]; };
   const getMonthlyCommercialSummary = async (args) => {
@@ -89,9 +89,12 @@ function createModules({ source = "live", empty = false } = {}) {
       topFinancieras: noSales ? [] : ranking("Financiera", true),
     };
   };
-  const getFinancialDashboardSummaryForMonthlyReport = async (args) => {
+  const getFinancialDashboardSummary = async (args) => {
     calls.push({ operation: "financial", args });
-    const summary = financialFixture(args.sedeId, empty);
+    return financialFixture(args.sedeId, empty);
+  };
+  const getFinancialDashboardSummaryForMonthlyReport = async (args) => {
+    const summary = await getFinancialDashboardSummary({ sedeId: args.sedeId, fechaCorte: args.fechaCorte });
     return {
       source,
       summary,
@@ -106,12 +109,21 @@ function createModules({ source = "live", empty = false } = {}) {
   };
   const dependencies = { ...utils, listSedes, getMonthlyCommercialSummary, getFinancialDashboardSummaryForMonthlyReport, calcularTotalesFinancieros: financialSource.calcularTotalesFinancieros };
   const report = loadTypeScript("lib/monthly-reports-report.ts", {
+    "./monthly-report-period": loadTypeScript("lib/monthly-report-period.ts"),
+    "@/lib/monthly-report-freeze": {
+      async readMonthlyFreeze(period, scope) {
+        calls.push({ operation: "frozen", period, scope });
+        return frozen;
+      },
+    },
     "@/lib/access-control": accessControl,
     "@/lib/dashboard-commercial-summary": { getMonthlyCommercialSummary },
-    "@/lib/dashboard-financial-summary": { ...financialSource, getFinancialDashboardSummaryForMonthlyReport },
+    "@/lib/dashboard-financial-summary": { calcularTotalesFinancieros: financialSource.calcularTotalesFinancieros, getFinancialDashboardSummary },
     "@/lib/prisma": { __esModule: true, default: { sede: { findMany: listSedes } } },
     "@/lib/sedes": sedeCatalog,
     "@/lib/ventas-utils": utils,
+  }, class extends Date {
+    static now() { return Date.parse(frozen ? "2026-10-01T05:00:00.000Z" : "2026-10-01T04:59:59.999Z"); }
   });
   return { ...report, dependencies, calls };
 }
@@ -161,7 +173,7 @@ test("utilidad y ventas son mensuales mientras caja y balance vienen del saldo f
   assert.notEqual(view.financiero.cajaDisponible, 123_456.78);
   assert.notEqual(view.totales.resultadoNeto, view.mensual.utilidad);
   assert.deepEqual(calls.find((call) => call.operation === "monthly").args, { period: "2026-09", sedeId: 2 });
-  assert.deepEqual(calls.find((call) => call.operation === "financial").args, { periodKey: "2026-09", sedeId: 2, fechaCorte: new Date("2026-10-01T05:00:00.000Z") });
+  assert.deepEqual(calls.find((call) => call.operation === "financial").args, { sedeId: 2, fechaCorte: new Date("2026-10-01T05:00:00.000Z") });
   assert.equal(view.cierre.fechaCorte, "2026-10-01T05:00:00.000Z");
   assert.equal(view.cierre.source, "live");
   assert.equal(view.cierre.capturedAt, null);
@@ -169,13 +181,22 @@ test("utilidad y ventas son mensuales mientras caja y balance vienen del saldo f
 
 test("snapshot conserva fuente, captura y todos los valores congelados sin sustituirlos por el mensual", async () => {
   const previous = createModules({ source: "snapshot" });
-  const current = createModules({ source: "snapshot" });
   const before = await monthlyReportsBefore({ period: "2026-09", sedeId: "2" }, previous.dependencies);
+  const cierre = {
+    source: "snapshot", fechaCorte: "2026-10-01T05:00:00.000Z", capturedAt: snapshotTime,
+    commercialFrozen: true, preservedBalance: true, reconstructed: true, revisionAt: "2027-01-02T01:02:03Z",
+  };
+  const current = createModules({ frozen: {
+    sede: sedes[1], sedes, financiero: before.lecturaFinanciera.snapshot.summary, totales: before.totales,
+    mensual: { utilidad: 250, ventas: 2, financieraLider: null },
+    rankings: { oficina: [], sede: [], jalador: [], cerrador: [], financiera: [] }, cierre,
+  } });
   const view = await current.getMonthlyReportsView(session, { period: "2026-09", sedeId: "2" });
-  assertReportQueries(current.calls, previous.calls);
+  assert.deepEqual(current.calls, [{ operation: "frozen", period: "2026-09", scope: 2 }]);
+  assert.equal(view.mensual.ventas, 2);
   assert.deepEqual(view.financiero, before.lecturaFinanciera.snapshot.summary);
   assert.deepEqual(view.totales, before.totales);
-  assert.deepEqual(view.cierre, { source: "snapshot", fechaCorte: "2026-10-01T05:00:00.000Z", capturedAt: snapshotTime });
+  assert.deepEqual(view.cierre, cierre);
   assert.equal(view.financiero.totalGastosCartera, -70_046_617);
   assert.equal(view.financiero.financieras.PAYJOY, 1_234_296_394.82);
 });
@@ -215,7 +236,6 @@ test("un periodo inválido se normaliza una vez para acoplar el mensual y el cie
     const monthly = calls.find((call) => call.operation === "monthly");
     const financial = calls.find((call) => call.operation === "financial");
     assert.equal(monthly.args.period, "2026-10");
-    assert.equal(financial.args.periodKey, "2026-10");
     assert.equal(financial.args.fechaCorte.toISOString(), "2026-11-01T05:00:00.000Z");
     assert.equal(view.cierre.fechaCorte, "2026-11-01T05:00:00.000Z");
   }

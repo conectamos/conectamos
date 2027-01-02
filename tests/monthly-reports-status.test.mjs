@@ -64,9 +64,46 @@ test("los cierres antiguos distinguen el balance congelado del resumen comercial
 test("una reconstrucción con revisión pendiente distingue la captura y su actualización", () => {
   const html = render({ source: "snapshot", reconstructed: true, needsReview: true, commercialFrozen: true,
     capturedAt: "2027-01-01T19:03:36Z", revisionAt: "2027-01-02T01:10:36Z" });
-  assert.match(html, /class="review">Cierre reconstruido · Pendiente de revisión/);
+  assert.match(html, /class="review">Cierre reconstruido y congelado · Pendiente de revisión/);
   assert.match(html, /Guardado el 01\/01\/2027, 2:03:36 p\. m\./);
   assert.match(html, /Actualizado el 01\/01\/2027, 8:10:36 p\. m\./);
-  assert.doesNotMatch(html, /congelado/);
+  assert.doesNotMatch(html, /balance original/);
   assert.match(render({ source: "live", needsReview: true }), /Cierre pendiente de revisión/);
+});
+
+test("si se preservó un balance, se identifica el resumen reconstruido con sus fechas y estado de revisión", () => {
+  for (const needsReview of [true, false]) {
+    const html = render({
+      source: "snapshot", reconstructed: true, preservedBalance: true, needsReview, commercialFrozen: true,
+      fechaCorte: "2026-11-01T05:00:00.000Z", capturedAt: "2026-11-01T05:02:00Z", revisionAt: "2027-01-01T19:03:36Z",
+    });
+    assert.match(html, /Cierre mensual congelado/);
+    assert.equal(html.includes("Pendiente de revisión"), needsReview);
+    assert.match(html, /Se conservó el balance original y se reconstruyó el resumen comercial/);
+    assert.match(html, /Corte 31\/10\/2026, 11:59:59 p\. m\. \(Bogotá\)/);
+    assert.match(html, /Balance guardado el 01\/11\/2026, 12:02:00 a\. m\./);
+    assert.match(html, /Resumen congelado el 01\/01\/2027, 2:03:36 p\. m\./);
+    assert.doesNotMatch(html, /recalculan|provisional/);
+  }
+});
+
+test("la página diferencia el mes sin historial del cierre pendiente sin mostrar importes", async () => {
+  class MonthlyReportUnavailableError extends Error {}
+  class MonthlyReportPendingError extends Error {}
+  for (const error of [new MonthlyReportUnavailableError("Historial desde abril"), new MonthlyReportPendingError("Falta el cierre")]) {
+    const Page = load("app/dashboard/reportes/page.tsx", {
+      "react/jsx-runtime": jsx, "next/navigation": {},
+      "@/lib/auth": { getSessionUser: async () => ({ rolNombre: "ADMIN" }) },
+      "@/lib/access-control": { esRolAdministrativo: () => true },
+      "@/lib/monthly-reports-report": {
+        getMonthlyReportsView: async () => { throw error; }, MonthlyReportPendingError, MonthlyReportUnavailableError,
+      },
+      "./reports.module.css": { default: {} }, "./reports-dashboard": emptyComponent,
+    }).default;
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ period: "2026-03" }) }));
+    assert.ok(html.includes(error.message));
+    assert.match(html, /Revisar filtros/);
+    assert.equal(html.includes("Volver a consultar"), error instanceof MonthlyReportPendingError);
+    assert.doesNotMatch(html, /\$ 0|Cierre mensual congelado/);
+  }
 });

@@ -18,6 +18,13 @@ export type MonthlyReportsView = {
     capturedAt: string | null;
     commercialFrozen?: boolean;
     reconstructed?: boolean;
+    preservedBalance?: boolean;
+    historicalChecks?: {
+      cashPolicy: boolean;
+      sales: number;
+      uncertainBalance: boolean;
+      difference?: boolean;
+    };
     needsReview?: boolean;
     revisionAt?: string | null;
   };
@@ -58,13 +65,32 @@ export function formatoFechaHora(value: string | null | undefined, offsetMs = 0)
 export function estadoCierreMensual(cierre: MonthlyReportsView["cierre"]) {
   const guardado = cierre.source === "snapshot";
   const soloBalance = guardado && !cierre.commercialFrozen;
+  const conservado = guardado && cierre.commercialFrozen && cierre.preservedBalance;
   let estado = "Reporte provisional";
+  let aviso = "";
   if (guardado) {
-    if (cierre.reconstructed) estado = soloBalance ? "Balance reconstruido" : "Cierre reconstruido";
-    else estado = soloBalance ? "Balance congelado" : "Cierre mensual congelado";
+    estado = "Cierre mensual congelado";
+    if (soloBalance) {
+      estado = cierre.reconstructed ? "Balance reconstruido" : "Balance congelado";
+      aviso = "Las ventas, la utilidad y las clasificaciones se recalculan en cada consulta.";
+    } else if (conservado) {
+      aviso = "Se conservó el balance original y se reconstruyó el resumen comercial.";
+    } else if (cierre.reconstructed) {
+      estado = "Cierre reconstruido y congelado";
+    }
   }
   if (cierre.needsReview) {
-    estado = cierre.reconstructed && guardado ? `${estado} · Pendiente de revisión` : "Cierre pendiente de revisión";
+    estado = guardado ? `${estado} · Pendiente de revisión` : "Cierre pendiente de revisión";
+  }
+  const checks = cierre.historicalChecks;
+  if (checks) {
+    aviso = [
+      checks.cashPolicy ? "Se conservó el balance mostrado con la política de caja vigente y se reconstruyó el resumen comercial." : aviso,
+      checks.difference && "El consolidado difiere de la suma de las sedes.",
+      checks.uncertainBalance && "Hay movimientos de inventario o préstamos por verificar.",
+      checks.sales > 0 && (checks.sales === 1 ? "Una venta tiene cambios posteriores al corte."
+        : `${checks.sales} ventas tienen cambios posteriores al corte.`),
+    ].filter(Boolean).join(" ");
   }
 
   // La consulta usa como límite exclusivo la medianoche del mes siguiente.
@@ -74,8 +100,8 @@ export function estadoCierreMensual(cierre: MonthlyReportsView["cierre"]) {
   return {
     estado,
     corte: corte ? `${guardado || cierre.needsReview ? "Corte" : "Corte previsto"} ${corte} (Bogotá)` : "",
-    guardado: captura ? `Guardado el ${captura}` : "",
-    revision: revision && revision !== captura ? `Actualizado el ${revision}` : "",
-    aviso: soloBalance ? "Las ventas, la utilidad y las clasificaciones se recalculan en cada consulta." : "",
+    guardado: captura ? `${conservado ? "Balance guardado" : "Guardado"} el ${captura}` : "",
+    revision: revision && revision !== captura ? `${conservado ? "Resumen congelado" : "Actualizado"} el ${revision}` : "",
+    aviso,
   };
 }

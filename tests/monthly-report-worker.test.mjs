@@ -19,12 +19,15 @@ function load(file, modules = {}, globals = {}) {
 const dates = load("lib/ventas-utils.ts", {
   "@/lib/ventas-financieras": load("lib/ventas-financieras.ts"),
 });
+const periods = load("lib/monthly-report-period.ts");
+const backfill = ["2026-10", "2026-09", "2026-08", "2026-07", "2026-06", "2026-05", "2026-04"];
 const settle = () => new Promise(resolve => setImmediate(resolve));
 function worker(at, capture = async () => ({ busy: false })) {
   let now = Date.parse(at);
   const calls = [], logs = [], timers = [];
   const { startMonthlyReportWorker } = load("lib/monthly-report-worker.ts", {
     "./ventas-utils": dates,
+    "./monthly-report-period": periods,
     "./monthly-report-freeze": {
       captureMonthlyReports: async key => {
         calls.push(key);
@@ -43,7 +46,7 @@ function worker(at, capture = async () => ({ busy: false })) {
     },
   });
   return {
-    calls, logs, timers,
+    calls, logs, timers, now: () => now,
     async start() { startMonthlyReportWorker(); await settle(); },
     async tick(resumeAt) {
       assert.equal(timers.length, 1);
@@ -74,18 +77,64 @@ test("se registra en producción Node aunque no haya usuarios ni otras tareas ha
 });
 
 test("espera el último milisegundo en Bogotá y no consulta la base mientras el mes sigue abierto", async () => {
-  const app = worker("2026-12-01T04:59:59.999Z");
+  const app = worker("2026-05-01T04:59:59.999Z");
   await app.start();
   assert.deepEqual(app.calls, []);
   assert.equal(app.timers[0].delay, 1);
   await app.tick();
-  assert.deepEqual(app.calls, ["2026-11"]);
+  assert.deepEqual(app.calls, ["2026-04"]);
   await app.tick();
-  await app.tick("2027-01-01T04:59:59.500Z");
+  await app.tick("2026-06-01T04:59:59.500Z");
   assert.equal(app.timers[0].delay, 500);
-  assert.deepEqual(app.calls, ["2026-11"]);
+  assert.deepEqual(app.calls, ["2026-04"]);
   await app.tick();
-  assert.deepEqual(app.calls, ["2026-11", "2026-12"]);
+  assert.deepEqual(app.calls, ["2026-04", "2026-05"]);
+});
+
+test("recupera de octubre a abril con una pausa de dos segundos entre cierres históricos", async () => {
+  const app = worker("2027-01-01T05:00:01.000Z");
+  await app.start();
+  await app.tick();
+  assert.deepEqual(app.calls, ["2026-12", "2026-11"]);
+  for (const month of backfill) {
+    if (month !== "2026-10") assert.equal(app.timers[0].delay, 2_000);
+    await app.tick();
+    assert.equal(app.calls.at(-1), month);
+  }
+  await app.tick();
+  assert.deepEqual(app.calls, ["2026-12", "2026-11", ...backfill]);
+});
+
+test("reserva los últimos cinco minutos y reanuda el histórico después del cierre de Bogotá", async () => {
+  for (const [start, before] of [
+    ["2026-12-01T04:54:59.000Z", ["2026-10"]],
+    ["2026-12-01T04:55:00.000Z", []],
+  ]) {
+    const app = worker(start);
+    await app.start();
+    assert.deepEqual(app.calls, before);
+    assert.equal(app.timers[0].delay, Date.parse("2026-12-01T05:00:00.000Z") - Date.parse(start));
+    await app.tick();
+    assert.deepEqual(app.calls, [...before, "2026-11"]);
+    await app.tick();
+    assert.deepEqual(app.calls, [...before, "2026-11", backfill[before.length]]);
+  }
+});
+
+test("un cierre histórico ocupado se reintenta sin repetir los demás ni omitir las pausas", async () => {
+  let attempts = 0;
+  const app = worker("2026-11-01T05:00:00.000Z", key => ({ busy: key === "2026-10" && ++attempts === 1 }));
+  await app.start();
+  const retry = app.now() + 60_000;
+  for (const month of backfill.slice(1)) {
+    assert.equal(app.timers[0].delay, 2_000);
+    await app.tick();
+    assert.equal(app.calls.at(-1), month);
+  }
+  assert.equal(app.now() + app.timers[0].delay, retry);
+  await app.tick();
+  await app.tick();
+  assert.deepEqual(app.calls, [...backfill, "2026-10"]);
 });
 
 test("recupera periodos cerrados tras reiniciar, incluso tras varios meses sin servicio", async () => {
@@ -128,12 +177,17 @@ test("si el bloqueo está ocupado o la transacción falla se reintenta sin omiti
   assert.equal(app.timers[0].delay, 10_000);
   await app.tick();
   assert.deepEqual(app.calls, ["2026-11", "2026-12"]);
-  assert.equal(app.timers[0].delay, 50_000);
+  const retry = app.now() + 50_000;
+  for (const month of backfill) {
+    await app.tick();
+    assert.equal(app.calls.at(-1), month);
+  }
+  assert.equal(app.now() + app.timers[0].delay, retry);
   await app.tick();
   assert.equal(app.timers[0].delay, 60_000);
   await app.tick();
-  assert.deepEqual(app.calls, ["2026-11", "2026-12", "2026-11", "2026-11"]);
+  assert.deepEqual(app.calls, ["2026-11", "2026-12", ...backfill, "2026-11", "2026-11"]);
   assert.doesNotMatch(JSON.stringify(app.logs), /dato privado/);
   await app.tick();
-  assert.equal(app.calls.length, 4);
+  assert.equal(app.calls.length, 4 + backfill.length);
 });

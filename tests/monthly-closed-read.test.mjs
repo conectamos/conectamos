@@ -27,13 +27,15 @@ function reader(frozen, now = "2027-02-01T05:00:00.000Z") {
     assert.fail("Un cierre histórico no debe consultar modelos actuales ni recalcular importes");
   }
   const report = load("monthly-reports-report", {
+    "./monthly-report-period": load("monthly-report-period"),
     "@/lib/access-control": access,
     "@/lib/ventas-utils": dates,
     "@/lib/sedes": load("sedes"),
     "@/lib/prisma": { __esModule: true, default: new Proxy({}, { get: live }) },
     "@/lib/dashboard-commercial-summary": { getMonthlyCommercialSummary: live },
     "@/lib/dashboard-financial-summary": {
-      getFinancialDashboardSummaryForMonthlyReport: live, calcularTotalesFinancieros: live,
+      getFinancialDashboardSummary: live, getFinancialDashboardSummaryForMonthlyReport: live,
+      calcularTotalesFinancieros: live,
     },
     "@/lib/monthly-report-freeze": {
       async readMonthlyFreeze(period, scope) {
@@ -45,8 +47,11 @@ function reader(frozen, now = "2027-02-01T05:00:00.000Z") {
   return { ...report, calls };
 }
 
-test("noviembre, diciembre y los meses posteriores usan solo el cierre de la sede o del consolidado desde la medianoche de Bogotá", async () => {
+test("desde abril de 2026 se usa solo el cierre de la sede o del consolidado desde la medianoche de Bogotá", async () => {
   for (const [period, cutoff] of [
+    ["2026-04", "2026-05-01T05:00:00.000Z"],
+    ["2026-07", "2026-08-01T05:00:00.000Z"],
+    ["2026-10", "2026-11-01T05:00:00.000Z"],
     ["2026-11", "2026-12-01T05:00:00.000Z"],
     ["2026-12", "2027-01-01T05:00:00.000Z"],
     ["2027-01", "2027-02-01T05:00:00.000Z"],
@@ -63,6 +68,7 @@ test("noviembre, diciembre y los meses posteriores usan solo el cierre de la sed
         cierre: {
           source: "snapshot", fechaCorte: cutoff, capturedAt: cutoff, commercialFrozen: true,
           reconstructed: period !== "2027-01", needsReview: period === "2026-11",
+          preservedBalance: period === "2026-10",
         },
       };
       const { calls, getMonthlyReportsView } = reader({ ...payload, sede }, cutoff);
@@ -79,18 +85,33 @@ test("noviembre, diciembre y los meses posteriores usan solo el cierre de la sed
 });
 
 test("sin cierre o sin sede en el cierre, se informa pendiente y no se reemplaza por datos actuales ni por otra cobertura", async () => {
-  for (const sedeId of [undefined, "4", "999"]) {
-    const { calls, getMonthlyReportsView, MonthlyReportPendingError } = reader(null);
-    await assert.rejects(getMonthlyReportsView(admin, { period: "2026-11", sedeId }), MonthlyReportPendingError);
-    assert.deepEqual(calls, [["2026-11", Number(sedeId ?? 0)]]);
+  for (const period of ["2026-04", "2026-10", "2026-11"]) {
+    for (const sedeId of [undefined, "4", "999"]) {
+      const { calls, getMonthlyReportsView, MonthlyReportPendingError } = reader(null);
+      await assert.rejects(getMonthlyReportsView(admin, { period, sedeId }), MonthlyReportPendingError);
+      assert.deepEqual(calls, [[period, Number(sedeId ?? 0)]]);
+    }
   }
+});
+
+test("antes de abril de 2026 se informa la fecha de inicio sin consultar modelos ni fabricar saldos", async () => {
+  const { calls, getMonthlyReportsView, MonthlyReportUnavailableError } = reader(null);
+  for (const period of ["2025-12", "2026-01", "2026-03"]) {
+    for (const sedeId of [undefined, "4"]) {
+      await assert.rejects(getMonthlyReportsView(admin, { period, sedeId }), error =>
+        error instanceof MonthlyReportUnavailableError && /abril de 2026/.test(error.message));
+    }
+  }
+  assert.deepEqual(calls, []);
 });
 
 test("la sesión y el rol se comprueban antes de acceder al cierre histórico o a cualquier modelo", async () => {
   const { calls, getMonthlyReportsView, MonthlyReportsAccessError } = reader(null);
   for (const user of [null, { rolNombre: "VENDEDOR" }, { rolNombre: "SUPERVISOR" }, { rolNombre: "CAJA" }]) {
-    await assert.rejects(getMonthlyReportsView(user, { period: "2026-12", sedeId: "4" }), error =>
-      error instanceof MonthlyReportsAccessError && error.code === (user ? "FORBIDDEN" : "UNAUTHENTICATED"));
+    for (const period of ["2026-03", "2026-10", "2026-12"]) {
+      await assert.rejects(getMonthlyReportsView(user, { period, sedeId: "4" }), error =>
+        error instanceof MonthlyReportsAccessError && error.code === (user ? "FORBIDDEN" : "UNAUTHENTICATED"));
+    }
   }
   assert.deepEqual(calls, []);
 });

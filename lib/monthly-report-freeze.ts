@@ -2,10 +2,12 @@ import type { Prisma } from "@/app/generated/prisma/client";
 import prisma from "./prisma";
 import { getMonthlyCommercialSummary } from "./dashboard-commercial-summary";
 import {
-  calcularTotalesFinancieros, getFinancialDashboardSummary, normalizeFinancialSummary,
+  calcularTotalesFinancieros, displayedHistoricalBalance, getFinancialDashboardSummary, normalizeFinancialSummary,
   type FinancialDashboardSummary,
 } from "./dashboard-financial-summary";
 import { inventoryAtClose } from "./monthly-inventory-history";
+import { commercialChanges, loanHistory } from "./monthly-legacy-history";
+import { FIRST_FROZEN_PERIOD } from "./monthly-report-period";
 import { NOMBRE_SEDE_BODEGA } from "@/lib/prestamos";
 import type { MonthlyReportsView } from "./monthly-reports-view";
 import { ORDEN_CATALOGO_SEDES } from "./sedes";
@@ -15,8 +17,9 @@ type Tx = Prisma.TransactionClient;
 type StoredReport = Pick<MonthlyReportsView, "mensual" | "rankings" | "financiero" | "totales"> & {
   needsReview: boolean;
   priorAt: string | null;
+  historicalChecks?: MonthlyReportsView["cierre"]["historicalChecks"];
 };
-type OldBalance = { scope: number; saved: Date; summary: FinancialDashboardSummary };
+type OldBalance = { scope: number; saved: Date; summary: FinancialDashboardSummary; cashAdjustment?: number };
 type PreviousFreeze = {
   version: string;
   saved: Date;
@@ -51,7 +54,7 @@ async function ensureStorage(tx: Tx) {
 
 async function originalBalances(tx: Tx, key: string, end: Date) {
   const balances = new Map<number, OldBalance>();
-  if (key !== "2026-11" && key !== "2026-12") return balances;
+  if (key > "2026-12") return balances;
   const [table] = await tx.$queryRaw<{exists: boolean}[]>`
     SELECT to_regclass('dashboard_financial_monthly_snapshots') IS NOT NULL AS "exists"
   `;
@@ -61,7 +64,11 @@ async function originalBalances(tx: Tx, key: string, end: Date) {
     FROM dashboard_financial_monthly_snapshots WHERE period_key = ${key} AND fecha_corte = ${end}
   `;
   for (const row of rows) {
-    balances.set(row.scope, { ...row, summary: normalizeFinancialSummary(row.summary) });
+    const original = normalizeFinancialSummary(row.summary);
+    const summary = key < "2026-11" ? await displayedHistoricalBalance(tx, {
+      periodKey: key, sedeId: row.scope || null, fechaCorte: end, capturedAt: row.saved, summary: row.summary,
+    }) : original;
+    balances.set(row.scope, { ...row, summary, cashAdjustment: summary.cajaDisponible - original.cajaDisponible });
   }
   return balances;
 }
@@ -141,9 +148,10 @@ async function reconcileNovemberLoans(tx: Tx, end: Date, reports: Record<string,
 
 export async function captureMonthlyReports(key: string) {
   const period = getBogotaMonthRangeFromInput(key);
-  if (!period || key < "2026-11" || period.end.getTime() > Date.now()) {
+  if (!period || key < FIRST_FROZEN_PERIOD || period.end.getTime() > Date.now()) {
     throw new Error("Periodo de cierre inválido o todavía abierto");
   }
+  const legacy = key < "2026-11";
   if (!(await storageReady(prisma))) await ensureStorage(prisma);
   const result = await prisma.$transaction(async tx => {
     // Take the read snapshot and the lock together. A second process must
@@ -164,6 +172,12 @@ export async function captureMonthlyReports(key: string) {
     `;
     if (existing && (key !== "2026-11" || !["1","2"].includes(existing.version))) return { busy: false };
     const onlyLoans = existing?.version === "2";
+    if (legacy) {
+      const [backfill] = await tx.$queryRaw<{locked: boolean}[]>`
+        SELECT pg_try_advisory_xact_lock(hashtextextended('monthly-freeze:backfill',0)) AS locked
+      `;
+      if (!backfill.locked) return { busy: true };
+    }
 
     const sedes = existing?.sedes ?? await tx.sede.findMany({
       where: { createdAt: { lt: period.end } },
@@ -171,10 +185,14 @@ export async function captureMonthlyReports(key: string) {
     });
     if (!sedes.length) throw new Error("No hay sedes para el cierre");
     const originals = await originalBalances(tx, key, period.end);
-    const history = onlyLoans ? undefined : await inventoryAtClose(tx, period.end);
+    const missing = [0, ...sedes.map(s => s.id)].filter(scope => !originals.has(scope));
+    const history = onlyLoans || (legacy && !missing.length) ? undefined : await inventoryAtClose(tx, period.end);
+    const changes = legacy ? await commercialChanges(tx, period.start, period.end) : [];
+    const loans = legacy && missing.length ? await loanHistory(tx, period.end) : [];
     const reconstructed = key <= "2026-12" || lock.started.getTime() - period.end.getTime() > 60_000;
     const reports: Record<string, StoredReport> = {};
-    const uncertain = new Set(history?.uncertainSedes);
+    const uncertain = new Set(history?.uncertainSedes.filter(id => !legacy || !originals.has(id)));
+    for (const loan of loans) if (loan.uncertain && !originals.has(loan.origin)) uncertain.add(loan.origin);
     for (const sedeId of [...sedes.map(sede => sede.id), null]) {
       const scope = sedeId ?? 0;
       const saved = existing?.reports[scope];
@@ -184,16 +202,30 @@ export async function captureMonthlyReports(key: string) {
         continue;
       }
       const { mensual, rankings } = saved ?? await commercialAtClose(tx, key, sedeId);
-      const calculated = await getFinancialDashboardSummary({ sedeId, fechaCorte: period.end, capture: tx, history });
       const original = originals.get(scope);
-      const financiero = historicalBalance(saved?.financiero ?? original?.summary, calculated);
+      let financiero: FinancialDashboardSummary;
+      if (legacy && original) {
+        // A contemporaneous balance takes precedence over any later replay.
+        financiero = original.summary;
+      } else {
+        const calculated = await getFinancialDashboardSummary({ sedeId, fechaCorte: period.end, capture: tx, history });
+        financiero = historicalBalance(saved?.financiero ?? original?.summary, calculated);
+        if (legacy) {
+          for (const loan of loans) {
+            if (!sedeId || loan.origin === sedeId) financiero.prestamosPorCobrar += loan.delta;
+          }
+        }
+      }
       const totales = calcularTotalesFinancieros(financiero);
       if (!Object.values(totales).every(Number.isFinite) || !Number.isFinite(mensual.utilidad)) {
         throw new Error("Importe de cierre inválido");
       }
+      const sales = changes.reduce((n, item) => n + (!scope || item.sede === scope ? item.edited + item.late : 0), 0);
+      const uncertainBalance = sedeId ? uncertain.has(sedeId) : uncertain.size > 0;
       reports[scope] = {
         mensual, rankings,
-        financiero, totales, needsReview: sedeId ? uncertain.has(sedeId) : uncertain.size > 0,
+        financiero, totales, needsReview: uncertainBalance || sales > 0,
+        historicalChecks: legacy ? { cashPolicy: Boolean(original?.cashAdjustment), sales, uncertainBalance } : undefined,
         priorAt: saved?.priorAt ?? existing?.saved.toISOString() ?? original?.saved.toISOString() ?? null,
       };
     }
@@ -209,13 +241,28 @@ export async function captureMonthlyReports(key: string) {
       field, branches.reduce((sum, b) => sum + b.financiero[field], 0) - all.financiero[field],
     ]));
     // Bodega iPhone has its own internal settlements at consolidated level.
-    if (inventoryFields.some(field => (key === "2026-11" || field !== "deudaEquipos") &&
+    if (inventoryFields.some(field => (key <= "2026-11" || field !== "deudaEquipos") &&
         Math.abs(inventoryDelta[field]) >= 0.005)) all.needsReview = true;
+    const financialDelta = legacy ? {
+      ...Object.fromEntries((["cajaDisponible","saldoTransferencias","prestamosPorCobrar","totalGastosCartera"] as const)
+        .map(field => [field, branches.reduce((sum, b) => sum + b.financiero[field], 0) - all.financiero[field]])),
+      ...Object.fromEntries((["totalFinancieras","activos","pasivos","resultadoNeto"] as const)
+        .map(field => [field, branches.reduce((sum, b) => sum + b.totales[field], 0) - all.totales[field]])),
+    } : undefined;
+    if (financialDelta && [...Object.values(inventoryDelta), ...Object.values(financialDelta)]
+      .some(value => Math.abs(value) >= 0.005)) {
+      all.needsReview = true;
+      if (all.historicalChecks) all.historicalChecks.difference = true;
+    }
     const baseline = originals.get(0)?.summary ?? existing?.reports[0].financiero;
     const audit = {
       version: 3, started: lock.started.toISOString(), previous: originals.size,
       changed: history?.changes.size, restored: history?.removed.length,
       uncertainSedes: history ? [...uncertain] : undefined, inventoryDelta, warehouseLoans,
+      legacy: legacy ? {
+        missing, changes, loans, financialDelta,
+        cashPolicy: Object.fromEntries([...originals].map(([scope, source]) => [scope, source.cashAdjustment])),
+      } : undefined,
       originalDelta: baseline && Object.fromEntries(inventoryFields.map(field => [
         field, all.financiero[field] - baseline[field],
       ])),
@@ -261,6 +308,8 @@ export async function readMonthlyFreeze(key: string, requested: number) {
     sede: row.sedes.find(s => String(s.id) === scope),
     cierre: {
       source: "snapshot" as const, commercialFrozen: true, needsReview, reconstructed: row.reconstructed,
+      ...(key < "2026-11" && priorAt ? { preservedBalance: true } : {}),
+      ...(row.report.historicalChecks ? { historicalChecks: row.report.historicalChecks } : {}),
       fechaCorte: row.cutoff.toISOString(), capturedAt: priorAt ?? row.saved.toISOString(),
       revisionAt: priorAt ? row.saved.toISOString() : null,
     },
