@@ -143,6 +143,7 @@ function probe(type, action, items = fixtures, historyEvents = null, cashRespons
   });
   view.exportInventory = async records => { exports.push(records.map(record => record.imei)); };
   const imports = {
+    "@/app/inventario/_components/detalle-compra": { DetalleCompra: () => null },
     react, 'react/jsx-runtime': jsx, '@/lib/bodega-iphone-domain': domain,
     'next/link': { __esModule: true, default: props => jsx.jsx('a', props) },
     '@/lib/monthly-reports-view': formatting,
@@ -325,7 +326,7 @@ test('editar selección envía únicamente los campos activos y conserva la info
 
   const free = item(7, { deuda: 0, saldo: 0, fechaDeuda: null, vencimiento: null, estadoFinanciero: 'CANCELADO' });
   const unlocked = probe('dialog', { type: 'editBatch', items: [free] });
-  assert.match(normalizedText(unlocked.render()), /Cambiar costo/);
+  assert.doesNotMatch(normalizedText(unlocked.render()), /Cambiar costo/);
   assert.match(normalizedText(unlocked.render()), /Cambiar fecha de ingreso/);
 });
 
@@ -406,14 +407,8 @@ test('todos los importes de ingreso, edición y edición masiva tienen formato d
   assert.equal(moneyField(locked.render(), 'costo').input.props.readOnly, true);
 
   const batch = probe('dialog', { type: 'editBatch', items: [unlocked] });
-  tree = batch.toggleField('costo');
-  assert.equal(enterMoney(moneyField(tree, 'costo'), '$ 980.000,75'), '');
-  tree = batch.render();
-  const cost = moneyField(tree, 'costo');
-  assert.equal(cost.input.props.value, '980.000,75');
-  assert.equal(cost.raw.props.value, '980000.75');
-  await batch.submit({ costo: cost.raw.props.value });
-  assert.deepEqual(batch.calls[0].body.cambios, { costo: '980000.75' });
+  assert.doesNotMatch(normalizedText(batch.render()), /Cambiar costo/);
+  assert.equal(moneyField(edit.render(), 'costo').input.props.readOnly, true);
 });
 
 test('el pago al proveedor muestra pesos con separadores y conserva los centavos de cada equipo', async () => {

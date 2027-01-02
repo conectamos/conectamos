@@ -5,7 +5,7 @@ import { modules } from "../invoice-payments-test-helpers.mjs";
 const schema = `
   CREATE TABLE "Sede" (id INT PRIMARY KEY, nombre TEXT NOT NULL, activa BOOLEAN DEFAULT TRUE, "soloInventarioPorCobrar" BOOLEAN DEFAULT FALSE);
   CREATE TABLE "Inventario" (id SERIAL PRIMARY KEY, imei TEXT NOT NULL UNIQUE);
-  CREATE TABLE "InventarioPrincipal" (id SERIAL PRIMARY KEY, imei TEXT NOT NULL UNIQUE);
+  CREATE TABLE "InventarioPrincipal" (id SERIAL PRIMARY KEY, imei TEXT NOT NULL UNIQUE, costo FLOAT);
   CREATE TABLE "InventarioSede" (
     id SERIAL PRIMARY KEY, imei TEXT NOT NULL, referencia TEXT, "tipoProducto" TEXT DEFAULT 'TELEFONIA',
     color TEXT, costo FLOAT, distribuidor TEXT, "sedeId" INT REFERENCES "Sede"(id),
@@ -126,6 +126,8 @@ function adapter(pg) {
   return prisma;
 }
 
+export { adapter as prismaPGlite };
+
 export const iphoneAdmin = { id: 1, nombre: "Administración QA", perfilId: 11, perfilTipo: "ADMINISTRADOR", rolNombre: "ADMIN", sedeId: 1 };
 export const iphoneOperadorSede = { id: 2, nombre: "Operación QA", perfilId: 12, perfilTipo: "SUPERVISOR_TIENDA", rolNombre: "SUPERVISOR", sedeId: 2 };
 
@@ -135,6 +137,7 @@ export async function crearBaseIphone(test, { aplicarMigracion = true, aplicarPr
   await pg.exec(schema);
   async function migrar() {
     await pg.exec(migration);
+    await pg.exec(readFileSync(new URL("../../scripts/apply-iva-compras.sql", import.meta.url), "utf8"));
     if (aplicarProveedores) {
       await pg.exec(migrationProveedores);
       if (aplicarCompra) await pg.exec(migrationCompra);

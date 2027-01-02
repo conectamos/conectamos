@@ -3,6 +3,7 @@ import { Prisma } from "@/app/generated/prisma/client";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import {
+  esAdministradorCentral,
   esPerfilAdministrativo,
   esRolAdministrativo,
   puedeAccederModulosOperativos,
@@ -10,21 +11,21 @@ import {
 import {
   buildLegacyFinancieraPayload,
   construirDetalleFinancieras,
-  totalFinancierasNetas as sumarFinancierasNetas,
+  totalFinancierasBrutas,
   type CatalogoFinanciera,
 } from "@/lib/ventas-financieras";
 import { obtenerCatalogoPersonalVenta } from "@/lib/ventas-personal";
 import { ensureVendorProfilesSchema } from "@/lib/vendor-profile-schema";
 import {
-  createSiigoCreditNoteForRegistro,
-  createSiigoInvoiceForRegistro,
-  getSiigoCreditNoteLabel,
   getSiigoErrorMessage,
   getSiigoErrorStatus,
   getSiigoInvoiceLabel,
   SiigoConfigurationError,
 } from "@/lib/siigo";
-import { avanzarIntentoFacturaSiigo } from "@/lib/siigo-attempt";
+import { emitirFacturaFiscal } from "@/lib/siigo-fiscal";
+import { ErrorFiscal, fechaBogota, liquidarVenta, netoVoucher } from "@/lib/iva";
+import { guardarVentaFiscal, reglaVigente } from "@/lib/iva-server";
+import { costoContableInventario } from "@/lib/iva-compras";
 import { ensureSiigoSalesBillingConfig, leerFacturacionVentasSiigo } from "@/lib/siigo-sales-billing";
 import { valorCajaOperativa } from "@/lib/cash-sede-policy";
 
@@ -143,7 +144,7 @@ function normalizeServiceValue(servicio: string) {
 
 function ingresoNeto(valorBase: number, tipoIngreso: string): number {
   return tipoIngreso.trim().toUpperCase() === "VOUCHER"
-    ? valorBase * 0.95
+    ? netoVoucher(valorBase)
     : valorBase;
 }
 
@@ -151,7 +152,7 @@ function ingresoCajaOficina(valorBase: number, tipoIngreso: string): number {
   const tipo = tipoIngreso.trim().toUpperCase();
 
   if (tipo === "TRANSFERENCIA") return 0;
-  if (tipo === "VOUCHER") return valorBase * 0.95;
+  if (tipo === "VOUCHER") return netoVoucher(valorBase);
   return valorBase;
 }
 
@@ -617,7 +618,7 @@ async function aplicarResolucionOnlineParaStands<
   };
 }
 
-async function emitirFacturaSiigoAlConvertir(registroId: number, ventaId: number) {
+async function emitirFacturaSiigoAlConvertir(registroId: number, ventaId: number, usuario: string) {
   let contextoSiigo = "";
 
   try {
@@ -644,6 +645,9 @@ async function emitirFacturaSiigoAlConvertir(registroId: number, ventaId: number
       };
     }
 
+    if (registro.siigoInvoiceId && !registro.numeroFactura) {
+      return { ok: false as const, error: "Documento en Siigo pendiente de confirmación. Consulta su estado en Facturación." };
+    }
     if (registro.siigoInvoiceId || registro.numeroFactura) {
       return {
         ok: true as const,
@@ -661,8 +665,7 @@ async function emitirFacturaSiigoAlConvertir(registroId: number, ventaId: number
       });
       return null;
     }
-    const registroConIntento = await avanzarIntentoFacturaSiigo(registroParaSiigo);
-    const invoice = await createSiigoInvoiceForRegistro(registroConIntento);
+    const invoice = await emitirFacturaFiscal(registroParaSiigo, "AUTO", usuario);
     const invoiceLabel = getSiigoInvoiceLabel(invoice);
 
     if (!invoice.id || !invoiceLabel) {
@@ -670,26 +673,6 @@ async function emitirFacturaSiigoAlConvertir(registroId: number, ventaId: number
         "Siigo creo la factura, pero no retorno identificador suficiente"
       );
     }
-
-    await prisma.registroVendedorVenta.update({
-      where: { id: registro.id },
-      data: {
-        numeroFactura: invoiceLabel,
-        estadoFacturacion: "FACTURADO",
-        siigoInvoiceId: invoice.id,
-        siigoInvoiceName: invoiceLabel,
-        siigoInvoiceStatus: invoice.status ?? null,
-        siigoInvoiceUrl: invoice.public_url ?? null,
-        siigoInvoiceError: null,
-        siigoInvoiceCreatedAt: new Date(),
-        siigoCreditNoteId: null,
-        siigoCreditNoteName: null,
-        siigoCreditNoteStatus: null,
-        siigoCreditNoteUrl: null,
-        siigoCreditNoteError: null,
-        siigoCreditNoteCreatedAt: null,
-      },
-    });
 
     return {
       ok: true as const,
@@ -710,119 +693,6 @@ async function emitirFacturaSiigoAlConvertir(registroId: number, ventaId: number
 
     console.error("ERROR SIIGO AUTOMATICO AL CONVERTIR VENTA:", error);
 
-    try {
-      await prisma.registroVendedorVenta.update({
-        where: { id: registroId },
-        data: {
-          siigoInvoiceError: message.slice(0, 2000),
-        },
-      });
-    } catch (updateError) {
-      console.error("ERROR GUARDANDO ERROR SIIGO AUTOMATICO:", updateError);
-    }
-
-    return {
-      ok: false as const,
-      error: message,
-      status: getSiigoErrorStatus(error),
-    };
-  }
-}
-
-async function emitirNotaCreditoSiigoAlEliminarVenta(ventaId: number) {
-  let contextoSiigo = "";
-
-  try {
-    const registro = await prisma.registroVendedorVenta.findFirst({
-      where: {
-        ventaIdRelacionada: ventaId,
-        eliminadoEn: null,
-      },
-      select: REGISTRO_SIIGO_AUTO_SELECT,
-    });
-
-    if (!registro?.siigoInvoiceId) {
-      return {
-        ok: true as const,
-        skipped: true,
-        shouldReleaseInvoice: false,
-        reason: "sin_factura_siigo",
-      };
-    }
-
-    if (registro.siigoCreditNoteId && !registro.siigoInvoiceId) {
-      return {
-        ok: true as const,
-        skipped: true,
-        shouldReleaseInvoice: true,
-        reason: "nota_credito_existente",
-        creditNoteLabel: registro.siigoCreditNoteName || null,
-      };
-    }
-
-    const registroParaSiigo = await aplicarResolucionOnlineParaStands(registro);
-    contextoSiigo = describirConfiguracionSiigo(registroParaSiigo.sede);
-    const creditNote = await createSiigoCreditNoteForRegistro(
-      registroParaSiigo,
-      registro.siigoInvoiceId,
-      registro.siigoInvoiceName || registro.numeroFactura
-    );
-    const creditNoteLabel = getSiigoCreditNoteLabel(creditNote);
-
-    if (!creditNote.id || !creditNoteLabel) {
-      throw new Error(
-        "Siigo creo la nota credito, pero no retorno identificador suficiente"
-      );
-    }
-
-    await prisma.registroVendedorVenta.update({
-      where: { id: registro.id },
-      data: {
-        estadoFacturacion: "NOTA_CREDITO",
-        siigoCreditNoteId: creditNote.id,
-        siigoCreditNoteName: creditNoteLabel,
-        siigoCreditNoteStatus: creditNote.status ?? null,
-        siigoCreditNoteUrl: creditNote.public_url ?? null,
-        siigoCreditNoteError: null,
-        siigoCreditNoteCreatedAt: new Date(),
-        siigoInvoiceError: null,
-      },
-    });
-
-    return {
-      ok: true as const,
-      skipped: false,
-      shouldReleaseInvoice: true,
-      creditNoteLabel,
-      siigo: {
-        id: creditNote.id,
-        name: creditNoteLabel,
-        status: creditNote.status ?? null,
-        publicUrl: creditNote.public_url ?? null,
-      },
-    };
-  } catch (error) {
-    const baseMessage = getSiigoErrorMessage(error);
-    const message = contextoSiigo
-      ? `${baseMessage} Configuracion enviada: ${contextoSiigo}.`
-      : baseMessage;
-
-    console.error("ERROR SIIGO NOTA CREDITO AL ELIMINAR VENTA:", error);
-
-    try {
-      await prisma.registroVendedorVenta.updateMany({
-        where: {
-          ventaIdRelacionada: ventaId,
-          eliminadoEn: null,
-        },
-        data: {
-          siigoCreditNoteError: message.slice(0, 2000),
-        },
-      });
-    } catch (updateError) {
-      console.error("ERROR GUARDANDO ERROR NOTA CREDITO SIIGO:", updateError);
-    }
-
     return {
       ok: false as const,
       error: message,
@@ -833,7 +703,6 @@ async function emitirNotaCreditoSiigoAlEliminarVenta(ventaId: number) {
 
 function buildVentaData(
   input: VentaInput,
-  costoEquipo: number,
   catalogoFinancieras: CatalogoFinanciera[]
 ) {
   const finanzas = normalizeFinanzas(input);
@@ -849,17 +718,12 @@ function buildVentaData(
     ingresoCajaOficina(input.ingreso1Base, input.tipoIngreso1) +
     ingresoCajaOficina(input.ingreso2Base, input.tipoIngreso2);
 
-  const totalFinancierasNetas = sumarFinancierasNetas(detalleFinancieras);
-
-  const utilidad =
-    totalIngresosNetos + totalFinancierasNetas - costoEquipo - input.comision - input.salida;
   const cajaOficina = totalCajaIngresos - input.comision - input.salida;
 
   return {
     detalleFinancieras,
     payloadFinancieras: buildLegacyFinancieraPayload(detalleFinancieras),
     totalIngresosNetos,
-    utilidad,
     cajaOficina,
     ingreso1Neto,
     ingreso2Neto,
@@ -1141,6 +1005,9 @@ export async function POST(req: Request) {
               updatedAt: true,
               sedeId: true,
               estadoVentaRegistro: true,
+              numeroFactura: true,
+              siigoInvoiceId: true,
+              siigoCreditNoteId: true,
               referenciaEquipo: true,
               asesorNombre: true,
               jaladorNombre: true,
@@ -1172,7 +1039,18 @@ export async function POST(req: Request) {
         );
       }
 
-      if (registroVendedor && tieneRevision && registroVendedor.updatedAt.toISOString() !== registroRevision) {
+      if (!registroVendedor) {
+        return NextResponse.json({ error: "Vincula el registro del cliente para emitir la factura de esta venta." }, { status: 409 });
+      }
+      if (Array.isArray(registroVendedor.financierasDetalle) &&
+          registroVendedor.financierasDetalle.slice(2).some(item => item && typeof item === "object" &&
+            "cuotaInicial" in item && Number(item.cuotaInicial) > 0)) {
+        return NextResponse.json({ error: "Hay una inicial adicional sin conciliar. Revisa los dos medios de cobro antes de aprobar." }, { status: 409 });
+      }
+      if (registroVendedor.numeroFactura || registroVendedor.siigoInvoiceId || registroVendedor.siigoCreditNoteId) {
+        return NextResponse.json({ error: "Ya existe un documento para este registro. Revisa la facturación antes de continuar." }, { status: 409 });
+      }
+      if (tieneRevision && registroVendedor.updatedAt.toISOString() !== registroRevision) {
         return NextResponse.json(
           {
             code: "REGISTRO_CAMBIO",
@@ -1182,7 +1060,7 @@ export async function POST(req: Request) {
         );
       }
 
-      const inputVenta = registroVendedor && !adminPuedeEditarRegistroVendedor
+      const inputVenta = !adminPuedeEditarRegistroVendedor
         ? aplicarRegistroVendedorInput(input, registroVendedor)
         : input;
       const validationError = validateVentaInput(inputVenta);
@@ -1191,15 +1069,12 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: validationError }, { status: 400 });
       }
 
-      if (registroVendedor) {
-        const confirmacionesError = validateConfirmacionesRegistroVendedor(inputVenta);
-
-        if (confirmacionesError) {
-          return NextResponse.json({ error: confirmacionesError }, { status: 400 });
-        }
+      const confirmacionesError = validateConfirmacionesRegistroVendedor(inputVenta);
+      if (confirmacionesError) {
+        return NextResponse.json({ error: confirmacionesError }, { status: 400 });
       }
 
-      const sedeVentaId = registroVendedor?.sedeId ?? user.sedeId;
+      const sedeVentaId = registroVendedor.sedeId;
 
       await tx.$queryRaw`
         SELECT "id" FROM "InventarioSede"
@@ -1215,6 +1090,7 @@ export async function POST(req: Request) {
         select: {
           id: true,
           imei: true,
+          tipoProducto: true,
           referencia: true,
           color: true,
           costo: true,
@@ -1274,6 +1150,15 @@ export async function POST(req: Request) {
         );
       }
 
+      // Comparte la reserva por IMEI con el flujo de stand. Una nota confirmada
+      // libera el vínculo del lote en la ruta de anulación de inventario.
+      const lote = await tx.facturaInventarioStandItem.findUnique({
+        where: { imei: inventario.imei }, select: { facturaId: true },
+      });
+      if (lote) return NextResponse.json({
+        error: "El equipo está vinculado al lote de facturación de stand #" + lote.facturaId + ". Concilia el documento antes de venderlo.",
+      }, { status: 409 });
+
       const yaVendido = await tx.venta.findFirst({
         where: {
           serial: inputVenta.serial,
@@ -1290,11 +1175,36 @@ export async function POST(req: Request) {
 
       const now = new Date();
       const idVenta = `VTA-${Date.now()}`;
-      const calculo = buildVentaData(
-        inputVenta,
-        inventario.costo,
-        catalogo.financieras
-      );
+      const calculo = buildVentaData(inputVenta, catalogo.financieras);
+      const fecha = fechaBogota(now);
+      const regla = await reglaVigente(tx, inventario.tipoProducto, fecha);
+      if (!regla || !["TELEFONIA", "ELECTRODOMESTICO"].includes(inventario.tipoProducto)) {
+        return NextResponse.json({ error: "El equipo no tiene tratamiento de IVA vigente. Consulta con administración." }, { status: 409 });
+      }
+      const costoContable = await costoContableInventario(tx, inventario.id, inventario.costo);
+      const servicio = Number(data.valorServicio ?? 0);
+      const descuento = Number(data.descuento ?? 0);
+      if ((servicio || descuento) && !esAdministradorCentral(user))
+        return NextResponse.json({ error: "Solo administración central puede desglosar servicios o descuentos." }, { status: 403 });
+      const reglaServicio = servicio > 0 ? await reglaVigente(tx, "SERVICIO", fecha) : null;
+      if ((data.reglaId !== undefined && regla.id !== data.reglaId) ||
+          (servicio > 0 && reglaServicio?.id !== data.reglaServicioId) ||
+          (data.costoContableEsperado !== undefined && data.costoContableEsperado !== costoContable)) {
+        return NextResponse.json({ code: "COSTO_CAMBIO", error: "El costo o la tarifa cambió. Vuelve a consultar el equipo." }, { status: 409 });
+      }
+      const pagos = [
+        { valor: inputVenta.ingreso1Base, tipo: inputVenta.tipoIngreso1 },
+        { valor: inputVenta.ingreso2Base, tipo: inputVenta.tipoIngreso2 },
+      ];
+      const totalMedios = Math.round((inputVenta.ingreso1Base + inputVenta.ingreso2Base +
+        totalFinancierasBrutas(calculo.detalleFinancieras)) * 100) / 100;
+      const fiscal = liquidarVenta({
+        descripcion: inputVenta.descripcion, precioFinal: data.precioFinal === undefined ? totalMedios : Number(data.precioFinal),
+        descuento, servicio, detalleServicio: String(data.detalleServicio ?? ""),
+        costoBruto: inventario.costo, costoContable, pagos, financieras: calculo.detalleFinancieras,
+        comision: inputVenta.comision, salida: inputVenta.salida,
+      }, regla, reglaServicio);
+      const autor = [user.id, user.perfilNombre || user.nombre].join(" · ");
 
       const creada = await tx.venta.create({
         data: {
@@ -1308,7 +1218,7 @@ export async function POST(req: Request) {
           ingreso: calculo.totalIngresosNetos,
           ...calculo.payloadFinancieras,
           financierasDetalle: buildJsonFinancierasDetalle(calculo.detalleFinancieras),
-          utilidad: calculo.utilidad,
+          utilidad: fiscal.utilidad,
           cerrador: inputVenta.cerrador,
           comision: inputVenta.comision,
           salida: inputVenta.salida,
@@ -1356,23 +1266,26 @@ export async function POST(req: Request) {
         },
       });
 
-      const facturarEnSiigo = registroVendedor ? await leerFacturacionVentasSiigo(tx) : false;
-      if (registroVendedor) {
-        await tx.registroVendedorVenta.update({
-          where: { id: registroVendedor.id },
-          data: {
-            estadoVentaRegistro: "CONVERTIDO_EN_VENTA",
-            ventaIdRelacionada: creada.id,
-            convertidoEn: now,
-            siigoOmitidaPorPausa: !facturarEnSiigo,
-            convertidoPor: user.nombre,
-            jaladorNombre: inputVenta.jalador || null,
-            cerradorNombre: inputVenta.cerrador || null,
-          },
-        });
-      }
-
-      return { venta: creada, registroVendedorId: registroVendedor?.id ?? null, facturarEnSiigo };
+      const factura = {
+        ...fiscal, ventaId: creada.id, registroId: registroVendedor.id, fecha,
+        descripcion: inputVenta.descripcion, serial: inventario.imei, pagos,
+        financieras: calculo.detalleFinancieras,
+      };
+      await guardarVentaFiscal(tx, factura, sedeVentaId, autor);
+      const facturarEnSiigo = await leerFacturacionVentasSiigo(tx);
+      await tx.registroVendedorVenta.update({
+        where: { id: registroVendedor.id },
+        data: {
+          estadoVentaRegistro: "CONVERTIDO_EN_VENTA",
+          ventaIdRelacionada: creada.id,
+          convertidoEn: now,
+          siigoOmitidaPorPausa: !facturarEnSiigo,
+          convertidoPor: user.nombre,
+          jaladorNombre: inputVenta.jalador || null,
+          cerradorNombre: inputVenta.cerrador || null,
+        },
+      });
+      return { venta: { ...creada, fiscal }, registroVendedorId: registroVendedor.id, facturarEnSiigo, autor };
     }, { maxWait: 10000, timeout: 20000 });
 
     if (resultado instanceof NextResponse) {
@@ -1382,16 +1295,18 @@ export async function POST(req: Request) {
     const { venta, registroVendedorId, facturarEnSiigo } = resultado;
 
     const siigo =
-      registroVendedorId && facturarEnSiigo
-        ? await emitirFacturaSiigoAlConvertir(registroVendedorId, venta.id)
+      registroVendedorId && facturarEnSiigo && !venta.fiscal.pausaFacturacion
+        ? await emitirFacturaSiigoAlConvertir(registroVendedorId, venta.id, resultado.autor)
         : null;
 
-    const mensaje = siigo?.ok
+    const mensaje = venta.fiscal.pausaFacturacion
+      ? `Venta registrada. Factura en pausa. ${venta.fiscal.pausaFacturacion}. Revisa la obligación de facturar en Facturación.`
+      : siigo?.ok
       ? siigo.skipped
         ? "Venta registrada correctamente"
         : "Venta registrada y factura emitida correctamente en Siigo"
       : siigo
-        ? "Venta registrada correctamente, pero Siigo no pudo emitir la factura"
+        ? "Venta registrada. Emisión sin confirmar. Revisa el estado en Facturación antes de reintentar."
         : "Venta registrada correctamente";
 
     return NextResponse.json({
@@ -1401,244 +1316,26 @@ export async function POST(req: Request) {
       ...(siigo ? { siigo } : {}),
     });
   } catch (error) {
+    if (error instanceof ErrorFiscal)
+      return NextResponse.json({ error: error.message }, { status: 400 });
     console.error("ERROR POST VENTAS:", error);
     return NextResponse.json({ error: "Error guardando venta" }, { status: 500 });
   }
 }
 
-export async function PUT(req: Request) {
-  try {
-    const session = await requireSessionUser();
-
-    if (!session.ok) {
-      return session.response;
-    }
-
-    const user = session.user;
-    if (!puedeAccederModulosOperativos(user.perfilTipo)) {
-      return NextResponse.json(
-        { error: "Este perfil no puede editar ventas" },
-        { status: 403 }
-      );
-    }
-
-    if (!isAdminRole(user.rolNombre)) {
-      return NextResponse.json(
-        { error: "Solo el administrador puede editar ventas" },
-        { status: 403 }
-      );
-    }
-
-    const data = (await req.json()) as Record<string, unknown>;
-    const ventaId = Number(data.id);
-
-    if (!Number.isInteger(ventaId) || ventaId <= 0) {
-      return NextResponse.json({ error: "La venta no es valida" }, { status: 400 });
-    }
-
-    const ventaActual = await getVentaById(ventaId);
-
-    if (!ventaActual) {
-      return NextResponse.json({ error: "Venta no encontrada" }, { status: 404 });
-    }
-
-    if (!ventaActual.inventarioSede) {
-      return NextResponse.json(
-        { error: "La venta no tiene inventario asociado para recalcularse" },
-        { status: 400 }
-      );
-    }
-
-    const input = parseVentaInput({
-      ...data,
-      serial: ventaActual.serial,
-    });
-    const catalogo = await obtenerCatalogoPersonalVenta();
-    const validationError = validateVentaInput(input, { requireSerial: false });
-
-    if (validationError) {
-      return NextResponse.json({ error: validationError }, { status: 400 });
-    }
-
-    const calculo = buildVentaData(
-      input,
-      ventaActual.inventarioSede.costo,
-      catalogo.financieras
-    );
-
-    await prisma.$transaction(async (tx) => {
-      await tx.venta.update({
-        where: { id: ventaId },
-        data: {
-          servicio: input.servicio,
-          descripcion: input.descripcion || ventaActual.inventarioSede?.referencia || ventaActual.descripcion,
-          jalador: input.jalador,
-          cerrador: input.cerrador,
-          ingreso: calculo.totalIngresosNetos,
-          ...calculo.payloadFinancieras,
-          financierasDetalle: buildJsonFinancierasDetalle(calculo.detalleFinancieras),
-          utilidad: calculo.utilidad,
-          comision: input.comision,
-          salida: input.salida,
-          cajaOficina: calculo.cajaOficina,
-          tipoIngreso: [input.tipoIngreso1, input.tipoIngreso2].filter(Boolean).join(" / ") || null,
-          ingreso1: input.tipoIngreso1 || null,
-          ingreso2: input.tipoIngreso2 || null,
-          primerValor: calculo.ingreso1Neto,
-          segundoValor: calculo.ingreso2Neto,
-        },
-      });
-
-      await tx.movimientoInventario.create({
-        data: {
-          imei: ventaActual.serial,
-          tipoMovimiento: "VENTA_EDITADA",
-          referencia:
-            ventaActual.inventarioSede?.referencia || ventaActual.descripcion || "VENTA",
-          color: ventaActual.inventarioSede?.color || null,
-          costo: ventaActual.inventarioSede?.costo || 0,
-          sedeId: ventaActual.sedeId,
-          estadoFinanciero: ventaActual.inventarioSede?.estadoFinanciero || null,
-          origen: ventaActual.inventarioSede?.origen || "VENTA",
-          observacion: `Venta ${ventaActual.idVenta} editada por ${user.nombre}`,
-        },
-      });
-    });
-
-    return NextResponse.json({
-      ok: true,
-      mensaje: "Venta actualizada correctamente",
-    });
-  } catch (error) {
-    console.error("ERROR PUT VENTAS:", error);
-    return NextResponse.json({ error: "Error actualizando venta" }, { status: 500 });
-  }
+// La venta confirmada sustenta caja y cierres. Las correcciones fiscales
+// se documentan aparte para conservar la utilidad ya registrada.
+async function impedirReescritura(eliminar: boolean) {
+  const session = await requireSessionUser();
+  if (!session.ok) return session.response;
+  const { user } = session;
+  const permitido = eliminar ? canDeleteRecords(user.rolNombre) : isAdminRole(user.rolNombre);
+  if (!permitido || !puedeAccederModulosOperativos(user.perfilTipo))
+    return NextResponse.json({ error: "Acceso restringido." }, { status: 403 });
+  return NextResponse.json({
+    error: "La venta confirmada es de solo lectura. Gestiona los ajustes mediante una nota crédito vinculada."
+  }, { status: 409 });
 }
 
-export async function DELETE(req: Request) {
-  try {
-    const session = await requireSessionUser();
-
-    if (!session.ok) {
-      return session.response;
-    }
-
-    const user = session.user;
-    if (!puedeAccederModulosOperativos(user.perfilTipo)) {
-      return NextResponse.json(
-        { error: "Este perfil no puede eliminar ventas" },
-        { status: 403 }
-      );
-    }
-
-    if (!canDeleteRecords(user.rolNombre)) {
-      return NextResponse.json(
-        { error: "Solo el administrador puede eliminar ventas" },
-        { status: 403 }
-      );
-    }
-
-    const requestUrl = new URL(req.url);
-    const ventaId = Number(requestUrl.searchParams.get("id"));
-
-    if (!Number.isInteger(ventaId) || ventaId <= 0) {
-      return NextResponse.json({ error: "La venta no es valida" }, { status: 400 });
-    }
-
-    const ventaActual = await getVentaById(ventaId);
-
-    if (!ventaActual) {
-      return NextResponse.json({ error: "Venta no encontrada" }, { status: 404 });
-    }
-
-    const now = new Date();
-
-    await ensureVendorProfilesSchema();
-
-    const notaCreditoSiigo = await emitirNotaCreditoSiigoAlEliminarVenta(ventaId);
-
-    if (!notaCreditoSiigo.ok) {
-      return NextResponse.json(
-        {
-          error:
-            "No se elimino la venta porque Siigo no pudo emitir la nota credito. " +
-            notaCreditoSiigo.error,
-        },
-        { status: notaCreditoSiigo.status }
-      );
-    }
-
-    const datosRegistroAlEliminar = {
-      estadoVentaRegistro: "PENDIENTE",
-      ventaIdRelacionada: null,
-      convertidoEn: null,
-      convertidoPor: null,
-      ...(notaCreditoSiigo.shouldReleaseInvoice
-        ? {
-            numeroFactura: null,
-            estadoFacturacion: "NOTA_CREDITO",
-            siigoInvoiceId: null,
-            siigoInvoiceName: null,
-            siigoInvoiceStatus: null,
-            siigoInvoiceUrl: null,
-            siigoInvoiceError: null,
-            siigoInvoiceCreatedAt: null,
-          }
-        : {}),
-    };
-
-    await prisma.$transaction(async (tx) => {
-      await tx.venta.delete({
-        where: { id: ventaId },
-      });
-
-      if (ventaActual.inventarioSede) {
-        await tx.inventarioSede.update({
-          where: { id: ventaActual.inventarioSede.id },
-          data: {
-            estadoAnterior: ventaActual.inventarioSede.estadoActual || "VENDIDO",
-            estadoActual: "BODEGA",
-            fechaMovimiento: now,
-            observacion: `VENTA ${ventaActual.idVenta} eliminada por administrador`,
-            origen: "VENTA ELIMINADA",
-          },
-        });
-      }
-
-      await tx.movimientoInventario.create({
-        data: {
-          imei: ventaActual.serial,
-          tipoMovimiento: "VENTA_ELIMINADA",
-          referencia:
-            ventaActual.inventarioSede?.referencia || ventaActual.descripcion || "VENTA",
-          color: ventaActual.inventarioSede?.color || null,
-          costo: ventaActual.inventarioSede?.costo || 0,
-          sedeId: ventaActual.sedeId,
-          estadoFinanciero: ventaActual.inventarioSede?.estadoFinanciero || null,
-          origen: ventaActual.inventarioSede?.origen || "VENTA",
-          observacion: `Venta ${ventaActual.idVenta} eliminada por ${user.nombre}`,
-        },
-      });
-
-      await tx.registroVendedorVenta.updateMany({
-        where: {
-          ventaIdRelacionada: ventaId,
-        },
-        data: datosRegistroAlEliminar,
-      });
-    });
-
-    const mensaje = notaCreditoSiigo.skipped
-      ? "Venta eliminada correctamente"
-      : "Venta eliminada correctamente y nota credito emitida en Siigo";
-
-    return NextResponse.json({
-      ok: true,
-      mensaje,
-      ...(notaCreditoSiigo.skipped ? {} : { siigoCreditNote: notaCreditoSiigo.siigo }),
-    });
-  } catch (error) {
-    console.error("ERROR DELETE VENTAS:", error);
-    return NextResponse.json({ error: "Error eliminando venta" }, { status: 500 });
-  }
-}
+export async function PUT() { return impedirReescritura(false); }
+export async function DELETE() { return impedirReescritura(true); }

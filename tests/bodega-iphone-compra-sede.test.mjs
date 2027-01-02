@@ -5,6 +5,7 @@ import { crearBaseIphone, iphoneOperadorSede } from "./helpers/bodega-iphone-db.
 const ruta = "app/api/bodega-iphone/route.ts";
 const url = "http://qa.local/api/bodega-iphone";
 const ficha = {
+  compra: { fechaAdquisicion: "2026-10-31", tratamiento: "EXCLUIDA", ivaProveedor: "0", ivaDescontable: "0", soporte: "CC-1022" },
   referencia: "iPhone 14 QA", capacidad: "128 GB", condicion: "USADO", bateria: 85,
   color: "Negro", costo: 1200000, fechaIngreso: "2026-12-01", observaciones: "Equipo de prueba",
 };
@@ -39,6 +40,7 @@ test("el proveedor de compra permanece visible y los pagos a proveedor y entre s
   const imei = "001234567890141";
   const ingreso = await post(api, {
     ...ficha, accion: "ingresar", clave: "compra-sede-prueba", imeis: [imei],
+    compra: { ...ficha.compra, tratamiento: "GRAVADA", ivaProveedor: 191596.64, ivaDescontable: 100000 },
     proveedorCompraId: proveedor.id, estadoFinanciero: "PENDIENTE", deuda: deudaCompra(),
   });
   assert.equal(ingreso.status, 200);
@@ -67,6 +69,12 @@ test("el proveedor de compra permanece visible y los pagos a proveedor y entre s
   assert.equal(enSede.saldo, 900000);
   assert.equal(enSede.proveedor, proveedor.nombre);
   assert.equal(enSede.porRecuperar, 1200000);
+  assert.equal(enSede.compra.costoContable, 1100000);
+  const asignados = await db.pg.query(`SELECT COUNT(*)::int AS cantidad
+      FROM "InventarioSede" i JOIN "IvaCompra" c ON i."ivaCompraId" = c.id
+      WHERE i.imei = $1 AND c."costoContable" = 1100000 AND c."ivaDescontable" = 100000`, [imei]);
+  assert.equal(asignados.rows[0].cantidad, 1);
+  assert.equal((await db.pg.query('SELECT COUNT(*)::int AS cantidad FROM "IvaCompra"')).rows[0].cantidad, 1);
   assert.equal(enSede.puedeRegresar, true);
   const [movimiento] = (await db.pg.query(`
     SELECT id, imei, costo FROM "MovimientoInventario" WHERE "tipoMovimiento" = 'SALIDA_BODEGA_IPHONE'
@@ -223,8 +231,8 @@ test("regresar, editar y eliminar respetan el estado físico, las obligaciones y
   assert.equal((await items(api))[0].archivado, false);
   assert.equal((await post(api, { ...ficha, accion: "editar", id, color: "Blanco" })).status, 200);
   assert.equal((await items(api))[0].color, "Blanco");
-  assert.equal((await post(api, { ...ficha, accion: "editar", id, costo: 1300000 })).status, 200);
-  assert.equal((await items(api))[0].costo, 1300000);
+  assert.equal((await post(api, { ...ficha, accion: "editar", id, costo: 1300000 })).status, 409);
+  assert.equal((await items(api))[0].costo, ficha.costo);
   assert.deepEqual((await db.pg.query('SELECT * FROM "CajaMovimiento" ORDER BY id')).rows, cajaCompraPagada);
 
   const imeiDevuelto = "001234567890143";

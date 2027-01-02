@@ -288,7 +288,9 @@ test("captura noviembre y diciembre, preserva el original y lee cada cierre sin 
   assert.deepEqual(old.rows.map(r => r.summary_json.valorBodega), [550_000, 550_000]);
 });
 
-test("repara una vez el inventario de noviembre v1, conserva la auditoría y deja intacto diciembre v1", async t => {
+const maintenance = { repairNovember2026: true };
+
+test("preserva noviembre v1 por defecto y solo repara su inventario en mantenimiento, sin alterar diciembre v1", async t => {
   const { db, sedes, sales, captureMonthlyReports, readAll, stored } = await fixture(t);
   for (const key of ["2026-11", "2026-12"]) await captureMonthlyReports(key);
   const expected = await readAll("2026-11");
@@ -320,6 +322,9 @@ test("repara una vez el inventario de noviembre v1, conserva la auditoría y dej
   await db.exec(`UPDATE dashboard_financial_monthly_snapshots
     SET summary_json = jsonb_set(summary_json, '{cajaDisponible}', '999999')`);
   for (const key of ["2026-12", "2026-11"]) assert.equal((await captureMonthlyReports(key)).busy, false);
+  assert.deepEqual(await stored("2026-11"), before);
+  assert.deepEqual(await stored("2026-12"), december);
+  for (const key of ["2026-12", "2026-11"]) assert.equal((await captureMonthlyReports(key, maintenance)).busy, false);
   const repaired = await stored("2026-11");
   assert.equal(repaired.audit.version, 3);
   assert.deepEqual(repaired.audit.previousFreeze.reports, before.reports);
@@ -335,12 +340,12 @@ test("repara una vez el inventario de noviembre v1, conserva la auditoría y dej
   }
   assert.deepEqual(await stored("2026-12"), december);
   await db.exec('UPDATE "InventarioSede" SET costo=777');
-  for (const key of ["2026-11", "2026-12"]) assert.equal((await captureMonthlyReports(key)).busy, false);
+  for (const key of ["2026-11", "2026-12"]) assert.equal((await captureMonthlyReports(key, maintenance)).busy, false);
   assert.deepEqual(await stored("2026-11"), repaired);
   assert.deepEqual(await stored("2026-12"), december);
 });
 
-test("noviembre v2 recupera una sola vez el préstamo de Bodega Principal cancelado en diciembre sin duplicarlo en el consolidado", async t => {
+test("preserva noviembre v2 por defecto y solo en mantenimiento recupera una vez el préstamo cancelado en diciembre", async t => {
   const { db, sales, captureMonthlyReports, stored, readAll } = await fixture(t);
   await db.exec(`
     INSERT INTO "PrestamoSede" VALUES
@@ -372,6 +377,8 @@ test("noviembre v2 recupera una sola vez el préstamo de Bodega Principal cancel
   sales[0].cajaOficina = 90_000;
   await db.exec('UPDATE "InventarioSede" SET costo=777');
   assert.equal((await captureMonthlyReports("2026-11")).busy, false);
+  assert.deepEqual(await stored("2026-11"), before);
+  assert.equal((await captureMonthlyReports("2026-11", maintenance)).busy, false);
   const repaired = await stored("2026-11");
   assert.equal(repaired.audit.version, 3);
   assert.deepEqual(repaired.audit.previousFreeze.reports, before.reports);
@@ -388,7 +395,7 @@ test("noviembre v2 recupera una sola vez el préstamo de Bodega Principal cancel
   }
   const views = await readAll("2026-11");
   assert.deepEqual(views.map(v => v.financiero.prestamosPorCobrar), [0, 100_000, 0, 100_000]);
-  await captureMonthlyReports("2026-11");
+  await captureMonthlyReports("2026-11", maintenance);
   assert.deepEqual(await stored("2026-11"), repaired);
 });
 
@@ -410,7 +417,7 @@ test("restaura solo el cambio de costo comprobado y deja una diferencia sin sopo
         '{0,financiero,prestamosPorCobrar}', to_jsonb($1::int))
       WHERE period_key='2026-11'
     `, [globalAmount]);
-    await captureMonthlyReports("2026-11");
+    await captureMonthlyReports("2026-11", maintenance);
     const { reports, audit } = await stored("2026-11");
     assert.equal(reports[0].financiero.prestamosPorCobrar, globalAmount);
     assert.equal(reports[0].needsReview, globalAmount !== 480000);

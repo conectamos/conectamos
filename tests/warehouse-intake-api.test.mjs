@@ -35,7 +35,7 @@ const SECOND = "101234567890123";
 const THIRD = "201234567890123";
 
 function databaseProbe() {
-  const state = { journal: new Map(), principal: [], sedes: [], sedeLookups: [], movements: [], sql: [], schemaAttempts: 0, failSchema: false, failMovement: false, failResult: false, incompleteCreate: false, inactiveSedes: new Set() };
+  const state = { journal: new Map(), compras: [], principal: [], sedes: [], sedeLookups: [], movements: [], sql: [], schemaAttempts: 0, failSchema: false, failMovement: false, failResult: false, incompleteCreate: false, inactiveSedes: new Set() };
   let queue = Promise.resolve();
   const clone = value => structuredClone(value);
   const find = kind => async ({ where = {} } = {}) => state[kind].filter(item => {
@@ -54,20 +54,20 @@ function databaseProbe() {
     },
     inventarioPrincipal: {
       findMany: find("principal"),
-      createMany: async ({ data }) => {
+      createManyAndReturn: async ({ data }) => {
         for (const item of data) {
           assert.ok(!state.principal.some(existing => existing.imei === item.imei), "DB unique principal IMEI");
           state.principal.push({ id: state.principal.length + 1, estado: "BODEGA", ...clone(item) });
         }
-        return { count: state.incompleteCreate ? data.length - 1 : data.length };
+        return state.principal.slice(-data.length).slice(0, state.incompleteCreate ? -1 : undefined);
       },
     },
     inventarioSede: {
       findMany: find("sedes"),
       findFirst: async args => (await find("sedes")(args))[0] || null,
-      createMany: async ({ data }) => {
+      createManyAndReturn: async ({ data }) => {
         for (const item of data) state.sedes.push({ id: state.sedes.length + 1, ...clone(item) });
-        return { count: state.incompleteCreate ? data.length - 1 : data.length };
+        return state.sedes.slice(-data.length).slice(0, state.incompleteCreate ? -1 : undefined);
       },
     },
     movimientoInventario: { createMany: async ({ data }) => {
@@ -77,6 +77,7 @@ function databaseProbe() {
   });
   const db = {
     ...makeModels(),
+    $queryRaw: async () => [],
     $executeRaw: async template => {
       state.schemaAttempts++;
       const sql = template.join("?"); state.sql.push({ sql });
@@ -89,11 +90,12 @@ function databaseProbe() {
       // Serialize at row/advisory locks and restore all effects on rollback.
       const previous = queue; let release;
       queue = new Promise(resolve => { release = resolve; }); await previous;
-      const saved = clone({ journal: state.journal, principal: state.principal, sedes: state.sedes, movements: state.movements });
+      const saved = clone({ journal: state.journal, compras: state.compras, principal: state.principal, sedes: state.sedes, movements: state.movements });
       const tx = {
         ...makeModels(),
         $executeRaw: async (template, ...values) => {
           const sql = template.join("?"); state.sql.push({ sql, values });
+          if (sql.includes('SET "ivaCompraId"')) return JSON.parse(values[0]).length;
           if (sql.includes("INSERT INTO")) {
             assert.match(sql, /ON CONFLICT \("usuarioId", "destino", "clave"\) DO NOTHING/);
             const [user, destination, key, solicitud] = values; const journalKey = `${user}:${destination}:${key}`;
@@ -107,6 +109,13 @@ function databaseProbe() {
         },
         $queryRaw: async (template, ...values) => {
           const sql = template.join("?"); state.sql.push({ sql, values });
+          if (sql.includes('INSERT INTO "IvaCompra"')) {
+            return JSON.parse(values.at(-1)).map(equipo => {
+              const fila = { id: state.compras.length + 1, origenId: equipo.id, imei: equipo.imei, iva: values[7] };
+              state.compras.push(fila);
+              return fila;
+            });
+          }
           if (sql.includes("pg_advisory_xact_lock")) {
             assert.match(sql, /hashtextextended\(\?, 0\)/);
             assert.match(values[0], /^inventario-imei:\d{15}$/);
@@ -130,6 +139,7 @@ function serverProbe({ user = ADMIN, database = databaseProbe(), activeReference
   const registration = load("lib/inventory-intake-registration.ts", { ...dependencies, "@/lib/inventory-imeis": imeiHelpers });
   const imports = {
     ...dependencies,
+    "@/lib/iva-compras": load("lib/iva-compras.ts"),
     "next/server": { NextResponse },
     "@/lib/auth": { getSessionUser: async () => user },
     "@/lib/access-control": access,
@@ -164,7 +174,7 @@ function serverProbe({ user = ADMIN, database = databaseProbe(), activeReference
     }));
     return { status: result.status, body: await result.json() };
   }
-  const defaults = { imeis: [FIRST], referencia: "TECNO QA", tipoProducto: "TELEFONIA", color: "NEGRO", costo: 610000.25, numeroFactura: "QA-123", distribuidor: "COMUNICARIBE" };
+  const defaults = { compra: { fechaAdquisicion: "2026-10-31", tratamiento: "EXCLUIDA", ivaProveedor: "0", ivaDescontable: "0", soporte: "CC-1022" }, imeis: [FIRST], referencia: "TECNO QA", tipoProducto: "TELEFONIA", color: "NEGRO", costo: 610000.25, numeroFactura: "QA-123", distribuidor: "COMUNICARIBE" };
   return {
     ...database,
     catalogState,
@@ -175,6 +185,27 @@ function serverProbe({ user = ADMIN, database = databaseProbe(), activeReference
   };
 }
 
+test("se valida el 19 % incluido por IMEI y el crédito confirmado en bodega y sede", async () => {
+  const compra = { fechaAdquisicion: "2026-10-31", tratamiento: "GRAVADA", conIva: true,
+    ivaProveedor: "190000", ivaDescontable: "190000", recuperacion: "TOTAL", soporte: "FV-9" };
+  for (const destino of ["principal", "sede"]) {
+    const server = serverProbe({ user: destino === "principal" ? ADMIN : SUPERVISOR });
+    const ingreso = { costo: 1190000, imeis: [FIRST, SECOND], compra };
+    for (const invalida of [
+      { ivaProveedor: "226100" }, { conIva: false }, { recuperacion: undefined },
+      { recuperacion: "PARCIAL" }, { recuperacion: "NINGUNA" }, { ivaDescontable: "189999" },
+    ]) {
+      assert.equal((await server[destino]({ ...ingreso, compra: { ...compra, ...invalida } })).status, 400);
+      assert.equal(server.state.compras.length, 0);
+      assert.equal(server.state.movements.length, 0);
+    }
+    assert.equal((await server[destino](ingreso)).status, 200);
+    assert.equal((await server[destino](ingreso)).status, 200);
+    assert.deepEqual(server.state.compras.map(({ iva }) => iva), [190000, 190000]);
+    assert.deepEqual(server.state.movements.map(({ costo }) => costo), [1190000, 1190000]);
+  }
+});
+
 test("strict parser preserves leading zeros and rejects numeric or malformed IMEIs without repair", async () => {
   for (const imeis of [[351234567890123], ["3.51234567890123e14"], ["35A123456789012"], ["00123456789012"], ["0012345678901234"], [null], [""], [], [FIRST, FIRST]]) {
     const server = serverProbe(); const response = await server.principal({ imeis });
@@ -183,6 +214,7 @@ test("strict parser preserves leading zeros and rejects numeric or malformed IME
   }
   const server = serverProbe(); const result = await server.principal({ imeis: [FIRST, SECOND] });
   assert.equal(result.status, 200); assert.equal(result.body.insertados, 2);
+  assert.equal(server.state.compras.length, 2);
   assert.equal(server.state.principal[0].imei, FIRST); assert.equal(server.state.principal[0].costo, 610000.25);
   assert.equal(server.state.movements.length, 2); assert.equal(server.state.movements[0].tipoMovimiento, "INGRESO_PRINCIPAL");
   assert.equal(server.state.movements[0].imei, FIRST); assert.equal(server.state.journal.size, 1);
@@ -295,7 +327,7 @@ test("locks IMEIs in deterministic order and rejects changed payload reuse witho
   const server = serverProbe(); await server.principal({ imeis: [SECOND, FIRST] });
   const locks = server.state.sql.filter(call => call.sql.includes("pg_advisory_xact_lock"));
   assert.deepEqual(locks.map(call => call.values[0]), [`inventario-imei:${FIRST}`, `inventario-imei:${SECOND}`]);
-  for (const values of [{ costo: 610001 }, { numeroFactura: "DIFFERENT" }, { color: "AZUL" }, { imeis: [THIRD] }]) {
+  for (const values of [{ compra: { ivaProveedor: "20000" } }, { costo: 610001 }, { numeroFactura: "DIFFERENT" }, { color: "AZUL" }, { imeis: [THIRD] }]) {
     const result = await server.principal(values); assert.equal(result.status, 409); assert.equal(result.body.codigo, "IDEMPOTENCIA_CONFLICTO");
   }
   assert.equal(server.state.principal.length, 2); assert.equal(server.state.movements.length, 2);
@@ -305,9 +337,11 @@ test("rolls back inventory, movements and journal together if any save step fail
   for (const flag of ["failMovement", "failResult", "incompleteCreate"]) {
     const server = serverProbe(); server.state[flag] = true;
     assert.equal((await server.principal()).status, 500);
+    assert.equal(server.state.compras.length, 0);
     assert.equal(server.state.principal.length, 0); assert.equal(server.state.movements.length, 0); assert.equal(server.state.journal.size, 0);
     server.state[flag] = false;
     assert.equal((await server.principal()).status, 200); assert.equal((await server.principal()).body.replayed, true);
+    assert.equal(server.state.compras.length, 1);
     assert.equal(server.state.principal.length, 1); assert.equal(server.state.movements.length, 1);
   }
 });

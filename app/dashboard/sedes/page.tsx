@@ -11,6 +11,7 @@ import { puedeEliminarEntidadesCentrales } from "@/lib/admin-entity-removal-acce
 import { esAdministradorCentral, esPerfilAuditor, esRolAuditor, normalizarPerfilTipo } from "@/lib/access-control";
 import InventoryIntakeSetting from "./inventory-intake-setting";
 import SedeInvitationEditor from "./sede-invitation-editor";
+import { CODIGO_BIEN_IVA19 } from "@/lib/iva";
 
 type SessionUser = {
   id: number;
@@ -264,75 +265,6 @@ function normalizarTexto(valor: unknown) {
     .toUpperCase();
 }
 
-function codigoDocumentoParaSede(sede: SedeAdminItem) {
-  const nombre = normalizarTexto(sede.nombre);
-  const codigo = normalizarTexto(sede.codigo);
-  const texto = `${nombre} ${codigo}`;
-
-  if (
-    nombre === "ONLINE" ||
-    codigo === "ONLINE" ||
-    nombre.startsWith("STAND") ||
-    codigo.startsWith("STAND-")
-  ) {
-    return "8";
-  }
-
-  if (texto.includes("TROP")) {
-    return "9";
-  }
-
-  const match = texto.match(/\bSEDE[-\s#]*(\d+)\b/);
-  const numero = match ? Number(match[1]) : 0;
-
-  return numero >= 1 && numero <= 7 ? String(numero) : "";
-}
-
-function buscarIdPorCodigo(items: Record<string, unknown>[], codigo: string) {
-  const item = items.find(
-    (catalogo) => textoCatalogo(catalogo, ["code"]) === codigo,
-  );
-
-  return item ? textoCatalogo(item, ["id"]) : "";
-}
-
-function buscarUsuarioAndres(items: Record<string, unknown>[]) {
-  const item = items.find((catalogo) =>
-    normalizarTexto(
-      [
-        textoCatalogo(catalogo, ["name"]),
-        textoCatalogo(catalogo, ["full_name"]),
-        textoCatalogo(catalogo, ["username"]),
-        textoCatalogo(catalogo, ["email"]),
-        nombreUsuarioSiigo(catalogo),
-      ].join(" "),
-    ).includes("ANDRES03BK@GMAIL.COM"),
-  );
-
-  return item ? textoCatalogo(item, ["id"]) : "103";
-}
-
-function buscarPagoEfectivo(items: Record<string, unknown>[]) {
-  const item = items.find((catalogo) =>
-    normalizarTexto(textoCatalogo(catalogo, ["name"])).includes("EFECTIVO"),
-  );
-
-  return item ? textoCatalogo(item, ["id"]) : "910";
-}
-
-function buscarProductoExento(items: Record<string, unknown>[]) {
-  const porCodigo = items.find(
-    (catalogo) => textoCatalogo(catalogo, ["code"]) === "002",
-  );
-  const porNombre = items.find((catalogo) =>
-    normalizarTexto(textoCatalogo(catalogo, ["name", "description"])).includes(
-      "EXENT",
-    ),
-  );
-
-  return textoCatalogo(porCodigo || porNombre || {}, ["code"]) || "002";
-}
-
 function esCatalogoActivo(item: Record<string, unknown>) {
   const active = item.active;
 
@@ -342,42 +274,6 @@ function esCatalogoActivo(item: Record<string, unknown>) {
     active === true ||
     String(active) === "true"
   );
-}
-
-function buscarCentroCostoParaSede(
-  items: Record<string, unknown>[],
-  sede: SedeAdminItem,
-) {
-  const codigoSede = codigoDocumentoParaSede(sede);
-
-  if (!codigoSede) {
-    return "";
-  }
-
-  const disponibles = items.filter(esCatalogoActivo);
-  const candidatos = disponibles.length > 0 ? disponibles : items;
-  const patrones = [`CC${codigoSede}-`, `SEDE ${codigoSede}`];
-
-  if (codigoSede === "8") {
-    patrones.push("ONLINE", "ONE LINE", "ON LINE");
-  }
-
-  if (codigoSede === "9") {
-    patrones.push("TROP", "TROPAS");
-  }
-
-  const item = candidatos.find((catalogo) => {
-    const texto = normalizarTexto(
-      [
-        textoCatalogo(catalogo, ["code"]),
-        textoCatalogo(catalogo, ["name", "description"]),
-      ].join(" "),
-    );
-
-    return patrones.some((patron) => texto.includes(patron));
-  });
-
-  return item ? textoCatalogo(item, ["id"]) : "";
 }
 
 function tituloCentroCostoSiigo(item: Record<string, unknown>) {
@@ -457,6 +353,7 @@ export default function GestionSedesPage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const deleteLock = useRef(false);
+  const guardadoProductoEnCurso = useRef(false);
   const ordenLock = useRef(false);
   const catalogDialog = useRef<HTMLDialogElement>(null);
   const editorRef = useRef<HTMLElement>(null);
@@ -621,122 +518,52 @@ export default function GestionSedesPage() {
     catalogTriggerRef.current?.focus();
   };
 
-  const crearEdicionesSiigoSugeridas = () => {
-    const vendedorId = buscarUsuarioAndres(usuariosSiigo);
-    const pagoId = buscarPagoEfectivo(pagosSiigo);
-    const productoCodigo = buscarProductoExento(productosSiigo);
-    const siguientes: Record<number, SedeEdicion> = { ...ediciones };
-    const configuradas: SedeAdminItem[] = [];
-    const faltantes: string[] = [];
+  const productoInactivo = productosSiigo.some(
+    item => textoCatalogo(item, ["code"]) === CODIGO_BIEN_IVA19 && !esCatalogoActivo(item),
+  );
+  const pendientesSiigo = sedes.filter(sede => sede.siigoItemCode !== CODIGO_BIEN_IVA19).length;
+  const bloquearSugerencia = busy || cargandoCatalogosSiigo || productoInactivo || !sedes.length;
 
-    for (const sede of sedes) {
-      const codigoDocumento = codigoDocumentoParaSede(sede);
-
-      if (!codigoDocumento) {
-        continue;
-      }
-
-      const documentId = buscarIdPorCodigo(documentosSiigo, codigoDocumento);
-      const centroCostoId = buscarCentroCostoParaSede(centrosCostoSiigo, sede);
-
-      if (!documentId) {
-        faltantes.push(sede.nombre);
-        continue;
-      }
-
-      const base = siguientes[sede.id] || crearEdicionDesdeSede(sede);
-
-      siguientes[sede.id] = {
-        ...base,
-        siigoEnabled: true,
-        siigoInvoiceDocumentId: documentId,
-        siigoSellerId: vendedorId,
-        siigoPaymentTypeId: pagoId,
-        siigoItemCode: productoCodigo,
-        siigoCostCenterId: centroCostoId || base.siigoCostCenterId,
-        siigoDefaultCountryCode: "CO",
-        siigoDefaultStateCode: "73",
-        siigoDefaultCityCode: "73001",
-        siigoStampSend: true,
-        siigoMailSend: true,
-        siigoPaymentDueDays: "0",
-      };
-      configuradas.push(sede);
-    }
-
-    return { configuradas, faltantes, siguientes };
+  const completarProductoSiigo = () => {
+    setEdiciones(previas => Object.fromEntries(sedes.map(sede => [
+      sede.id, { ...(previas[sede.id] ?? crearEdicionDesdeSede(sede)), siigoItemCode: CODIGO_BIEN_IVA19 },
+    ])));
   };
 
   const aplicarSiigoSugerido = () => {
-    const { configuradas, faltantes, siguientes } =
-      crearEdicionesSiigoSugeridas();
-
-    setEdiciones(siguientes);
-    setMensaje(
-      [
-        `Configuracion Siigo aplicada en pantalla para ${configuradas.length} sedes.`,
-        faltantes.length > 0
-          ? `No encontre resolucion para: ${faltantes.join(", ")}.`
-          : "",
-        "Revisa y guarda los cambios.",
-      ]
-        .filter(Boolean)
-        .join(" "),
-    );
+    if (bloquearSugerencia) return;
+    setCatalogosSiigoError("");
+    completarProductoSiigo();
+    setMensaje(`Producto ${CODIGO_BIEN_IVA19} en pantalla para ${sedes.length} sedes. Revisa los cambios antes de guardar.`);
   };
 
   const guardarSiigoSugerido = async () => {
+    if (bloquearSugerencia || guardadoProductoEnCurso.current) return;
+    guardadoProductoEnCurso.current = true;
     try {
       setGuardandoSiigoMasivo(true);
       setCatalogosSiigoError("");
       setMensaje("");
-
-      const { configuradas, faltantes, siguientes } =
-        crearEdicionesSiigoSugeridas();
-
-      if (configuradas.length === 0) {
-        setMensaje(
-          "No encontre sedes para configurar con los catalogos actuales.",
-        );
-        return;
+      // Se envía el estado guardado, nunca los campos de edición ni las claves de acceso.
+      const res = await fetch("/api/sedes/admin", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accion: "autocompletarProductoSiigo",
+          sedes: sedes.map(({ id, siigoItemCode }) => ({ id, siigoItemCode })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok || data.siigoItemCode !== CODIGO_BIEN_IVA19 || data.actualizadas !== pendientesSiigo) {
+        throw new Error(data.error || "No se pudo comprobar el producto de las sedes. Actualiza la página.");
       }
-
-      setEdiciones(siguientes);
-
-      for (const sede of configuradas) {
-        const res = await fetch("/api/sedes/admin", {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(payloadSedePatch(sede.id, siguientes[sede.id])),
-        });
-        const data = await res.json();
-
-        if (!res.ok || !data.ok || !Array.isArray(data.sedes)) {
-          throw new Error(data.error || `No se pudo guardar ${sede.nombre}`);
-        }
-        actualizarSedes(data.sedes, sede.id);
-      }
-
-      setMensaje(
-        [
-          `Configuracion Siigo guardada para ${configuradas.length} sedes.`,
-          "Los stands quedan con la misma resolucion ONLINE.",
-          faltantes.length > 0
-            ? `No encontre resolucion para: ${faltantes.join(", ")}.`
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" "),
-      );
+      setSedes(previas => previas.map(sede => ({ ...sede, siigoItemCode: CODIGO_BIEN_IVA19 })));
+      completarProductoSiigo();
+      setMensaje(`Producto ${CODIGO_BIEN_IVA19} confirmado en ${sedes.length} sedes. Sedes actualizadas: ${data.actualizadas}.`);
     } catch (error) {
-      setCatalogosSiigoError(
-        error instanceof Error
-          ? error.message
-          : "Error guardando la configuracion Siigo",
-      );
+      setCatalogosSiigoError(error instanceof Error ? error.message : "Error al guardar el producto de telefonía.");
     } finally {
+      guardadoProductoEnCurso.current = false;
       setGuardandoSiigoMasivo(false);
     }
   };
@@ -995,7 +822,7 @@ export default function GestionSedesPage() {
                           <label>Documento / resolución<input inputMode="numeric" value={edicion.siigoInvoiceDocumentId} onChange={(event) => actualizarEdicion(selectedSede.id, "siigoInvoiceDocumentId", soloDigitos(event.target.value))} placeholder="ID document-types FV" disabled={busy} /></label>
                           <label>Vendedor Siigo<input inputMode="numeric" value={edicion.siigoSellerId} onChange={(event) => actualizarEdicion(selectedSede.id, "siigoSellerId", soloDigitos(event.target.value))} placeholder="ID users" disabled={busy} /></label>
                           <label>Forma de pago<input inputMode="numeric" value={edicion.siigoPaymentTypeId} onChange={(event) => actualizarEdicion(selectedSede.id, "siigoPaymentTypeId", soloDigitos(event.target.value))} placeholder="ID payment-types" disabled={busy} /></label>
-                          <label>Código producto telefonía<input value={edicion.siigoItemCode} onChange={(event) => actualizarEdicion(selectedSede.id, "siigoItemCode", event.target.value)} placeholder="Opcional" disabled={busy} /><small>Telefonía usa el código configurado. Electrodomestico siempre usa 001 con IVA 19%.</small></label>
+                          <label>Código producto telefonía<input value={edicion.siigoItemCode} onChange={(event) => actualizarEdicion(selectedSede.id, "siigoItemCode", event.target.value)} placeholder="Opcional" disabled={busy} /><small>El código de las nuevas facturas se define en la regla fiscal de cada categoría.</small></label>
                           <label>Centro de costo<input inputMode="numeric" value={edicion.siigoCostCenterId} onChange={(event) => actualizarEdicion(selectedSede.id, "siigoCostCenterId", soloDigitos(event.target.value))} placeholder="Opcional" disabled={busy} /></label>
                           <label>Días de vencimiento<input inputMode="numeric" value={edicion.siigoPaymentDueDays} onChange={(event) => actualizarEdicion(selectedSede.id, "siigoPaymentDueDays", soloDigitos(event.target.value))} placeholder="0" disabled={busy} /></label>
                           <label>País<input value={edicion.siigoDefaultCountryCode} onChange={(event) => actualizarEdicion(selectedSede.id, "siigoDefaultCountryCode", event.target.value.toUpperCase())} placeholder="CO" disabled={busy} /></label>
@@ -1020,7 +847,21 @@ export default function GestionSedesPage() {
     </main>
     <dialog ref={catalogDialog} className={styles.catalogDialog} aria-labelledby="catalog-title" onCancel={(event) => { if (guardandoSiigoMasivo) event.preventDefault(); }} onClose={() => catalogTriggerRef.current?.focus()}>
       <header className={styles.dialogHeading}><div><h2 id="catalog-title">Catálogos Siigo</h2><p>Resoluciones, notas crédito, vendedores, formas de pago, productos y centros de costo.</p></div><button type="button" className={styles.iconButton} aria-label="Cerrar catálogos" onClick={cerrarCatalogos} disabled={guardandoSiigoMasivo}><DashboardIcon name="close" /></button></header>
-      <div className={styles.catalogActions}><button type="button" className={styles.button} onClick={() => void cargarCatalogosSiigo()} disabled={cargandoCatalogosSiigo || busy}><DashboardIcon name="refresh" />{cargandoCatalogosSiigo ? "Consultando…" : "Actualizar catálogos"}</button>{catalogosSiigo && <><button type="button" className={styles.button} onClick={aplicarSiigoSugerido} disabled={busy}>Autocompletar</button><button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void guardarSiigoSugerido()} disabled={busy}>{guardandoSiigoMasivo ? "Guardando…" : "Guardar Siigo sugerido"}</button></>}</div>
+      <div className={styles.catalogActions}>
+        <button type="button" className={styles.button} onClick={() => void cargarCatalogosSiigo()} disabled={cargandoCatalogosSiigo || busy}>
+          <DashboardIcon name="refresh" />{cargandoCatalogosSiigo ? "Consultando…" : "Actualizar catálogos"}
+        </button>
+        {catalogosSiigo && <>
+          <button type="button" className={styles.button} onClick={aplicarSiigoSugerido} disabled={bloquearSugerencia} aria-describedby="producto-siigo">Autocompletar</button>
+          <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void guardarSiigoSugerido()} disabled={bloquearSugerencia} aria-describedby="producto-siigo">
+            {guardandoSiigoMasivo ? "Guardando…" : "Guardar Siigo sugerido"}
+          </button>
+        </>}
+      </div>
+      {catalogosSiigo && (productoInactivo
+        ? <p id="producto-siigo" role="alert" className={styles.formError}>El producto {CODIGO_BIEN_IVA19} está inactivo en Siigo. Revisa el catálogo.</p>
+        : <p id="producto-siigo" className={styles.formNotice}>Solo se actualiza el producto de telefonía a {CODIGO_BIEN_IVA19}. Hay {pendientesSiigo} de {sedes.length} sedes pendientes. Se conservan la resolución, el centro de costo y las condiciones de pago.</p>
+      )}
       {catalogosSiigoError && <div role="alert" className={styles.formError}>{catalogosSiigoError}</div>}
       {mensaje && <p className={styles.formNotice} role="status">{mensaje}</p>}
       {cargandoCatalogosSiigo ? <div className={styles.loading} role="status">Consultando catálogos de Siigo…</div> : catalogosSiigo && <>

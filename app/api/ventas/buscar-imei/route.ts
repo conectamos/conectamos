@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { reglaVigente } from "@/lib/iva-server";
+import { fechaBogota } from "@/lib/iva";
+import { costoContableInventario } from "@/lib/iva-compras";
 import { getSessionUser } from "@/lib/auth";
 import {
   esPerfilAdministrativo,
@@ -256,6 +259,7 @@ export async function POST(req: Request) {
         referencia: true,
         color: true,
         costo: true,
+        tipoProducto: true,
         sedeId: true,
         sede: { select: { nombre: true } },
         estadoActual: true,
@@ -302,7 +306,21 @@ export async function POST(req: Request) {
         );
       }
 
+      const lote = await prisma.facturaInventarioStandItem.findUnique({
+        where: { imei: serial }, select: { facturaId: true },
+      });
+      if (lote) return NextResponse.json({
+        bloqueado: true, error: "Equipo reservado en el lote de facturación de stand #" + lote.facturaId + ".",
+      }, { status: 409 });
+
+      const fecha = fechaBogota();
+      const [regla, reglaServicio, costoContable] = await Promise.all([
+        reglaVigente(prisma, itemActual.tipoProducto, fecha),
+        reglaVigente(prisma, "SERVICIO", fecha),
+        costoContableInventario(prisma, itemActual.id, itemActual.costo),
+      ]);
       return NextResponse.json({
+        regla, reglaServicio, costoContable, fecha,
         id: itemActual.id,
         imei: itemActual.imei,
         referencia: itemActual.referencia,

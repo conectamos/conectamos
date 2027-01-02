@@ -147,6 +147,7 @@ function probe(user = administrator, { failAt = '', missingUserRole = false, ret
     '@/lib/admin-entity-removal': { AdminEntityRemovalError, eliminarSedeAdministrativa: async () => { assert.fail('Estos casos de regresión no deben eliminar sedes'); } },
     '@/lib/access-control': accessControl,
     '@/lib/sedes': siteCatalog,
+    '@/lib/iva': load('lib/iva.ts'),
   });
   return { ...api, calls, mutations, hashes, state: () => structuredClone(state), schemaChecks: () => schemaChecks, committedTransactions: () => committedTransactions };
 }

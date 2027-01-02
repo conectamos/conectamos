@@ -9,6 +9,7 @@ import DashboardIcon, {
 } from "@/app/dashboard/_components/dashboard-icon";
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import styles from "./workspace.module.css";
+import { LIMITE_FACTURACION_VENTA } from "@/lib/iva";
 import {
   puedeAccederCierre,
   esAdministradorCentral,
@@ -24,7 +25,6 @@ import {
   formatearPesoInput,
   obtenerErrorCorreoRegistro,
 } from "@/lib/vendor-sale-records";
-import { esElectrodomestico } from "@/lib/product-types";
 
 type SessionProps = {
   nombre: string;
@@ -110,6 +110,12 @@ type RegistroFacturacion = {
   siigoInvoiceError: string | null;
   siigoInvoiceCreatedAt: string | null;
   siigoOmitidaPorPausa: boolean;
+  pausaFacturacion?: string | null;
+  siigoInvoiceAttempt?: number;
+  fiscal?: Array<{
+    descripcion: string; tratamiento: string; porcentaje: number;
+    base: number; iva: number; descuento: number; total: number;
+  }> | null;
   siigoCreditNoteId: string | null;
   siigoCreditNoteName: string | null;
   siigoCreditNoteStatus: string | null;
@@ -150,16 +156,16 @@ const ESTADO_OPTIONS = [
   { value: "NOTA_CREDITO", label: "Nota credito" },
 ] as const;
 
-const SIIGO_MAX_FACTURA_TOTAL = 2300000;
 const REGISTROS_POR_PAGINA = 25;
 
 type FiltroRegistro =
   | "TODOS"
   | "PENDIENTES"
+  | "PAUSADAS"
   | "FACTURADOS"
   | "NC"
   | "ERRORES_SIIGO"
-  | "SUPERA_TOPE";
+  | "HISTORICOS";
 
 const FILTROS_REGISTROS: Array<{
   value: FiltroRegistro;
@@ -167,10 +173,11 @@ const FILTROS_REGISTROS: Array<{
 }> = [
   { value: "TODOS", label: "Todos" },
   { value: "PENDIENTES", label: "Pendientes" },
+  { value: "PAUSADAS", label: "En pausa" },
   { value: "FACTURADOS", label: "Facturados" },
   { value: "NC", label: "Notas crédito" },
   { value: "ERRORES_SIIGO", label: "Errores Siigo" },
-  { value: "SUPERA_TOPE", label: "Supera tope" },
+  { value: "HISTORICOS", label: "Históricos sin desglose" },
 ];
 
 function formatDate(value: string) {
@@ -246,27 +253,6 @@ function formatMoneyInputFromStored(value: string | number | null | undefined) {
   }
 
   return formatearPesoInput(normalized);
-}
-
-function toMoneyNumber(value: string | number | null | undefined) {
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : 0;
-  }
-
-  if (value === null || value === undefined || value === "") {
-    return 0;
-  }
-
-  const raw = String(value).trim().replace(/[^\d.,-]/g, "");
-  const dots = raw.match(/\./g)?.length ?? 0;
-  const normalized = raw.includes(",")
-    ? raw.replace(/\./g, "").replace(",", ".")
-    : dots > 1 || /^\d+\.\d{3}$/.test(raw)
-      ? raw.replace(/\./g, "")
-      : raw;
-  const parsed = Number(normalized);
-
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function esRegistroContado(registro: RegistroFacturacion) {
@@ -349,17 +335,15 @@ function resolveFinancieras(registro: RegistroFacturacion) {
   ].filter((item) => item.plataformaCredito || item.creditoAutorizado !== null);
 }
 
-function totalFacturableSiigo(registro: RegistroFacturacion) {
-  return resolveFinancieras(registro).reduce(
-    (total, item) =>
-      total +
-      toMoneyNumber(item.creditoAutorizado) +
-      toMoneyNumber(item.cuotaInicial),
-    0
-  );
+function revisionDian(estado: string | null) {
+  if (estado === "PENDIENTE_DIAN") return "En validación DIAN";
+  if (estado === "RECHAZADA_DIAN") return "Rechazada por la DIAN";
+  if (estado === "POR_CONCILIAR") return "Por conciliar";
+  return null;
 }
 
 function filtroRegistro(registro: RegistroFacturacion): FiltroRegistro {
+  if (revisionDian(registro.estadoFacturacion)) return "ERRORES_SIIGO";
   if (
     String(registro.estadoFacturacion || "").trim().toUpperCase() ===
       "NOTA_CREDITO" ||
@@ -375,12 +359,8 @@ function filtroRegistro(registro: RegistroFacturacion): FiltroRegistro {
     return "FACTURADOS";
   }
 
-  if (
-    !esElectrodomestico(registro.tipoProducto) &&
-    totalFacturableSiigo(registro) > SIIGO_MAX_FACTURA_TOTAL
-  ) {
-    return "SUPERA_TOPE";
-  }
+  if (esRegistroConvertido(registro) && !registro.fiscal?.length) return "HISTORICOS";
+  if (registro.pausaFacturacion) return "PAUSADAS";
 
   if (registro.siigoInvoiceError || registro.siigoCreditNoteError) {
     return "ERRORES_SIIGO";
@@ -415,7 +395,7 @@ function resolveEstadoBadge(estadoFacturacion: string | null, numeroFactura: str
   }
 
   return {
-    label: "Pendiente",
+    label: revisionDian(estado) ?? "Pendiente",
     rowClass: "bg-slate-50 text-slate-900",
     pillClass: "border-amber-200 bg-amber-50 text-amber-700",
     inputClass:
@@ -510,7 +490,6 @@ export default function FacturadorRegistrosWorkspace({
   const [emitiendoSiigoId, setEmitiendoSiigoId] = useState<number | null>(null);
   const [emitiendoNcId, setEmitiendoNcId] = useState<number | null>(null);
   const [reenviandoCorreoId, setReenviandoCorreoId] = useState<number | null>(null);
-  const [limpiandoSiigoId, setLimpiandoSiigoId] = useState<number | null>(null);
   const [eliminandoId, setEliminandoId] = useState<number | null>(null);
   const [modoSoporteSiigo, setModoSoporteSiigo] = useState(false);
   const [filtroActivo, setFiltroActivo] = useState<FiltroRegistro>("TODOS");
@@ -624,10 +603,11 @@ export default function FacturadorRegistrosWorkspace({
     const conteos: Record<FiltroRegistro, number> = {
       TODOS: registros.length,
       PENDIENTES: 0,
+      PAUSADAS: 0,
       FACTURADOS: 0,
       NC: 0,
       ERRORES_SIIGO: 0,
-      SUPERA_TOPE: 0,
+      HISTORICOS: 0,
     };
 
     for (const registro of registros) {
@@ -752,7 +732,7 @@ export default function FacturadorRegistrosWorkspace({
 
       setRegistros((current) =>
         current.map((item) =>
-          item.id === registroId ? registroActualizado : item
+          item.id === registroId ? { ...item, ...registroActualizado } : item
         )
       );
       setFacturasDraft((current) => ({
@@ -769,9 +749,9 @@ export default function FacturadorRegistrosWorkspace({
     }
   };
 
-  const emitirFacturaSiigo = async (registroId: number) => {
-    const confirmar = window.confirm(
-      "Se creara una factura en Siigo para este registro. Deseas continuar?"
+  const emitirFacturaSiigo = async (registroId: number, consultar = false) => {
+    const confirmar = consultar || window.confirm(
+      "Se creará una factura en Siigo para este registro. ¿Deseas continuar?"
     );
 
     if (!confirmar) {
@@ -787,27 +767,26 @@ export default function FacturadorRegistrosWorkspace({
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          id: registroId,
-        }),
+        body: JSON.stringify(consultar ? { id: registroId, modo: "CONSULTAR_ESTADO" } : { id: registroId }),
       });
 
       const data = await res.json();
 
       if (!res.ok) {
         if (data.facturacionSiigoHabilitada === false) setEstadoFacturacionSiigo(false);
+        if (data.requiereActualizar) await cargarRegistros();
         if (data.registro) {
           const registroConError = data.registro as RegistroFacturacion;
 
           setRegistros((current) =>
             current.map((item) =>
-              item.id === registroId ? registroConError : item
+              item.id === registroId ? { ...item, ...registroConError } : item
             )
           );
         }
 
         setMensajeTipo("error");
-        setMensaje(data.error || "No se pudo emitir la factura en Siigo");
+        setMensaje(data.error || (consultar ? "No se pudo consultar la factura." : "Revisa el estado en Siigo antes de intentar otro envío."));
         return;
       }
 
@@ -815,18 +794,20 @@ export default function FacturadorRegistrosWorkspace({
 
       setRegistros((current) =>
         current.map((item) =>
-          item.id === registroId ? registroActualizado : item
+          item.id === registroId ? { ...item, ...registroActualizado } : item
         )
       );
       setFacturasDraft((current) => ({
         ...current,
         [registroId]: registroActualizado.numeroFactura ?? "",
       }));
-      setMensajeTipo("success");
-      setMensaje(data.mensaje || "Factura emitida correctamente en Siigo");
+      const revision = revisionDian(registroActualizado.estadoFacturacion);
+      setMensajeTipo(revision ? "error" : "success");
+      setMensaje(revision || data.mensaje || (consultar ? "Estado actualizado." : "Factura emitida correctamente en Siigo"));
     } catch {
       setMensajeTipo("error");
-      setMensaje("Error enviando factura a Siigo");
+      if (!consultar) await cargarRegistros();
+      setMensaje(consultar ? "No se pudo consultar el estado." : "Respuesta sin confirmar. Revisa el estado en Siigo antes de reintentar.");
     } finally {
       setEmitiendoSiigoId(null);
     }
@@ -869,7 +850,7 @@ export default function FacturadorRegistrosWorkspace({
 
         setRegistros((current) =>
           current.map((item) =>
-            item.id === registroActualizado.id ? registroActualizado : item
+            item.id === registroActualizado.id ? { ...item, ...registroActualizado } : item
           )
         );
       }
@@ -886,7 +867,7 @@ export default function FacturadorRegistrosWorkspace({
 
   const facturarPendientesSiigo = async () => {
     const confirmar = window.confirm(
-      "Se emitiran en Siigo hasta 20 ventas ya convertidas que siguen pendientes. Las que superen el tope o tengan error quedaran marcadas. Deseas continuar?"
+      `Se enviarán hasta 20 ventas pendientes con desglose fiscal. Se excluyen las de contado, las de más de $${LIMITE_FACTURACION_VENTA.toLocaleString("es-CO")}, las pausadas anteriormente y las omitidas por el interruptor. ¿Deseas continuar?`
     );
 
     if (!confirmar) {
@@ -920,7 +901,7 @@ export default function FacturadorRegistrosWorkspace({
             registrosActualizados.map((item) => [item.id, item])
           );
 
-          return current.map((item) => actualizadosPorId.get(item.id) ?? item);
+          return current.map((item) => ({ ...item, ...actualizadosPorId.get(item.id) }));
         });
         setFacturasDraft((current) => {
           const next = { ...current };
@@ -984,7 +965,7 @@ export default function FacturadorRegistrosWorkspace({
 
   const emitirNotaCreditoSiigo = async (registroId: number) => {
     const confirmar = window.confirm(
-      "Se emitira una nota credito en Siigo para esta factura. La venta NO se eliminara y el inventario/caja NO se moveran. Deseas continuar?"
+      "La nota crédito total reversará el importe fiscal cuando Siigo la confirme. Se conservarán la factura y la venta originales. ¿Deseas continuar?"
     );
 
     if (!confirmar) {
@@ -1014,7 +995,7 @@ export default function FacturadorRegistrosWorkspace({
 
           setRegistros((current) =>
             current.map((item) =>
-              item.id === registroId ? registroConError : item
+              item.id === registroId ? { ...item, ...registroConError } : item
             )
           );
         }
@@ -1028,7 +1009,7 @@ export default function FacturadorRegistrosWorkspace({
 
       setRegistros((current) =>
         current.map((item) =>
-          item.id === registroActualizado.id ? registroActualizado : item
+          item.id === registroActualizado.id ? { ...item, ...registroActualizado } : item
         )
       );
       setFacturasDraft((current) => ({
@@ -1042,59 +1023,6 @@ export default function FacturadorRegistrosWorkspace({
       setMensaje("Error emitiendo nota credito en Siigo");
     } finally {
       setEmitiendoNcId(null);
-    }
-  };
-
-  const quitarFacturaBorradaSiigo = async (registroId: number) => {
-    const confirmar = window.confirm(
-      "Usa esto solo si ya borraste esa factura/borrador en Siigo. Conectamos quitara la marca local de factura, sin tocar venta, inventario ni caja. Deseas continuar?"
-    );
-
-    if (!confirmar) {
-      return;
-    }
-
-    try {
-      setLimpiandoSiigoId(registroId);
-      setMensaje("");
-
-      const res = await fetch("/api/facturador/registros", {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          modo: "QUITAR_FACTURA_BORRADA",
-          id: registroId,
-        }),
-      });
-
-      const data = await res.json();
-
-      if (!res.ok) {
-        setMensajeTipo("error");
-        setMensaje(data.error || "No se pudo quitar la factura borrada");
-        return;
-      }
-
-      const registroActualizado = data.registro as RegistroFacturacion;
-
-      setRegistros((current) =>
-        current.map((item) =>
-          item.id === registroActualizado.id ? registroActualizado : item
-        )
-      );
-      setFacturasDraft((current) => ({
-        ...current,
-        [registroActualizado.id]: registroActualizado.numeroFactura ?? "",
-      }));
-      setMensajeTipo("success");
-      setMensaje(data.mensaje || "Factura borrada quitada de Conectamos");
-    } catch {
-      setMensajeTipo("error");
-      setMensaje("Error quitando la factura borrada");
-    } finally {
-      setLimpiandoSiigoId(null);
     }
   };
 
@@ -1209,7 +1137,7 @@ export default function FacturadorRegistrosWorkspace({
 
       setRegistros((current) =>
         current.map((item) =>
-          item.id === registroActualizado.id ? registroActualizado : item
+          item.id === registroActualizado.id ? { ...item, ...registroActualizado } : item
         )
       );
       setFacturasDraft((current) => ({
@@ -1431,7 +1359,7 @@ export default function FacturadorRegistrosWorkspace({
           <SummaryCard
             label="Pendientes"
             value={resumenDisponible ? conteosFiltro.PENDIENTES.toLocaleString("es-CO") : "—"}
-            detail="Sin factura y dentro del tope"
+            detail="Registros pendientes de facturación"
             icon="calendar"
             tone="warning"
           />
@@ -1457,9 +1385,9 @@ export default function FacturadorRegistrosWorkspace({
             tone="danger"
           />
           <SummaryCard
-            label="Superan el tope"
-            value={resumenDisponible ? conteosFiltro.SUPERA_TOPE.toLocaleString("es-CO") : "—"}
-            detail="No se pueden emitir por Siigo"
+            label="Históricos sin desglose"
+            value={resumenDisponible ? conteosFiltro.HISTORICOS.toLocaleString("es-CO") : "—"}
+            detail="Pendientes de revisión contable"
             icon="warning"
             tone="warning"
           />
@@ -1621,6 +1549,12 @@ export default function FacturadorRegistrosWorkspace({
             </div>
           </div>
 
+          {resumenDisponible && conteosFiltro.PAUSADAS > 0 && (
+            <p role="status" className="rounded-lg bg-amber-50 px-4 py-2 text-sm text-amber-950">
+              En pausa ({conteosFiltro.PAUSADAS.toLocaleString("es-CO")}) · Revisa de inmediato la obligación de facturar.
+              Estas ventas siguen generando el IVA que les corresponda y se excluyen del envío a Siigo.
+            </p>
+          )}
           <div className={styles.filtersBar}>
             <div className={styles.tabs} role="group" aria-label="Filtrar registros por estado">
             {FILTROS_REGISTROS.map((filtro) => {
@@ -1719,39 +1653,33 @@ export default function FacturadorRegistrosWorkspace({
                     );
                     const draft = facturasDraft[registro.id] ?? registro.numeroFactura ?? "";
                     const financieras = resolveFinancieras(registro);
-                    const totalSiigo = totalFacturableSiigo(registro);
-                    const superaTopeSiigo =
-                      !esElectrodomestico(registro.tipoProducto) &&
-                      totalSiigo > SIIGO_MAX_FACTURA_TOTAL;
+                    const tieneDesglose = Boolean(registro.fiscal?.length);
                     const esContado = esRegistroContado(registro);
                     const convertido = esRegistroConvertido(registro);
                     const pagosContado = resolvePagosContado(registro);
-                    const facturaSiigoEmitida = Boolean(registro.siigoInvoiceId);
+                    const revision = revisionDian(registro.estadoFacturacion);
+                    const facturaSiigoEmitida = Boolean(registro.siigoInvoiceId) && !revision;
                     const facturaManualRegistrada =
                       Boolean(registro.numeroFactura) && !facturaSiigoEmitida;
                     const notaCreditoSiigoEmitida = Boolean(
                       registro.siigoCreditNoteId
                     );
-                    const registroCerradoConNotaCredito =
-                      notaCreditoSiigoEmitida && !facturaSiigoEmitida;
-                    const puedeModificarRegistro =
-                      (esAdmin || !convertido) && !registroCerradoConNotaCredito;
+                    const registroCerradoConNotaCredito = notaCreditoSiigoEmitida;
+                    const sinDocumento = convertido && tieneDesglose && !registro.numeroFactura &&
+                      !registro.siigoInvoiceId && !registro.siigoCreditNoteId && !registro.siigoInvoiceAttempt;
+                    const puedeGuardarNumero = sinDocumento && !registro.pausaFacturacion;
+                    const puedeModificarRegistro = !convertido || (esAdmin && sinDocumento);
                     const puedeEmitirNotaCreditoManual =
                       esAdmin &&
                       modoSoporteSiigo &&
-                      facturaSiigoEmitida &&
-                      !notaCreditoSiigoEmitida;
-                    const puedeQuitarFacturaBorrada =
-                      esAdmin &&
-                      modoSoporteSiigo &&
-                      facturaSiigoEmitida &&
+                      tieneDesglose && facturaSiigoEmitida &&
                       !notaCreditoSiigoEmitida;
                     const puedeEmitirSiigo =
-                       facturacionDisponible &&
+                      !revision && !registro.pausaFacturacion && facturacionDisponible &&
                       convertido &&
                       !facturaSiigoEmitida &&
                       !notaCreditoSiigoEmitida &&
-                      !superaTopeSiigo &&
+                      tieneDesglose &&
                       !registro.numeroFactura;
                     return (
                       <tr
@@ -1893,14 +1821,19 @@ export default function FacturadorRegistrosWorkspace({
                           >
                             {estado.label}
                           </span>
+                          {registro.fiscal?.map((linea, indice) => (
+                            <div key={indice} className="mt-2 min-w-48 space-y-1 text-xs tabular-nums text-slate-700">
+                              <strong>{linea.descripcion}</strong>
+                              {linea.descuento > 0 && <p>Descuento {formatMoney(linea.descuento)}</p>}
+                              <p>Base gravable {formatMoney(linea.base)}</p>
+                              <p>{linea.tratamiento === "GRAVADO" ? `IVA ${linea.porcentaje}%` : linea.tratamiento} · {formatMoney(linea.iva)}</p>
+                              <p className="font-bold">Total {formatMoney(linea.total)}</p>
+                            </div>
+                          ))}
                           <input
                             aria-label={`Número de factura del registro ${registro.id}`}
                             value={draft}
-                            disabled={
-                              facturaSiigoEmitida ||
-                              !convertido ||
-                              registroCerradoConNotaCredito
-                            }
+                            disabled={!puedeGuardarNumero}
                             onChange={(event) =>
                               setFacturasDraft((current) => ({
                                 ...current,
@@ -1910,7 +1843,7 @@ export default function FacturadorRegistrosWorkspace({
                             className={`mt-3 w-full rounded-xl border px-3 py-2.5 text-sm outline-none transition disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-500 ${estado.inputClass}`}
                             placeholder="Número de factura"
                           />
-                          {!registroCerradoConNotaCredito && (
+                          {puedeGuardarNumero && (
                             <button
                               type="button"
                               onClick={() => void guardarFactura(registro.id)}
@@ -1927,7 +1860,13 @@ export default function FacturadorRegistrosWorkspace({
                           )}
                         </td>
                         <td className="border-t border-slate-100 px-5 py-5 text-sm">
-                          {facturaSiigoEmitida ? (
+                          {revision ? (
+                            <div className="min-w-48 space-y-2">
+                              <strong className="block text-amber-800">{revision}</strong>
+                              <span>{registro.siigoInvoiceName || registro.siigoInvoiceId}</span>
+                              <p className="max-w-64 text-xs leading-5">{registro.siigoInvoiceError}</p>
+                            </div>
+                          ) : facturaSiigoEmitida ? (
                             <div className="min-w-48 space-y-2">
                               <div className="font-bold text-slate-950">
                                 {registro.siigoInvoiceName || "Emitida"}
@@ -1992,10 +1931,12 @@ export default function FacturadorRegistrosWorkspace({
                             <span className="text-sm text-slate-500">
                               Factura manual
                             </span>
-                          ) : superaTopeSiigo ? (
-                            <div className="max-w-64 text-xs leading-5 text-amber-700">
-                              Supera tope Siigo: {formatMoney(totalSiigo)}. Maximo{" "}
-                              {formatMoney(SIIGO_MAX_FACTURA_TOTAL)}.
+                          ) : convertido && !tieneDesglose ? (
+                            <span className="text-sm text-slate-600">Histórico sin desglose fiscal</span>
+                          ) : registro.pausaFacturacion ? (
+                            <div className="max-w-64 text-sm text-amber-900">
+                              <strong>En pausa</strong><br />{registro.pausaFacturacion}
+                              {registro.siigoOmitidaPorPausa && <p>Interruptor desactivado al registrar</p>}
                             </div>
                           ) : registro.siigoCreditNoteError ? (
                             <div className="max-w-64 text-xs leading-5 text-red-700">
@@ -2015,7 +1956,7 @@ export default function FacturadorRegistrosWorkspace({
                              <span className="text-sm text-amber-800">Omitida por pausa</span>
                            ) : !convertido ? (
                             <span className="text-sm text-slate-500">
-                               {estadoFacturacionSiigo === true ? "Se emite al convertir" : "Pendiente de venta"}
+                               {estadoFacturacionSiigo === true ? "Se validará al convertir" : "Pendiente de venta"}
                             </span>
                           ) : (
                             <span className="text-sm text-slate-500">Sin emitir</span>
@@ -2030,7 +1971,15 @@ export default function FacturadorRegistrosWorkspace({
                         </td>
                         <td className="border-t border-slate-100 px-5 py-5">
                           <div className="flex flex-col gap-2">
-                            {!registroCerradoConNotaCredito && (
+                            {revision && registro.siigoInvoiceId && (
+                              <button type="button"
+                                className="min-h-10 rounded-xl border border-amber-300 bg-white px-3 text-xs font-bold text-amber-900"
+                                disabled={emitiendoSiigoId === registro.id}
+                                onClick={() => void emitirFacturaSiigo(registro.id, true)}>
+                                {emitiendoSiigoId === registro.id ? "Consultando…" : "Consultar estado en Siigo"}
+                              </button>
+                            )}
+                            {!revision && !registro.pausaFacturacion && !registroCerradoConNotaCredito && (
                               <>
                                 <button
                                   type="button"
@@ -2044,8 +1993,8 @@ export default function FacturadorRegistrosWorkspace({
                                     ? "Enviando..."
                                     : facturaSiigoEmitida
                                       ? "Emitida en Siigo"
-                                      : superaTopeSiigo
-                                        ? "Supera tope"
+                                      : convertido && !tieneDesglose
+                                        ? "Solo consulta"
                                       : !convertido
                                         ? "Pendiente venta"
                                          : estadoFacturacionSiigo === false
@@ -2067,16 +2016,18 @@ export default function FacturadorRegistrosWorkspace({
                                       : "Reenviar correo"}
                                   </button>
                                 )}
-
-                                <button
-                                  type="button"
-                                  onClick={() => setEditando(createEditDraft(registro))}
-                                  disabled={!puedeModificarRegistro}
-                                  className="min-h-10 rounded-xl border border-slate-300 bg-white px-3 text-xs font-black uppercase tracking-[0.04em] text-slate-700 transition hover:border-slate-400 hover:text-slate-950 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
-                                >
-                                  Modificar
-                                </button>
                               </>
+                            )}
+
+                            {!revision && !registroCerradoConNotaCredito && (
+                              <button
+                                type="button"
+                                onClick={() => setEditando(createEditDraft(registro))}
+                                disabled={!puedeModificarRegistro}
+                                className="min-h-10 rounded-xl border border-slate-300 bg-white px-3 text-xs font-black uppercase tracking-[0.04em] text-slate-700 transition hover:border-slate-400 hover:text-slate-950 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
+                              >
+                                {registro.pausaFacturacion ? "Corregir cliente" : "Modificar"}
+                              </button>
                             )}
 
                             {puedeEmitirNotaCreditoManual && (
@@ -2092,21 +2043,8 @@ export default function FacturadorRegistrosWorkspace({
                               </button>
                             )}
 
-                            {puedeQuitarFacturaBorrada && (
-                              <button
-                                type="button"
-                                onClick={() => void quitarFacturaBorradaSiigo(registro.id)}
-                                disabled={limpiandoSiigoId === registro.id}
-                                className="min-h-10 rounded-xl border border-amber-200 bg-amber-50 px-3 text-xs font-black uppercase tracking-[0.04em] text-amber-800 transition hover:border-amber-300 hover:bg-amber-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
-                              >
-                                {limpiandoSiigoId === registro.id
-                                  ? "Quitando..."
-                                  : "Quitar factura borrada"}
-                              </button>
-                            )}
-
                             {puedeEliminar &&
-                              (!convertido || registroCerradoConNotaCredito) && (
+                              !convertido && (
                               <button
                                 type="button"
                                 onClick={() => void eliminarRegistro(registro.id)}
@@ -2115,9 +2053,7 @@ export default function FacturadorRegistrosWorkspace({
                               >
                                 {eliminandoId === registro.id
                                   ? "Eliminando..."
-                                  : registroCerradoConNotaCredito
-                                    ? "Quitar del panel"
-                                    : "Eliminar"}
+                                  : "Eliminar"}
                               </button>
                             )}
                           </div>
@@ -2199,11 +2135,11 @@ export default function FacturadorRegistrosWorkspace({
                   Modificar registro
                 </div>
                 <h3 className="mt-4 text-3xl font-black tracking-tight text-slate-950">
-                  Nota credito / ajuste de factura
+                  {editandoConvertido ? "Corregir datos del cliente" : "Modificar registro"}
                 </h3>
                 <p className="mt-2 text-sm leading-6 text-slate-500">
                   {editandoConvertido
-                    ? "Este registro ya esta convertido en venta. Como administrador puedes corregir datos basicos del cliente y facturacion."
+                    ? "El administrador puede corregir datos del cliente antes del primer envío."
                     : "Puedes actualizar los datos visibles del registro y corregir la informacion de financieras antes de facturar."}
                 </p>
               </div>
@@ -2405,6 +2341,7 @@ export default function FacturadorRegistrosWorkspace({
                 Numero de factura
                 <input
                   value={editando.numeroFactura}
+                  disabled={editandoConvertido}
                   onChange={(event) =>
                     setEditando((current) =>
                       current
@@ -2416,7 +2353,7 @@ export default function FacturadorRegistrosWorkspace({
                     )
                   }
                   className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
-                  placeholder="Puedes cambiarlo o dejarlo vacio"
+                  placeholder={editandoConvertido ? "Sin factura" : "Puedes dejarlo vacío"}
                 />
               </label>
 
@@ -2424,6 +2361,7 @@ export default function FacturadorRegistrosWorkspace({
                 Estado
                 <select
                   value={editando.estadoFacturacion}
+                  disabled={editandoConvertido}
                   onChange={(event) =>
                     setEditando((current) =>
                       current

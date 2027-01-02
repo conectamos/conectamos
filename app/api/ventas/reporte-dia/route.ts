@@ -374,11 +374,11 @@ function drawMainHeader(
     .font(options.fonts.regular)
     .fontSize(8.5)
     .text(
-      `Ingreso bruto ${formatoPesosCompacto(options.totalIngresos)} | Utilidad ${formatoPesosCompacto(
+      `Cobros directos netos ${formatoPesosCompacto(options.totalIngresos)}\nUtilidad antes de notas crédito ${formatoPesosCompacto(
         options.totalUtilidad
       )}`,
       textX + 174,
-      y + 88,
+      y + 75,
       {
         width: summaryX - textX - 190,
         align: "right",

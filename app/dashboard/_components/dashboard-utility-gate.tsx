@@ -106,7 +106,7 @@ export default function DashboardUtilityGate({
           <article className={homeStyles.metric} style={{ "--value-length": (resumen ? formatoPesosHome(resumen.utilidad) : "Protegida").length } as CSSProperties}>
             <div className={homeStyles.metricLabel}>
               <DashboardIcon name="loans" className="h-6 w-6 shrink-0 text-[#11161d]" />
-              <span>Utilidad</span>
+              <span>Utilidad antes de notas crédito</span>
             </div>
             <p className={`${homeStyles.metricValue} ${resumen && resumen.utilidad < 0 ? homeStyles.negative : ""}`}>
               {resumen ? formatoPesosHome(resumen.utilidad) : "Protegida"}
@@ -140,7 +140,7 @@ export default function DashboardUtilityGate({
                 {resumen ? "↗" : "•"}
               </div>
               <div className="min-w-0 pt-0.5">
-                <p className="text-sm font-semibold text-slate-600">Utilidad del periodo</p>
+                <p className="text-sm font-semibold text-slate-600">Utilidad antes de notas crédito</p>
                 <p className={[
                   "mt-1.5 break-words text-[27px] font-black leading-tight tracking-tight",
                   resumen ? "text-emerald-600" : "text-slate-950",
@@ -187,7 +187,7 @@ export default function DashboardUtilityGate({
           </div>
 
           <h3 className="mt-4 text-3xl font-black tracking-tight text-slate-950">
-            Utilidad del mes
+            Utilidad antes de notas crédito
           </h3>
 
           {!resumen ? (
@@ -220,7 +220,7 @@ export default function DashboardUtilityGate({
           ) : (
             <>
               <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-600">
-                Utilidad y ventas de {resumen.periodo} para {resumen.cobertura}.
+                Utilidad antes de notas crédito y ventas de {resumen.periodo} para {resumen.cobertura}.
                 La caja se mantiene acumulada.
               </p>
 
@@ -236,7 +236,7 @@ export default function DashboardUtilityGate({
               <div className="mt-6 flex flex-wrap gap-3">
                 <div className="rounded-2xl border border-[#dfcfb3] bg-white/90 px-5 py-4 shadow-sm">
                   <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">
-                    UTILIDAD DEL MES
+                    UTILIDAD ANTES DE NOTAS CRÉDITO
                   </p>
                   <p className="mt-2 text-3xl font-black text-emerald-600">
                     {formatoPesos(resumen.utilidad)}

@@ -10,6 +10,7 @@ import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
 import { TIPOS_PRODUCTO } from "@/lib/product-types";
 import { esRolBodega } from "@/lib/access-control";
 import { puedeIngresarInventarioPrincipal } from "@/lib/inventory-intake-access";
+import { ivaIncluidoCompra, validarCompraEquipo, type DatosCompra } from "@/lib/iva-compras";
 import { extraerImeisMasivos, normalizarSeparadoresImeisMasivos } from "@/lib/inventory-imeis";
 import { triggerLiveRefresh } from "@/lib/use-live-refresh";
 import styles from "./nuevo.module.css";
@@ -30,13 +31,28 @@ type SessionUser = {
 type ReferenciaCatalogo = { id: number; nombre: string; activo: boolean };
 type Entry = { indice: number; imei: string; estado: "VALIDO" | "INCORRECTO" | "REPETIDO" | "EXISTENTE"; mensaje: string };
 type Review = { ok: boolean; entradas: Entry[]; imeisValidos: string[]; detectados: number; validos: number; incorrectos: number; repetidos: number; existentes: number };
-type IntakePayload = { imeis: string[]; imei?: string; referencia: string; tipoProducto: string; color: string; costo: number; numeroFactura?: string; distribuidor: string; estadoFinanciero?: string; deboA?: string | null };
+const sinCompra: DatosCompra = { fechaAdquisicion: "", tratamiento: "", ivaProveedor: "0", ivaDescontable: "0", soporte: "" };
+type IntakePayload = { compra: DatosCompra; imeis: string[]; imei?: string; referencia: string; tipoProducto: string; color: string; costo: number; numeroFactura?: string; distribuidor: string; estadoFinanciero?: string; deboA?: string | null };
 type Pending = { key: string; endpoint: string; payload: IntakePayload; modo: "individual" | "masiva"; entrada: string };
 type Notice = { error: boolean; text: string } | null;
 const pesos = (value: string | number) => `$ ${Number(value || 0).toLocaleString("es-CO", { maximumFractionDigits: 2 })}`;
 const draftKey = (userId: number) => `conectamos:inventario-ingreso:pendiente:${userId}`;
 function persistPending(userId: number, request: Pending | null) {
   try { if (request) sessionStorage.setItem(draftKey(userId), JSON.stringify(request)); else sessionStorage.removeItem(draftKey(userId)); } catch { /* Keep the request key in memory when storage is unavailable. */ }
+}
+
+function calcularCompra(compra: DatosCompra, costo: string): DatosCompra {
+  if (!compra.conIva) return compra;
+  let ivaProveedor = "";
+  try {
+    ivaProveedor = String(ivaIncluidoCompra(costo));
+  } catch {
+    // Un costo incompleto o fuera de rango se valida al guardar.
+    return { ...compra, ivaProveedor: "", ivaDescontable: "" };
+  }
+  const ivaDescontable = compra.recuperacion === "TOTAL" ? ivaProveedor
+    : compra.recuperacion === "PARCIAL" ? compra.ivaDescontable : "0";
+  return { ...compra, ivaProveedor, ivaDescontable };
 }
 
 export default function NuevoInventarioPage() {
@@ -52,6 +68,8 @@ export default function NuevoInventarioPage() {
   const [tipoProducto, setTipoProducto] = useState("TELEFONIA");
   const [color, setColor] = useState("");
   const [costo, setCosto] = useState("");
+  const [compra, setCompra] = useState<DatosCompra>(sinCompra);
+  const costoUnitario = Number(costo);
   const [numeroFactura, setNumeroFactura] = useState("");
   const [distribuidor, setDistribuidor] = useState("");
   const [estadoFinanciero, setEstadoFinanciero] = useState("PAGO");
@@ -60,6 +78,17 @@ export default function NuevoInventarioPage() {
   const [reviewing, setReviewing] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [pending, setPending] = useState(false);
+  const datosCompra = pending ? compra : calcularCompra(compra, costo);
+  const conIva = compra.conIva ?? (compra.tratamiento ? compra.tratamiento === "GRAVADA" : undefined);
+  const descuento = Number(datosCompra.ivaDescontable);
+  const impuesto = Number(datosCompra.ivaProveedor);
+  const parcial = compra.recuperacion === "PARCIAL";
+  const desgloseValido = costoUnitario > impuesto && (!conIva || impuesto > 0) &&
+    (parcial ? descuento > 0 && descuento < impuesto : descuento >= 0 && descuento <= impuesto);
+  const elegirIva = (incluido: boolean) => setCompra({
+    ...compra, conIva: incluido, tratamiento: incluido ? "GRAVADA" : "",
+    recuperacion: "NINGUNA", ivaProveedor: "0", ivaDescontable: "0",
+  });
   const [notice, setNotice] = useState<Notice>(null);
   const [resultado, setResultado] = useState(false);
   const lock = useRef(false);
@@ -114,7 +143,7 @@ export default function NuevoInventarioPage() {
             requestRef.current = saved; setPending(true); setModo(saved.modo);
             if (saved.modo === "masiva") setImeisMasivos(saved.entrada); else setImei(saved.entrada);
             setReferencia(saved.payload.referencia); setTipoProducto(saved.payload.tipoProducto); setColor(saved.payload.color);
-            setCosto(String(saved.payload.costo)); setNumeroFactura(saved.payload.numeroFactura || ""); setDistribuidor(saved.payload.distribuidor);
+            setCosto(String(saved.payload.costo)); setCompra(saved.payload.compra ?? sinCompra); setNumeroFactura(saved.payload.numeroFactura || ""); setDistribuidor(saved.payload.distribuidor);
             setEstadoFinanciero(saved.payload.estadoFinanciero || "PAGO"); setDeboA(saved.payload.deboA || "");
             setNotice({ error: true, text: "Hay una carga pendiente de confirmar. Reintenta para consultar su resultado sin duplicarla." });
           }
@@ -155,14 +184,22 @@ export default function NuevoInventarioPage() {
       if (!distribuidor) { setNotice({ error: true, text: "Selecciona un distribuidor." }); return; }
       if (esAdmin && !numeroFactura.trim()) { setNotice({ error: true, text: "El número de factura es obligatorio." }); return; }
       if (!esAdmin && estadoFinanciero === "DEUDA" && !deboA) { setNotice({ error: true, text: "Selecciona a quién se debe el equipo." }); return; }
+      if (!compra.fechaAdquisicion || !compra.tratamiento || (!esAdmin && !compra.soporte.trim())) {
+        setNotice({ error: true, text: "Completa la fecha, el tratamiento y el soporte de compra." }); return;
+      }
+      try {
+        validarCompraEquipo(datosCompra, costo, esAdmin ? numeroFactura : undefined);
+      } catch (error) {
+        setNotice({ error: true, text: error instanceof Error ? error.message : "Revisa el IVA de la compra." }); return;
+      }
       const checked = listReady ? review : await revisarLista();
       if (!checked || checked.imeisValidos.length === 0) { if (checked) setNotice({ error: true, text: "No hay equipos válidos para guardar. Corrige los IMEI de la lista." }); return; }
       if (!listReady) { setNotice({ error: checked.incorrectos + checked.repetidos + checked.existentes > 0, text: "Lista revisada. Comprueba los equipos válidos y las exclusiones antes de pulsar Guardar nuevamente." }); return; }
-      const payload: IntakePayload = { imeis: checked.imeisValidos, referencia: referencia.trim(), tipoProducto, color: color.trim(), costo: Number(costo), distribuidor };
+      const payload: IntakePayload = { compra: datosCompra, imeis: checked.imeisValidos, referencia: referencia.trim(), tipoProducto, color: color.trim(), costo: Number(costo), distribuidor };
       if (esAdmin) payload.numeroFactura = numeroFactura.trim();
       else { payload.imei = checked.imeisValidos[0]; payload.estadoFinanciero = estadoFinanciero; payload.deboA = estadoFinanciero === "DEUDA" ? deboA : null; }
       requestRef.current = { key: crypto.randomUUID(), endpoint: esAdmin ? "/api/inventario-principal" : "/api/inventario", payload, modo, entrada };
-      persistPending(user.id, requestRef.current); setPending(true);
+      persistPending(user.id, requestRef.current); setCompra(datosCompra); setPending(true);
     }
     lock.current = true; setGuardando(true);
     const request = requestRef.current;
@@ -177,6 +214,7 @@ export default function NuevoInventarioPage() {
       setNotice({ error: false, text: `${Number(data.insertados).toLocaleString("es-CO")} equipo(s) guardado(s) correctamente en ${destino}.` });
       // Only clear the active confirmed load; keep the inactive IMEI draft.
       if (request.modo === "masiva") setImeisMasivos(""); else setImei("");
+      setCompra({ ...sinCompra, fechaAdquisicion: compra.fechaAdquisicion, soporte: compra.soporte });
       setReview(null); reviewedInput.current = ""; triggerLiveRefresh("inventario-ingreso"); router.refresh();
     } catch (error) { setNotice({ error: true, text: error instanceof Error ? error.message : "No se pudo confirmar la carga. Reintenta sin duplicarla." }); }
     finally { lock.current = false; setGuardando(false); }
@@ -217,10 +255,57 @@ export default function NuevoInventarioPage() {
               {esAdmin ? <ReferenceSelector options={referenciasActivas} value={referencia} onChange={setReferencia} disabled={ocupado} /> : <label htmlFor="ingreso-referencia">Referencia<input id="ingreso-referencia" value={referencia} onChange={(event) => setReferencia(event.target.value)} placeholder="Referencia del equipo" required /></label>}
               <label htmlFor="ingreso-tipo">Tipo de producto<select id="ingreso-tipo" value={tipoProducto} onChange={(event) => setTipoProducto(event.target.value)}>{TIPOS_PRODUCTO.map((tipo) => <option key={tipo} value={tipo}>{tipo === "TELEFONIA" ? "TELEFONÍA" : "ELECTRODOMÉSTICO"}</option>)}</select></label>
               <label htmlFor="ingreso-color">Color<input id="ingreso-color" value={color} onChange={(event) => setColor(event.target.value)} placeholder="Color del equipo" /></label>
-              <label htmlFor="ingreso-costo">Costo unitario<input id="ingreso-costo" value={costo ? pesos(costo) : ""} onChange={(event) => setCosto(event.target.value.replace(/\D/g, ""))} inputMode="numeric" autoComplete="off" placeholder="$ 0" required /></label>
+              <label htmlFor="ingreso-costo">Costo total por equipo (IVA incluido)<input id="ingreso-costo" type="number" min="0.01" step="0.01" value={costo} onChange={(event) => setCosto(event.target.value)} inputMode="decimal" autoComplete="off" placeholder="0,00" required /></label>
               {esAdmin && <label htmlFor="ingreso-factura">Número de factura<input id="ingreso-factura" value={numeroFactura} onChange={(event) => setNumeroFactura(event.target.value)} placeholder="Número de factura" required /></label>}
               {esAdmin ? <DistributorSelector value={distribuidor} onChange={setDistribuidor} disabled={ocupado} /> : <label htmlFor="ingreso-distribuidor">Distribuidor<select id="ingreso-distribuidor" value={distribuidor} onChange={(event) => setDistribuidor(event.target.value)} required><option value="">Seleccionar distribuidor</option>{OPCIONES_PROVEEDOR_SEDE.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>}
             </fieldset>
+          </section>
+          <section className={styles.card} aria-labelledby="compra-title">
+            <h2 id="compra-title">IVA de la compra</h2>
+            <p className={styles.sectionNote}>Ingresa el costo total por equipo. Si marcas Sí, calculamos el IVA del 19 % ya incluido. Verifica el resultado con el soporte del proveedor.</p>
+            <fieldset className={styles.ivaChoice} disabled={ocupado}>
+              <legend>¿CON IVA?</legend>
+              <div>
+                <label><input type="radio" id="ingreso-iva-si" name="conIva" value="si" checked={conIva === true} onChange={() => elegirIva(true)} required />Sí</label>
+                <label><input type="radio" id="ingreso-iva-no" name="conIva" value="no" checked={conIva === false} onChange={() => elegirIva(false)} required />No</label>
+              </div>
+            </fieldset>
+            <fieldset className={styles.fields} disabled={ocupado}>
+              <label>Fecha de adquisición<input type="date" max={new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Bogota" }).format(new Date())} value={compra.fechaAdquisicion} onChange={(e) => setCompra({ ...compra, fechaAdquisicion: e.target.value })} required /></label>
+              {!esAdmin && <label>Soporte de compra<input maxLength={120} value={compra.soporte} onChange={(e) => setCompra({ ...compra, soporte: e.target.value })} required /></label>}
+              {conIva === false && <label>Tratamiento de la compra<select id="ingreso-tratamiento" value={compra.tratamiento} onChange={(e) => setCompra({ ...compra, tratamiento: e.target.value })} required>
+                <option value="">Selecciona el tratamiento</option>
+                <option value="EXCLUIDA">Excluida</option><option value="EXENTA">Exenta</option><option value="NO_SUJETA">No sujeta</option>
+              </select></label>}
+              {conIva && <label>IVA descontable por equipo
+                <select id="ingreso-recuperacion" value={compra.recuperacion ?? "NINGUNA"} onChange={(e) => setCompra({
+                  ...compra, recuperacion: e.target.value as DatosCompra["recuperacion"],
+                  ivaDescontable: e.target.value === "PARCIAL" ? "" : "0",
+                })} aria-describedby="ayuda-recuperacion">
+                  <option value="NINGUNA">Sin descuento</option>
+                  <option value="TOTAL">Confirmo el descuento total</option>
+                  <option value="PARCIAL">Confirmo un descuento parcial</option>
+                </select>
+              </label>}
+              {conIva && parcial && <label>Valor descontable por equipo
+                <input id="ingreso-iva-parcial" type="number" min="0.01" max={impuesto > 0 ? (impuesto - 0.01).toFixed(2) : "0"} step="0.01" inputMode="decimal" value={compra.ivaDescontable} onChange={(e) => setCompra({ ...compra, ivaDescontable: e.target.value })} required />
+              </label>}
+            </fieldset>
+            {conIva && <p className={styles.sectionNote} id="ayuda-recuperacion">Confirma solo el IVA recuperable respaldado por el soporte. Ese valor reduce el costo contable usado para calcular la utilidad.</p>}
+            <div aria-live="polite">
+              {costo && conIva !== undefined && <dl className={styles.ivaBreakdown}>
+                <div><dt>Antes de IVA</dt><dd>{conIva && !impuesto ? "—" : pesos(costoUnitario - impuesto)}</dd></div>
+                <div><dt>IVA del proveedor</dt><dd>{conIva && !impuesto ? "—" : pesos(impuesto)}</dd></div>
+                <div><dt>IVA descontable</dt><dd>{desgloseValido ? pesos(descuento) : "—"}</dd></div>
+                <div><dt>Costo contable</dt><dd>{desgloseValido ? pesos(costoUnitario - descuento) : "—"}</dd></div>
+              </dl>}
+              {modo === "masiva" && cantidadValida > 0 && conIva && desgloseValido && (
+                <p className={styles.sectionNote}>
+                  IVA del lote <strong>{pesos(impuesto * cantidadValida)}</strong> · IVA descontable del lote <strong>{pesos(descuento * cantidadValida)}</strong>
+                </p>
+              )}
+              {costo && conIva && !desgloseValido && <p className={styles.sectionNote}>{parcial && impuesto > 0 ? "Ingresa un descuento mayor a cero e inferior al IVA del proveedor." : "Revisa el costo total por equipo."}</p>}
+            </div>
           </section>
           {!esAdmin && <section className={styles.card} aria-labelledby="financiero-title"><h2 id="financiero-title">Estado financiero</h2><fieldset className={styles.fields} disabled={ocupado}><label htmlFor="ingreso-estado">Estado financiero<select id="ingreso-estado" value={estadoFinanciero} onChange={(event) => { setEstadoFinanciero(event.target.value); if (event.target.value !== "DEUDA") setDeboA(""); }}><option value="PAGO">Pago</option><option value="DEUDA">Deuda</option><option value="CANCELADO">Cancelado</option></select></label>{estadoFinanciero === "DEUDA" && <label htmlFor="ingreso-acreedor">Debe a<select id="ingreso-acreedor" value={deboA} onChange={(event) => setDeboA(event.target.value)} required><option value="">Seleccionar proveedor</option>{OPCIONES_PROVEEDOR_SEDE.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>}</fieldset></section>}
         </div>

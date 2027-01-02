@@ -239,8 +239,8 @@ export default function PanelFinancieroPage() {
 
           <section className={styles.balance} aria-label="Balance financiero" aria-busy={!resumen}>
             <div className={styles.netResult}>
-              <h2>Resultado neto</h2><p className={summaryValue(resultadoNeto)}>{resumen ? formatoPesos(resultadoNeto) : "—"}</p>
-              <p className={styles.resultDescription}>Activos menos pasivos</p>
+              <h2>Balance operativo</h2><p className={summaryValue(resultadoNeto)}>{resumen ? formatoPesos(resultadoNeto) : "—"}</p>
+              <p className={styles.resultDescription}>Activos menos pasivos antes de liquidar el IVA</p>
               {resumen && <span className="sr-only">{resultadoNeto >= 0 ? "Balance saludable" : "Balance bajo presión"}</span>}
             </div>
             <div className={styles.balanceItem}><h2>Activos</h2><p className={summaryValue(activos)}>{resumen ? formatoPesos(activos) : "—"}</p></div>

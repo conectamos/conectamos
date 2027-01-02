@@ -36,12 +36,11 @@ test("Siigo recibe una linea identificable por cada equipo seleccionado", () => 
   const route = source("app/api/inventario/factura-stand/route.ts");
   const siigo = source("lib/siigo.ts");
 
-  assert.match(route, /siigoItems: lote\.items\.map/);
-  assert.match(route, /referencia: item\.referencia/);
-  assert.match(route, /imei: item\.imei/);
-  assert.match(route, /price: Number\(item\.costo\)/);
-  assert.match(siigo, /function buildExplicitInvoiceItems/);
-  assert.match(siigo, /item\.imei \? `IMEI \$\{String\(item\.imei\)\.trim\(\)\}`/);
+  const fiscal = source("lib/siigo-fiscal.ts");
+  assert.match(route, /guardarLoteFiscal\(tx, nuevo\.id, equipos/);
+  assert.match(route, /fiscal: await obtenerLoteFiscal\(lote\.id\)/);
+  assert.match(fiscal, /item\.referencia.*IMEI.*item\.imei.*Number\(item\.costo\)/);
+  assert.match(siigo, /function construirItemsSiigo/);
   assert.match(siigo, /registro\.siigoIdempotencyKey/);
 });
 
@@ -60,9 +59,12 @@ test("inventario confirma el lote y muestra la factura emitida", () => {
   const page = source("app/inventario/page.tsx");
   const inventoryRoute = source("app/api/inventario/route.ts");
 
-  assert.match(page, /Factura electronica/);
+  assert.match(page, /[Ff]actura electr[oó]nica/);
   assert.match(page, /Confirmar lote del stand/);
-  assert.match(page, /No marca los\s+equipos como pagados/);
+  assert.match(page, /La factura no cambia los pagos, la caja, los préstamos ni las ventas/);
+  assert.match(page, /CONSULTAR_ESTADO/);
+  assert.match(page, /pago inmediato o a crédito según la configuración del stand/);
+  assert.match(page, /pausaStand = totalFacturaStand > LIMITE_FACTURACION_LOTE/);
   assert.match(page, /\/api\/inventario\/factura-stand/);
   assert.match(inventoryRoute, /facturaStandItem/);
   assert.match(inventoryRoute, /facturaStand:/);
@@ -80,7 +82,7 @@ test("la facturacion masiva excluye equipos que ya pertenecen a una factura", ()
     page,
     /inventarioIds: itemsSeleccionadosParaFactura\.map/
   );
-  assert.match(page, /con factura se excluyen/);
+  assert.match(page, /vinculados a factura se excluyen/);
 });
 
 test("una nota credito valida libera solo el bloqueo de facturacion anterior", () => {
@@ -90,7 +92,7 @@ test("una nota credito valida libera solo el bloqueo de facturacion anterior", (
   assert.match(schema, /siigoCreditNoteId\s+String\?/);
   assert.match(schema, /itemsAnulados\s+Json\?/);
   assert.match(route, /estado: "ANULADA"/);
-  assert.match(route, /prisma\.facturaInventarioStandItem\.deleteMany/);
+  assert.match(route, /tx\.facturaInventarioStandItem\.deleteMany/);
   assert.equal(route.includes("prisma.inventarioSede.update"), false);
   assert.equal(route.includes("prisma.inventarioSede.delete"), false);
 });
@@ -128,8 +130,7 @@ test("la NC del lote es idempotente y solo libera vinculos de facturacion", () =
   assert.equal(route.includes("prisma.inventarioSede.delete"), false);
   assert.equal(route.includes("prisma.venta.update"), false);
   assert.equal(route.includes("prisma.cajaMovimiento.create"), false);
-  assert.match(
-    siigo,
-    /customIdempotencyKey \|\| `CONECTAMOSNC\$\{registro\.id\}N1`/
-  );
+  assert.match(siigo, /const idempotencyKey = claveFiscal\(registro\)/);
+  assert.match(route, /fiscal: original/);
+  assert.match(route, /notaCredito.total !== original.total/);
 });

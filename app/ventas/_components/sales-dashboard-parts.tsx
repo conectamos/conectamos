@@ -49,12 +49,12 @@ export function SalesProfile({ name, role, sidebar = false, profileName }: {
 }
 
 function ProtectedUtility({ value }: { value: NumericValue }) {
-  return <span tabIndex={0} className={styles.protectedUtility} title="Enfoca o pasa el cursor para ver la utilidad."><span>*****</span><span className={dinero(value) < 0 ? styles.negative : undefined}>{formatoPesos(value)}</span></span>;
+  return <span tabIndex={0} className={styles.protectedUtility} title="Enfoca o pasa el cursor para ver la utilidad antes de notas crédito."><span>*****</span><span className={dinero(value) < 0 ? styles.negative : undefined}>{formatoPesos(value)}</span></span>;
 }
 
-export function SaleRows({ sale, expanded, esAdmin, puedeEliminar, deleting, onToggle, onDelete }: {
-  sale: Sale; expanded: boolean; esAdmin: boolean; puedeEliminar: boolean; deleting: boolean;
-  onToggle: () => void; onDelete: () => void;
+export function SaleRows({ sale, expanded, esAdmin, onToggle }: {
+  sale: Sale; expanded: boolean; esAdmin: boolean;
+  onToggle: () => void;
 }) {
   const financieras = extraerFinancierasDetalle(sale as Record<string, unknown>);
   const cobros = [{ tipo: sale.ingreso1, valor: sale.primerValor }, { tipo: sale.ingreso2, valor: sale.segundoValor }].filter((cobro) => cobro.tipo && String(cobro.tipo).trim());
@@ -68,7 +68,7 @@ export function SaleRows({ sale, expanded, esAdmin, puedeEliminar, deleting, onT
       <td data-label="Asesores"><strong>Jalador: {sale.jalador || "—"}</strong><p>Cerrador: {sale.cerrador || "—"}</p></td>
       <td data-label="Cobro"><strong className={moneyClass(sale.ingreso)}>{formatoPesos(sale.ingreso)}</strong><p>{sale.tipoIngreso || "Sin tipo de ingreso"}</p></td>
       <td data-label="Financieras">{financieras.length ? financieras.map((item, index) => <p key={`${item.nombreNormalizado}-${index}`} className={styles.financeLine}><span>{item.nombre}: </span><span className={moneyClass(item.valorBruto)}>{formatoPesos(item.valorBruto)}</span></p>) : <p>Sin financieras</p>}</td>
-      <td data-label="Resultado"><p className={styles.utilityLine}>Utilidad: <ProtectedUtility value={sale.utilidad} /></p><p className={moneyClass(sale.cajaOficina)}>Caja: {formatoPesos(sale.cajaOficina)}</p></td>
+      <td data-label="Resultado"><p className={styles.utilityLine}>Utilidad antes de notas crédito <ProtectedUtility value={sale.utilidad} /></p><p className={moneyClass(sale.cajaOficina)}>Caja: {formatoPesos(sale.cajaOficina)}</p></td>
       <td data-label="Sede"><strong>{sale.sede?.nombre || "—"}</strong></td>
       <td data-label="Acciones"><button type="button" ref={toggleRef} className={styles.rowToggle} aria-label={`${expanded ? "Cerrar" : "Ver"} detalle de ${sale.idVenta}`} aria-expanded={expanded} aria-controls={detailId} onClick={onToggle}><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg></button></td>
     </tr>
@@ -88,7 +88,7 @@ export function SaleRows({ sale, expanded, esAdmin, puedeEliminar, deleting, onT
           {sale.inventarioSede && <details className={styles.financialDetails}><summary>Equipo asociado</summary><dl className={styles.detailOverview}><div><dt>Referencia</dt><dd>{sale.inventarioSede.referencia || sale.descripcion || "—"}</dd></div><div><dt>Color</dt><dd>{sale.inventarioSede.color || "—"}</dd></div>{esAdmin && <div><dt>Costo del equipo</dt><dd className={moneyClass(sale.inventarioSede.costo)}>{formatoPesos(sale.inventarioSede.costo)}</dd></div>}</dl></details>}
           </details>
         </div>
-        {esAdmin && <div className={styles.detailActions}><Link href={`/ventas/editar/${sale.id}`}>Editar</Link>{puedeEliminar && <button type="button" onClick={onDelete} disabled={deleting}>{deleting ? "Eliminando..." : "Eliminar"}</button>}</div>}
+        {esAdmin && <div className={styles.detailActions}><Link href={`/ventas/editar/${sale.id}`}>Consultar venta</Link></div>}
       </section>
     </td></tr>}
   </Fragment>;

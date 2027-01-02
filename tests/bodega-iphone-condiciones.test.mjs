@@ -72,7 +72,7 @@ test("la migración conserva condiciones anteriores y las condiciones nuevas lle
 
   for (const { imei, condicion, bateria } of equiposNuevos) {
     const alta = {
-      accion: "ingresar", imeis: [imei], clave: `qa-ingreso-${imei}`,
+      accion: "ingresar", compra: { fechaAdquisicion: "2026-10-31", tratamiento: "EXCLUIDA", ivaProveedor: "0", ivaDescontable: "0", soporte: "CC-1022" }, imeis: [imei], clave: `qa-ingreso-${imei}`,
       referencia: "iPhone de prueba", capacidad: "256 GB", color: "Negro",
       condicion, bateria, costo: 1500000, fechaIngreso: "2026-12-01",
       estadoFinanciero: "CANCELADO", proveedorCompraId: proveedor.body.proveedor.id,

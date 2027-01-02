@@ -1,5 +1,7 @@
 "use client";
 
+import { DetalleCompra } from "@/app/inventario/_components/detalle-compra";
+
 import Link from "next/link";
 import { getBodegaNavigation } from "@/lib/bodega-navigation";
 import Image from "next/image";
@@ -28,6 +30,7 @@ type ItemPrincipal = {
   tipoProducto: string;
   color: string | null;
   costo: number;
+  compra?: import("@/lib/iva-compras").CompraInventario | null;
   numeroFactura: string | null;
   distribuidor: string | null;
   estado?: string | null;
@@ -296,7 +299,6 @@ export default function InventarioPrincipalPage() {
   const [edicionReferencia, setEdicionReferencia] = useState("");
   const [edicionTipoProducto, setEdicionTipoProducto] = useState("");
   const [edicionColor, setEdicionColor] = useState("");
-  const [edicionCosto, setEdicionCosto] = useState("");
   const [edicionFactura, setEdicionFactura] = useState("");
   const [edicionDistribuidor, setEdicionDistribuidor] = useState("");
   const [exportandoExcel, setExportandoExcel] = useState(false);
@@ -308,7 +310,6 @@ export default function InventarioPrincipalPage() {
   const mostrarDeudor = filtroEstado === "COBRO_PENDIENTE";
   const mostrarResumenDeuda = mostrarDeudor && !sedeDeudaAbierta;
   const puedeEditarReferencias = esRolAdministrativo(user?.rolNombre);
-  const puedeEditarCosto = esRolAdministrativo(user?.rolNombre);
   const puedeCorregirBodega = esAdministradorCentral(user);
 
   const cargarInventarioPrincipal = useCallback(async () => {
@@ -711,7 +712,6 @@ export default function InventarioPrincipalPage() {
     setEdicionReferencia("");
     setEdicionTipoProducto("");
     setEdicionColor("");
-    setEdicionCosto("");
     setEdicionFactura("");
     setEdicionDistribuidor("");
   };
@@ -1073,7 +1073,6 @@ export default function InventarioPrincipalPage() {
     if (edicionReferencia) payload.referencia = edicionReferencia;
     if (edicionTipoProducto) payload.tipoProducto = edicionTipoProducto;
     if (edicionColor.trim()) payload.color = edicionColor.trim();
-    if (puedeEditarCosto && edicionCosto.trim()) payload.costo = Number(edicionCosto.replace(/\D/g, ""));
     if (edicionFactura.trim()) payload.numeroFactura = edicionFactura.trim();
     if (edicionDistribuidor.trim()) payload.distribuidor = edicionDistribuidor.trim();
 
@@ -1553,7 +1552,7 @@ export default function InventarioPrincipalPage() {
                       <RecordDeviceVisual className={styles.deviceVisual} reference={item.referencia} productType={item.tipoProducto} catalogReference={item.catalogoEquipo?.referencia} imageSrc={item.catalogoEquipo?.imagenUrl} operatingSystem={item.catalogoEquipo?.sistemaOperativo} />
                       <div><strong>{item.referencia}</strong><span className={styles.imei}>{item.imei}</span></div><span className={styles.productType}>{item.tipoProducto || "TELEFONÍA"}</span>
                     </div></td>
-                    <td>{item.color || "—"}</td><td className={styles.money}>{formatoPesos(item.costo)}</td>
+                    <td>{item.color || "—"}</td><td className={styles.money}>{formatoPesos(item.costo)}<DetalleCompra compra={item.compra} /></td>
                     <td><div>{item.numeroFactura || "—"}</div><span className={styles.muted}>{item.distribuidor || "—"}</span></td>
                     <td><span className={`${styles.badge} ${enviado ? styles.sentBadge : pagado ? styles.paidBadge : ""}`}>{estadoNormalizado}</span></td>
                     <td>{item.estadoCobro ? <span className={`${styles.badge} ${String(item.estadoCobro).toUpperCase() === "PENDIENTE" ? styles.debtBadge : ""}`}>{item.estadoCobro}</span> : "—"}</td>
@@ -1652,23 +1651,7 @@ export default function InventarioPrincipalPage() {
                 />
               </div>
 
-              {puedeEditarCosto && (
-                <div>
-                  <label htmlFor="bodega-editar-costo" className="mb-2 block text-[12px] font-bold uppercase tracking-[0.14em] text-slate-600">
-                    Costo
-                  </label>
-                  <input
-                    id="bodega-editar-costo"
-                    inputMode="numeric"
-                    value={edicionCosto ? formatoPesos(Number(edicionCosto)) : ""}
-                    onChange={(event) =>
-                      setEdicionCosto(event.target.value.replace(/\D/g, ""))
-                    }
-                    placeholder="Mantener costo"
-                    className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3.5 text-sm font-semibold text-slate-900 outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
-                  />
-                </div>
-              )}
+              <p className="text-sm text-slate-600">El costo se conserva según el soporte original de compra.</p>
 
               <div>
                 <label className="mb-2 block text-[12px] font-bold uppercase tracking-[0.14em] text-slate-600">

@@ -14,7 +14,6 @@ type UpdateData = {
   referencia?: string;
   tipoProducto?: string;
   color?: string | null;
-  costo?: number;
   numeroFactura?: string | null;
   distribuidor?: string | null;
 };
@@ -51,7 +50,7 @@ export async function PATCH(req: Request) {
     const body = (await req.json()) as Record<string, unknown>;
     if ("costo" in body && !esRolAdministrativo(user.rolNombre)) {
       return NextResponse.json(
-        { error: "Solo administración puede cambiar el costo de equipos ya ingresados." },
+        { error: "No tienes permiso para modificar el costo de adquisición." },
         { status: 403 }
       );
     }
@@ -89,17 +88,8 @@ export async function PATCH(req: Request) {
       data.tipoProducto = normalizarTipoProducto(body.tipoProducto);
     }
 
-    if ("costo" in body && String(body.costo ?? "").trim()) {
-      const costo = Number(body.costo);
-
-      if (!Number.isFinite(costo) || costo <= 0) {
-        return NextResponse.json(
-          { error: "El costo debe ser mayor a 0" },
-          { status: 400 }
-        );
-      }
-
-      data.costo = costo;
+    if ("costo" in body) {
+      return NextResponse.json({ error: "El costo de una adquisición registrada se conserva en bodega, sedes y préstamos." }, { status: 409 });
     }
 
     if ("numeroFactura" in body && String(body.numeroFactura ?? "").trim()) {
@@ -158,14 +148,12 @@ export async function PATCH(req: Request) {
         referencia?: string;
         tipoProducto?: string;
         color?: string | null;
-        costo?: number;
         distribuidor?: string | null;
       } = {};
 
       if (data.referencia !== undefined) dataSede.referencia = data.referencia;
       if (data.tipoProducto !== undefined) dataSede.tipoProducto = data.tipoProducto;
       if (data.color !== undefined) dataSede.color = data.color;
-      if (data.costo !== undefined) dataSede.costo = data.costo;
       if (data.distribuidor !== undefined) dataSede.distribuidor = data.distribuidor;
 
       if (Object.keys(dataSede).length > 0) {
@@ -178,12 +166,10 @@ export async function PATCH(req: Request) {
       const dataPrestamo: {
         referencia?: string;
         color?: string | null;
-        costo?: number;
       } = {};
 
       if (data.referencia !== undefined) dataPrestamo.referencia = data.referencia;
       if (data.color !== undefined) dataPrestamo.color = data.color;
-      if (data.costo !== undefined) dataPrestamo.costo = data.costo;
 
       if (Object.keys(dataPrestamo).length > 0 && sedeBodega) {
         await tx.prestamoSede.updateMany({
@@ -204,7 +190,7 @@ export async function PATCH(req: Request) {
           tipoMovimiento: "EDICION_PRINCIPAL",
           referencia: data.referencia ?? item.referencia,
           color: data.color !== undefined ? data.color : item.color || null,
-          costo: data.costo ?? item.costo,
+          costo: item.costo,
           sedeId: null,
           origen: "PRINCIPAL",
           observacion:

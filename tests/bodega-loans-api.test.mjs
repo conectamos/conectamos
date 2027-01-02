@@ -57,6 +57,7 @@ function probe(path, options = {}) {
   const model = (name) => Object.fromEntries(["create", "update", "updateMany", "delete", "deleteMany"].map((action) => [action, mutate(name, action)]));
   const db = {
     $queryRaw: async () => [],
+    $executeRaw: async query => { assert.match(query.join("?"), /"ivaCompraId"/); return 1; },
     sede: {
       findFirst: async () => options.noWarehouse ? null : warehouse,
       findUnique: async ({ where }) => ({ id: where.id, nombre: where.id === 99 ? warehouse.nombre : `SEDE ${where.id}`, activa: true }),

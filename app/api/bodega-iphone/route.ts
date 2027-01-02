@@ -1,4 +1,5 @@
 import { EntidadOperativaInactivaError } from "@/lib/active-operational-entities";
+import { ErrorCompra } from "@/lib/iva-compras";
 import { getSessionUser } from "@/lib/auth";
 import { puedeGestionarBodegaIphone } from "@/lib/bodega-iphone-access";
 import { obtenerCajaIphone } from "@/lib/bodega-iphone-caja";
@@ -27,6 +28,7 @@ function json(datos: object, status = 200) {
 }
 
 function errorIphone(error: unknown) {
+  if (error instanceof ErrorCompra) return json({ error: error.message }, 400);
   if (error instanceof IphoneError || error instanceof EntidadOperativaInactivaError) {
     return json({ error: error.message }, error.status);
   }
@@ -86,7 +88,7 @@ export async function POST(request: Request) {
       case "ingresar":
         return json(await ingresarIphones(
           leerImeisIphone(body.imeis), leerFichaIphone(body), leerObligacionIphone(body), actor, leerClaveIphone(body.clave),
-          leerProveedorCompraIphone(body),
+          leerProveedorCompraIphone(body), body.compra,
         ));
       case "enviar":
         return json(await enviarIphones(leerLoteIphone(body.ids, leerIdIphone), leerIdIphone(body.sedeId), actor));

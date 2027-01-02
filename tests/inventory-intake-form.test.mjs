@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import ts from "typescript";
 import * as imeis from "../lib/inventory-imeis.ts";
+import * as compras from "../lib/iva-compras.ts";
 import * as bodegaNavigation from "../lib/bodega-navigation.ts";
 import * as accessControl from "../lib/access-control.ts";
 
@@ -48,7 +49,7 @@ const catalogo = [{ id: 1, nombre: "Referencia QA", activo: true }, { id: 2, nom
 const valid = "001234567890123";
 const existing = "101234567890123";
 const valid2 = "201234567890123";
-const initial = { user: admin, catalogo, loading: false, referencia: "Referencia QA", costo: "610000", numeroFactura: "QA-741", distribuidor: "COMUNICARIBE", color: "GRIS" };
+const initial = { compra: { fechaAdquisicion: "2026-12-12", tratamiento: "EXCLUIDA", ivaProveedor: "0", ivaDescontable: "0", soporte: "QA-741" }, user: admin, catalogo, loading: false, referencia: "Referencia QA", costo: "610000", numeroFactura: "QA-741", distribuidor: "COMUNICARIBE", color: "GRIS" };
 const storageKey = userId => `conectamos:inventario-ingreso:pendiente:${userId}`;
 const sessionPath = "/api/session?permiso=ingreso-inventario";
 
@@ -68,6 +69,7 @@ function probe({ state: stateInput = {}, fetchImpl, session = admin, storage = n
     "@/app/ventas/_components/sales-dashboard-parts": { SalesProfile: () => null },
     "@/lib/product-types": { TIPOS_PRODUCTO: ["TELEFONIA", "ELECTRODOMESTICO"] },
     "@/lib/inventory-imeis": imeis,
+    "@/lib/iva-compras": compras,
     "@/lib/bodega-navigation": bodegaNavigation,
     "@/lib/access-control": accessControl,
     "@/lib/inventory-intake-access": intakeAccess,
@@ -97,6 +99,74 @@ function probe({ state: stateInput = {}, fetchImpl, session = admin, storage = n
   };
   instance.render(); return instance;
 }
+
+test("la compra de bodega y sede distingue IVA incluido y descontable por equipo en altas individuales y masivas", async () => {
+  for (const user of [admin, supervisor]) {
+    for (const modo of ["individual", "masiva"]) {
+      const instance = probe({ state: {
+        ...initial, user, modo, imei: valid, imeisMasivos: [valid, valid2].join("\n"), costo: "1190000",
+        compra: { ...initial.compra, tratamiento: "" },
+      } });
+      const change = (id, value) => control(instance.render(), id).props.onChange({ target: { value } });
+      for (const id of ["ingreso-iva-si", "ingreso-iva-no"]) {
+        const radio = control(instance.render(), id);
+        assert.equal(radio.props.checked, false);
+        assert.equal(radio.props.required, true);
+      }
+      await instance.save();
+      assert.equal(instance.calls.length, 0);
+      change("ingreso-iva-si");
+      assert.match(textOf(instance.render()), /¿CON IVA\?/);
+      assert.equal(instance.view.impuesto, 190000);
+      assert.equal(instance.view.descuento, 0);
+      change("ingreso-recuperacion", "TOTAL");
+      change("ingreso-costo", "1700000");
+      assert.match(textOf(instance.render()), /271.428,57/);
+      assert.equal(instance.view.impuesto, 271428.57);
+      assert.equal(instance.view.descuento, 271428.57);
+      change("ingreso-recuperacion", "PARCIAL");
+      change("ingreso-iva-parcial", "271428.57");
+      await instance.save();
+      assert.equal(instance.calls.length, 0);
+      change("ingreso-iva-parcial", "80000.15");
+      assert.match(textOf(instance.render()), /1.619.999,85/);
+      const revisado = await instance.review();
+      if (modo === "masiva") {
+        assert.match(textOf(revisado), /IVA del lote.*542\.857,14/);
+        assert.match(textOf(revisado), /IVA descontable del lote.*160\.000,3/);
+      }
+      await instance.save();
+      const write = instance.calls.at(-1);
+      assert.equal(write.url, user === admin ? "/api/inventario-principal" : "/api/inventario");
+      const body = JSON.parse(write.options.body);
+      assert.equal(body.costo, 1700000);
+      assert.deepEqual(body.imeis, modo === "masiva" ? [valid, valid2] : [valid]);
+      assert.deepEqual(body.compra, {
+        ...initial.compra, tratamiento: "GRAVADA", conIva: true, recuperacion: "PARCIAL",
+        ivaProveedor: "271428.57", ivaDescontable: "80000.15",
+      });
+      assert.equal(instance.view.conIva, undefined);
+    }
+  }
+});
+
+test("cambiar de Sí a No elimina el IVA anterior y exige el tratamiento sin impuesto", async () => {
+  const instance = probe({ state: { ...initial, imei: valid } });
+  control(instance.render(), "ingreso-iva-si").props.onChange();
+  control(instance.render(), "ingreso-recuperacion").props.onChange({ target: { value: "TOTAL" } });
+  control(instance.render(), "ingreso-iva-no").props.onChange();
+  instance.render();
+  await instance.save();
+  assert.equal(instance.calls.length, 0);
+  assert.equal(instance.view.impuesto, 0);
+  assert.equal(instance.view.descuento, 0);
+  control(instance.render(), "ingreso-tratamiento").props.onChange({ target: { value: "EXCLUIDA" } });
+  await instance.review();
+  await instance.save();
+  assert.deepEqual(JSON.parse(instance.calls.at(-1).options.body).compra, {
+    ...initial.compra, conIva: false, recuperacion: "NINGUNA",
+  });
+});
 
 test("carga sesión y catálogo; navegación completa conserva Inventario activo y referencias ocultas excluidas", async () => {
   const instance = probe(); let tree = instance.render();
@@ -255,6 +325,7 @@ test("un supervisor habilitado conserva el destino de su sede incluso si la cuen
     assert.equal(write.url, "/api/inventario");
     assert.equal(payload.estadoFinanciero, "DEUDA");
     assert.equal(payload.deboA, "Proveedor FINSER");
+    assert.deepEqual(payload.compra, initial.compra);
     assert.equal(payload.imei, valid);
   }
 });

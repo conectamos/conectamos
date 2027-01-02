@@ -49,8 +49,8 @@ function databaseProbe() {
       creditoAutorizado: 1450583.5, cuotaInicial: 250000.5, medioPago1Tipo: "TRANSFERENCIA", medioPago1Valor: 250000.5,
       medioPago2Tipo: null, medioPago2Valor: null, financierasDetalle: [], telefono: "3001234567", whatsapp: "3007654321" }],
     inventory: [{ id: 81, imei: IMEI, sedeId: 2, sede: { nombre: "SEDE 2" }, referencia: "INFINIX QA", color: "Plata",
-      costo: 1350000.35, estadoActual: "BODEGA", estadoFinanciero: "DEUDA", origen: "PRESTAMO" }],
-    sales: [], movements: [], loans: [], log: [], failMovement: false, onInventoryLock: null, onRecordLock: null,
+      tipoProducto: "TELEFONIA", costo: 1350000.35, estadoActual: "BODEGA", estadoFinanciero: "DEUDA", origen: "PRESTAMO" }],
+    fiscales: [], sales: [], movements: [], loans: [], log: [], failMovement: false, onInventoryLock: null, onRecordLock: null,
     billingEnabled: false, invoiceIds: [],
   };
   let queue = Promise.resolve();
@@ -76,6 +76,7 @@ function databaseProbe() {
         update: async ({ where, data }) => { Object.assign(state.inventory.find(row => matches(row, where)), clone(data)); },
       },
       inventarioPrincipal: { findUnique: async () => null },
+      facturaInventarioStandItem: { findUnique: async () => state.stand ?? null },
       prestamoSede: { findFirst: async args => (await find("loans")(args))[0] || null },
       venta: {
         findFirst: async args => (await find("sales")(args))[0] || null,
@@ -97,12 +98,12 @@ function databaseProbe() {
       const sql = template.join("?");
       if (sql.includes('UPDATE "ConfiguracionSistema"')) state.billingEnabled = values[0];
     },
-    $queryRaw: async () => [{ valor: state.billingEnabled }],
+    $queryRaw: async sql => sql.join("").includes("VentaFiscal") ? [] : [{ valor: state.billingEnabled }],
     $transaction: async (callback, options) => {
       assert.ok(options.timeout >= 10000);
       const previous = queue; let release;
       queue = new Promise(resolve => { release = resolve; }); await previous;
-      const before = clone({ records: state.records, inventory: state.inventory, sales: state.sales, movements: state.movements });
+      const before = clone({ fiscales: state.fiscales, records: state.records, inventory: state.inventory, sales: state.sales, movements: state.movements });
       const tx = { ...models(true), $queryRaw: async (template, ...values) => {
         const sql = template.join("?"); state.log.push({ sql, values });
         if (sql.includes("pg_advisory_xact_lock")) {
@@ -148,7 +149,28 @@ function serverProbe({ user = ADMIN, database = databaseProbe() } = {}) {
       getSiigoErrorMessage: error => error.message,
       getSiigoErrorStatus: () => 500,
     },
-    "@/lib/siigo-attempt": { avanzarIntentoFacturaSiigo: async registro => registro },
+    "@/lib/iva": load("lib/iva.ts"),
+    "@/lib/siigo-fiscal": {
+      emitirFacturaFiscal: async ({ id }) => {
+        database.state.invoiceIds.push(id);
+        const invoice = { id: "invoice-" + id, name: "FV-" + id };
+        database.state.records.find(r => r.id === id).siigoInvoiceId = invoice.id;
+        return invoice;
+      },
+    },
+    "@/lib/iva-server": {
+      obtenerVentaFiscal: async (_tx, registroId) => database.state.fiscales.find(v => v.registroId === registroId) || null,
+      reglaVigente: async (_tx, categoria) => database.state.regla === null ? null :
+        { id: 1, categoria, desde: "2027-01-01", tratamiento: "EXCLUIDO", porcentaje: 0,
+          codigoSiigo: "001", impuestoSiigoId: null, ...database.state.regla },
+      guardarVentaFiscal: async (_tx, venta, sedeId, autor) => {
+        if (database.state.errorFiscal) throw Error("QA almacenamiento");
+        database.state.fiscales.push(clone({ ...venta, sedeId, autor }));
+      },
+    },
+    "@/lib/iva-compras": {
+      costoContableInventario: async (_tx, _id, costo) => database.state.costoContable ?? costo,
+    },
     "@/lib/product-types": productTypes,
   };
   imports["@/lib/siigo-sales-billing"] = load("lib/siigo-sales-billing.ts", {
@@ -218,16 +240,29 @@ test("auditoria puede consultar la pausa y solo el administrador central puede c
   assert.equal((await admin.updateBilling("true")).status, 400);
 });
 
-test("server recalculates the existing voucher, finance, commission and cash formulas using current inventory cost", async () => {
+test("una tercera inicial que no cabe en los cobros exige conciliación antes de facturar", async () => {
+  const server = serverProbe();
+  server.state.records[0].financierasDetalle = [{ cuotaInicial: 100000 }, { cuotaInicial: 0 }, { cuotaInicial: 100000 }];
+  const result = await server.approve({});
+  assert.equal(result.status, 409);
+  assert.match(result.body.error, /inicial adicional/);
+  assert.equal(server.state.sales.length, 0);
+  assert.equal(server.state.invoiceIds.length, 0);
+});
+
+test("server recalculates the voucher, finance, commission and cash amounts using current inventory cost", async () => {
   const server = serverProbe();
   const result = await server.approve({ costoEquipo: 1, utilidad: 999999999, cajaOficina: 999999999 });
   assert.equal(result.status, 200); assert.equal(result.body.ok, true);
   const sale = server.state.sales[0];
   assert.equal(sale.serial, IMEI); assert.equal(sale.sedeId, 2); assert.equal(sale.inventarioSedeId, 81);
-  assert.equal(sale.primerValor, 100000.25); assert.ok(Math.abs(sale.segundoValor - 19000.475) < 0.00001);
-  assert.ok(Math.abs(sale.ingreso - 119000.725) < 0.00001);
-  assert.ok(Math.abs(sale.utilidad - 296583.805) < 0.00001);
-  assert.ok(Math.abs(sale.cajaOficina - 104000.425) < 0.00001);
+  assert.equal(sale.primerValor, 100000.25); assert.equal(sale.segundoValor, 19000.47);
+  assert.ok(Math.abs(sale.ingreso - 119000.72) < 0.00001);
+  // Comisión voucher $1.000,025 redondeada a $1.000,03 para el libro fiscal.
+  assert.equal(server.state.fiscales[0].comisionMedios, 1000.03);
+  assert.equal(sale.segundoValor + server.state.fiscales[0].comisionMedios, 20000.5);
+  assert.ok(Math.abs(sale.utilidad - 296583.80) < 0.00001);
+  assert.ok(Math.abs(sale.cajaOficina - 104000.42) < 0.00001);
   assert.equal(sale.financierasDetalle.length, 2); assert.equal(sale.addi, 100000.25);
   assert.equal(sale.financierasDetalle[1].valorNeto, 92000.23);
   assert.equal(server.state.inventory[0].estadoActual, "VENDIDO"); assert.equal(server.state.movements.length, 1);
@@ -372,7 +407,7 @@ test("one registered financiera and an explicitly zero initial remain valid; con
   const contado = serverProbe();
   assert.equal((await contado.approve({ servicio: "CONTADO", fin1Valor: 999999999 })).status, 200);
   assert.equal(contado.state.sales[0].financierasDetalle, null); assert.equal(contado.state.sales[0].payjoy, null);
-  assert.ok(Math.abs(contado.state.sales[0].utilidad + 1245999.925) < 0.00001);
+  assert.ok(Math.abs(contado.state.sales[0].utilidad + 1245999.93) < 0.00001);
 });
 
 test("current record and availability are revalidated after locks; cancelled, sold, missing and return-pending stock cannot be approved", async () => {
@@ -382,6 +417,7 @@ test("current record and availability are revalidated after locks; cancelled, so
     state => { state.inventory[0].estadoActual = "VENDIDO"; },
     state => { state.inventory[0].sedeId = 3; },
     state => { state.loans.push({ id: 1, imei: IMEI, estado: "DEVOLUCION_PENDIENTE" }); },
+    state => { state.stand = { facturaId: 18 }; },
     state => { state.sales.push({ id: 1, serial: IMEI }); },
   ];
   for (const arrange of cases) {
@@ -393,7 +429,7 @@ test("current record and availability are revalidated after locks; cancelled, so
   const moved = serverProbe(); moved.state.onInventoryLock = state => { state.inventory[0].estadoActual = "TRASLADO"; };
   assert.equal((await moved.approve()).status, 400); assert.equal(moved.state.sales.length, 0);
   const cost = serverProbe(); cost.state.onInventoryLock = state => { state.inventory[0].costo += 100000; };
-  assert.equal((await cost.approve()).status, 200); assert.ok(Math.abs(cost.state.sales[0].utilidad - 196583.805) < 0.00001);
+  assert.equal((await cost.approve()).status, 200); assert.ok(Math.abs(cost.state.sales[0].utilidad - 196583.80) < 0.00001);
 });
 
 test("lookup reports actual sede, full IMEI and telephone and refuses closed, return-pending and previously sold records", async () => {
@@ -412,4 +448,85 @@ test("lookup reports actual sede, full IMEI and telephone and refuses closed, re
   assert.equal((await foreign.lookup()).status, 409);
   const undisclosed = await foreign.lookup({ registroVendedorId: null });
   assert.equal(undisclosed.status, 404); assert.equal(undisclosed.body.costo, undefined);
+});
+
+test("IVA en venta de varias financieras conserva el precio aprobado y separa caja, costo y comisión", async () => {
+  const server = serverProbe();
+  const {state} = server;
+  state.regla = { tratamiento: "GRAVADO", porcentaje: 19, impuestoSiigoId: 7 };
+  state.costoContable = 1100000;
+  const payload = { ingreso1Base: 200000, ingreso2Base: 100000, fin1Valor: 1000000, fin2Valor: 400000,
+    comision: 10000, salida: 5000, precioFinal: 1700000, reglaId: 1 };
+  const mismatch = await server.approve({ ...payload, precioFinal: 1600000 });
+  assert.equal(mismatch.status, 400);
+  assert.equal((await server.approve({ ...payload, reglaId: 2 })).status, 409);
+  assert.equal((await server.approve({ ...payload, registroVendedorId: null })).status, 409);
+  assert.equal(state.sales.length, 0);
+  const result = await server.approve(payload);
+  assert.equal(result.status, 200);
+  assert.equal(state.fiscales.length, 1);
+  const [f] = state.fiscales;
+  assert.equal(f.iva, 271428.57);
+  assert.equal(f.neto, 1428571.43);
+  assert.equal(f.total, 1700000);
+  assert.equal(f.comisionMedios, 5000);
+  assert.equal(f.comisionFinanciera, 32000);
+  assert.equal(f.utilidad, 276571.43);
+  assert.equal(f.costoBruto, 1350000.35);
+  assert.equal(f.costoContable, 1100000);
+  assert.equal(f.serial, IMEI);
+  assert.equal(f.lineas.length, 1);
+  assert.equal(state.sales[0].utilidad, f.utilidad);
+  assert.equal(state.sales[0].cajaOficina, 280000);
+  assert.equal(state.sales[0].ingreso, 295000);
+});
+
+test("la pausa se decide en el servidor por el total con IVA y por el crédito efectivamente aplicado", async () => {
+  for (const [precioFinal, contado, bloqueada] of [
+    [2000000, false, false], [2000000.01, false, false], [2500000, false, false], [2500000.01, false, true],
+    [1700000, true, true], [2100000, true, true], [2500001, true, true],
+  ]) {
+    const server = serverProbe();
+    const {state} = server;
+    state.regla = { tratamiento: "GRAVADO", porcentaje: 19, impuestoSiigoId: 7 };
+    state.billingEnabled = true;
+    const result = await server.approve({ precioFinal, servicio: contado ? "CONTADO" : "FINANCIERA",
+      ingreso1Base: contado ? precioFinal - 100000 : 100000, tipoIngreso1: "TRANSFERENCIA",
+      ingreso2Base: 100000, tipoIngreso2: "VOUCHER",
+      fin1Valor: contado ? 999 : precioFinal - 300000, fin2Valor: 100000,
+      pausaFacturacion: null, contado: false, total: 1 });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(state.sales.length, 1);
+    assert.equal(state.movements.length, 1);
+    assert.equal(state.inventory[0].estadoActual, "VENDIDO");
+    const [fiscal] = state.fiscales;
+    assert.equal(fiscal.total, precioFinal);
+    assert.equal(fiscal.contado, contado);
+    assert.equal(fiscal.iva, Math.round(precioFinal * 19 / 119 * 100) / 100);
+    assert.equal(state.records[0].siigoOmitidaPorPausa, false);
+    assert.equal(!!fiscal.pausaFacturacion, bloqueada);
+    if (bloqueada) {
+      if (contado) assert.match(fiscal.pausaFacturacion, /contado/);
+      if (precioFinal > 2500000) assert.match(fiscal.pausaFacturacion, /2\.500\.000/);
+      assert.match(result.body.mensaje, /en pausa/);
+      assert.equal(result.body.siigo, undefined);
+      assert.equal((await server.emitInvoice({ id: 61 })).status, 409);
+      assert.equal((await server.updateBilling(false)).status, 200);
+      assert.equal((await server.updateBilling(true)).status, 200);
+      assert.equal((await server.emitInvoice({ id: 61 })).status, 409);
+    }
+    assert.deepEqual(state.invoiceIds, bloqueada ? [] : [61]);
+  }
+});
+
+test("ausencia de regla o error fiscal revierte toda la aprobación", async () => {
+  const server = serverProbe();
+  server.state.regla = null;
+  assert.equal((await server.approve()).status, 409);
+  server.state.regla = {};
+  server.state.errorFiscal = true;
+  assert.equal((await server.approve()).status, 500);
+  assert.equal(server.state.sales.length, 0);
+  assert.equal(server.state.movements.length, 0);
+  assert.equal(server.state.inventory[0].estadoActual, "BODEGA");
 });

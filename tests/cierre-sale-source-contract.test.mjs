@@ -103,14 +103,10 @@ test("el cierre prioriza la descripcion editada de Venta", () => {
   );
 });
 
-test("el editor conserva el tipo real del primer ingreso", () => {
-  const parsed = parseSource(EDITOR_PATH);
-
-  assert.match(
-    parsed.sourceText,
-    /const \[tipoIngreso1,\s*setTipoIngreso1\] = useState\("EFECTIVO"\)/
-  );
-  assert.match(parsed.sourceText, /setTipoIngreso1\(tipoPrincipal\)/);
-  assert.match(parsed.sourceText, /tipoIngreso1,\s*\n\s*ingreso2Base:/);
-  assert.equal(parsed.sourceText.includes("Tipo fijo: EFECTIVO"), false);
+test("la consulta de ventas conserva el ingreso guardado sin reescribir el medio de pago", () => {
+  const { sourceText } = parseSource(EDITOR_PATH);
+  assert.match(sourceText, /venta\.ingreso/);
+  assert.match(sourceText, /venta\.utilidad/);
+  assert.match(sourceText, /VentaFiscal/);
+  assert.doesNotMatch(sourceText, /useState|method:\s*"(PUT|DELETE)"|\.update\(|Tipo fijo: EFECTIVO/);
 });

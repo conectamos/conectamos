@@ -160,7 +160,8 @@ async function recibirEquipoIphone(
 
   await tx.$executeRaw`
     UPDATE "InventarioSede"
-    SET "capacidadIphone" = ${equipo.capacidad}, "condicionIphone" = ${equipo.condicion}, "bateriaIphone" = ${equipo.bateria}
+    SET "ivaCompraId" = (SELECT "ivaCompraId" FROM "BodegaIphoneEquipo" WHERE id = ${equipo.id}),
+        "capacidadIphone" = ${equipo.capacidad}, "condicionIphone" = ${equipo.condicion}, "bateriaIphone" = ${equipo.bateria}
     WHERE id = ${inventario.id}
   `;
   await tx.$executeRaw`

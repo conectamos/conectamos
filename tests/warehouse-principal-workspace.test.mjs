@@ -72,6 +72,7 @@ function probe({ initial = {}, fetchImpl, confirmation = true } = {}) {
     useRef(value) { const index = refCursor++; return refs[index] ??= { current: value }; },
   };
   const imports = {
+    "@/app/inventario/_components/detalle-compra": { DetalleCompra: () => null },
     react, 'react/jsx-runtime': jsx,
     'next/link': { __esModule: true, default: ({ children, ...props }) => jsx.jsx('a', { ...props, children }) },
     'next/image': { __esModule: true, default: props => jsx.jsx('img', props) },

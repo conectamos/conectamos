@@ -51,6 +51,16 @@
 .sectionNote { margin: 7px 0 18px; color: #64748b; font-size: 14px; line-height: 1.4; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 19px; margin: 18px 0 0; padding: 0; border: 0; min-width: 0; }
 .sectionNote + .fields { margin-top: 0; }
+.ivaChoice { min-width: 0; margin: 0; padding: 0; border: 0; font-size: 14px; font-weight: 700; }
+.ivaChoice > div { display: flex; gap: 10px; margin-top: 9px; }
+.ivaChoice label { display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 45px; flex: 1; max-width: 145px; border: 1px solid #c1cfe0; border-radius: 8px; cursor: pointer; }
+.ivaChoice label:has(:checked) { color: #a70a18; border-color: #e30613; background: #fff1f2; }
+.ivaChoice label:focus-within { outline: 2px solid #18243a; outline-offset: 2px; }
+.ivaChoice input { width: 17px; height: 17px; accent-color: #e30613; }
+.ivaChoice:disabled label { cursor: default; }
+.ivaBreakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 14px; margin: 18px 0 0; padding: 14px; border-radius: 8px; background: #f5f7fa; }
+.ivaBreakdown dt { color: #536680; font-size: 13px; line-height: 1.5; }
+.ivaBreakdown dd { margin: 3px 0 0; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .fields label { display: flex; flex-direction: column; gap: 9px; font-size: 14px; font-weight: 700; min-width: 0; }
 .fields input, .fields select { width: 100%; min-width: 0; min-height: 45px; padding: 10px 14px; border: 1px solid #c1cfe0; border-radius: 8px; background: #fff; color: #18243a; font-size: 15px; font-weight: 400; }
 .fields input::placeholder { color: #8292a9; }

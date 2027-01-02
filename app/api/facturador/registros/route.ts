@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import prisma from "@/lib/prisma";
+import { auditarSiigo } from "@/lib/siigo-fiscal";
+import { motivoPausaVenta, type LineaFiscal, type VentaFiscal } from "@/lib/iva";
 import {
   esRolAuditor,
   esRolAdministrativo,
@@ -224,9 +226,32 @@ export async function GET() {
       },
     });
 
+    const fiscales = await prisma.$queryRaw<(Pick<VentaFiscal, "registroId" | "pausaFacturacion" | "contado" | "total"> &
+      { lineas: LineaFiscal[]; plataformaCredito: string | null })[]>`
+      SELECT f."registroId", f."detalle"->'lineas' AS "lineas",
+             r."plataformaCredito", f.total::float8, (f."detalle"->>'contado')::boolean AS contado,
+             f."detalle"->>'pausaFacturacion' AS "pausaFacturacion" FROM "VentaFiscal" f
+      JOIN "RegistroVendedorVenta" r ON r."id" = f."registroId" AND f."ventaId" = r."ventaIdRelacionada"
+      WHERE r."eliminadoEn" IS NULL
+    `;
+    const porRegistro = new Map(fiscales.map((fila) => [
+      fila.registroId, {
+        pausaFacturacion: motivoPausaVenta(fila, fila.plataformaCredito),
+        fiscal: fila.lineas.map(({ regla, descripcion, base, iva, total, descuento }) => ({
+          porcentaje: regla.porcentaje, tratamiento: regla.tratamiento, descripcion, base, iva, total, descuento,
+        })),
+      },
+    ]));
     return NextResponse.json({
       ok: true,
-      registros: registros.map(serializarRegistro),
+      registros: registros.map((r) => {
+        const detalle = porRegistro.get(r.id);
+        return {
+          ...serializarRegistro(r), fiscal: detalle?.fiscal ?? null,
+          pausaFacturacion: r.numeroFactura || r.siigoInvoiceId || r.siigoCreditNoteId
+            ? null : detalle?.pausaFacturacion ?? null,
+        };
+      }),
     });
   } catch (error) {
     console.error("ERROR GET REGISTROS FACTURADOR:", error);
@@ -281,11 +306,15 @@ export async function PATCH(req: Request) {
         id: true,
         sedeId: true,
         tipoDocumento: true,
+        plataformaCredito: true,
         estadoVentaRegistro: true,
         ventaIdRelacionada: true,
         financierasDetalle: true,
         siigoInvoiceId: true,
         siigoCreditNoteId: true,
+        siigoInvoiceAttempt: true,
+        numeroFactura: true,
+        updatedAt: true,
       },
     });
 
@@ -298,6 +327,27 @@ export async function PATCH(req: Request) {
 
     const registroConvertido = esRegistroConvertidoParaFacturar(existente);
 
+    if (modo === "LIBERAR_SIIGO" || modo === "QUITAR_FACTURA_BORRADA" ||
+        existente.siigoInvoiceId || existente.numeroFactura || existente.siigoCreditNoteId ||
+        (registroConvertido && (modo === "ELIMINAR" || existente.siigoInvoiceAttempt > 0))) {
+      return NextResponse.json({ error: "Los documentos e intentos de emisión se conservan para conciliación." }, { status: 409 });
+    }
+    const fiscal = registroConvertido
+      ? (await prisma.$queryRaw<Pick<VentaFiscal, "ventaId" | "pausaFacturacion" | "contado" | "total">[]>`
+          SELECT "ventaId", "total"::float8, ("detalle"->>'contado')::boolean AS contado,
+                 "detalle"->>'pausaFacturacion' AS "pausaFacturacion"
+          FROM "VentaFiscal" WHERE "registroId" = ${id} AND "ventaId" = ${existente.ventaIdRelacionada}
+        `)[0]
+      : null;
+    if (registroConvertido && !fiscal) {
+      return NextResponse.json({ error: "El registro histórico es de solo lectura." }, { status: 409 });
+    }
+    const motivo = fiscal && motivoPausaVenta(fiscal, existente.plataformaCredito);
+    if (numeroFactura && motivo) {
+      return NextResponse.json({ error: "Factura en pausa. " + motivo + "." }, { status: 409 });
+    }
+    const protegido = { id, updatedAt: existente.updatedAt, numeroFactura: null, siigoInvoiceId: null, siigoCreditNoteId: null };
+
     if (modo === "ELIMINAR") {
       if (esRolAuditor(access.session.rolNombre)) {
         return NextResponse.json(
@@ -306,23 +356,8 @@ export async function PATCH(req: Request) {
         );
       }
 
-      const puedeEliminarSoloDelPanel =
-        registroConvertido &&
-        Boolean(existente.siigoCreditNoteId) &&
-        !existente.siigoInvoiceId;
-
-      if (registroConvertido && !puedeEliminarSoloDelPanel) {
-        return NextResponse.json(
-          {
-            error:
-              "Este registro ya fue convertido en venta. Elimina la venta para generar la nota credito cuando corresponda.",
-          },
-          { status: 400 }
-        );
-      }
-
       await prisma.registroVendedorVenta.update({
-        where: { id },
+        where: protegido,
         data: {
           eliminadoEn: new Date(),
           eliminadoPor: access.session.perfilNombre ?? access.session.nombre,
@@ -331,119 +366,7 @@ export async function PATCH(req: Request) {
 
       return NextResponse.json({
         ok: true,
-        mensaje: puedeEliminarSoloDelPanel
-          ? "Registro quitado del panel sin afectar la venta"
-          : "Registro eliminado correctamente",
-      });
-    }
-
-    if (modo === "LIBERAR_SIIGO" || modo === "QUITAR_FACTURA_BORRADA") {
-      const puedeLiberar =
-        esRolAdministrativo(access.session.rolNombre) ||
-        esPerfilAdministrativo(access.session.perfilTipo);
-
-      if (!puedeLiberar) {
-        return NextResponse.json(
-          {
-            error:
-              "Solo un administrador puede liberar una factura Siigo borrada",
-          },
-          { status: 403 }
-        );
-      }
-
-      if (!registroConvertido) {
-        return NextResponse.json(
-          {
-            error:
-              "Solo se puede liberar Siigo en registros convertidos en venta",
-          },
-          { status: 400 }
-        );
-      }
-
-      if (!existente.siigoInvoiceId) {
-        return NextResponse.json(
-          { error: "Este registro no tiene factura Siigo para liberar" },
-          { status: 400 }
-        );
-      }
-
-      if (existente.siigoCreditNoteId) {
-        return NextResponse.json(
-          {
-            error:
-              "Este registro ya tiene nota credito en Siigo y no se puede liberar",
-          },
-          { status: 400 }
-        );
-      }
-
-      const actualizado = await prisma.registroVendedorVenta.update({
-        where: { id },
-        data: {
-          numeroFactura: null,
-          estadoFacturacion: "PENDIENTE",
-          siigoInvoiceId: null,
-          siigoInvoiceName: null,
-          siigoInvoiceStatus: null,
-          siigoInvoiceUrl: null,
-          siigoInvoiceError: null,
-          siigoInvoiceCreatedAt: null,
-          siigoInvoiceAttempt: {
-            increment: 1,
-          },
-          siigoCreditNoteError: null,
-        },
-        select: {
-          id: true,
-          createdAt: true,
-          puntoVenta: true,
-          clienteNombre: true,
-          tipoDocumento: true,
-          documentoNumero: true,
-          correo: true,
-          whatsapp: true,
-          direccion: true,
-          barrio: true,
-          plataformaCredito: true,
-          creditoAutorizado: true,
-          cuotaInicial: true,
-          medioPago1Tipo: true,
-          medioPago1Valor: true,
-          medioPago2Tipo: true,
-          medioPago2Valor: true,
-          referenciaEquipo: true,
-          serialImei: true,
-          tipoEquipo: true,
-          tipoProducto: true,
-          jaladorNombre: true,
-          numeroFactura: true,
-          estadoFacturacion: true,
-          siigoInvoiceId: true,
-          siigoInvoiceName: true,
-          siigoInvoiceStatus: true,
-          siigoInvoiceUrl: true,
-          siigoInvoiceError: true,
-          siigoInvoiceCreatedAt: true,
-          siigoInvoiceAttempt: true,
-          siigoOmitidaPorPausa: true,
-          siigoCreditNoteId: true,
-          siigoCreditNoteName: true,
-          siigoCreditNoteStatus: true,
-          siigoCreditNoteUrl: true,
-          siigoCreditNoteError: true,
-          siigoCreditNoteCreatedAt: true,
-          estadoVentaRegistro: true,
-          ventaIdRelacionada: true,
-          financierasDetalle: true,
-        },
-      });
-
-      return NextResponse.json({
-        ok: true,
-        mensaje: "Factura borrada quitada de Conectamos",
-        registro: serializarRegistro(actualizado),
+        mensaje: "Registro eliminado correctamente",
       });
     }
 
@@ -586,63 +509,67 @@ export async function PATCH(req: Request) {
       }
 
       if (registroConvertido) {
-        const actualizado = await prisma.registroVendedorVenta.update({
-          where: { id },
-          data: {
-            tipoDocumento,
-            documentoNumero,
-            clienteNombre,
-            correo,
-            whatsapp,
-            direccion,
-            barrio,
-            numeroFactura: numeroFactura ?? null,
-            estadoFacturacion,
-            siigoInvoiceError: numeroFactura ? null : undefined,
-            siigoCreditNoteError: numeroFactura ? null : undefined,
-          },
-          select: {
-            id: true,
-            createdAt: true,
-            puntoVenta: true,
-            clienteNombre: true,
-            tipoDocumento: true,
-            documentoNumero: true,
-            correo: true,
-            whatsapp: true,
-            direccion: true,
-            barrio: true,
-            plataformaCredito: true,
-            creditoAutorizado: true,
-            cuotaInicial: true,
-            medioPago1Tipo: true,
-            medioPago1Valor: true,
-            medioPago2Tipo: true,
-            medioPago2Valor: true,
-            referenciaEquipo: true,
-            serialImei: true,
-            tipoEquipo: true,
-            tipoProducto: true,
-            jaladorNombre: true,
-            numeroFactura: true,
-            estadoFacturacion: true,
-            siigoInvoiceId: true,
-            siigoInvoiceName: true,
-            siigoInvoiceStatus: true,
-            siigoInvoiceUrl: true,
-            siigoInvoiceError: true,
-            siigoInvoiceCreatedAt: true,
-            siigoOmitidaPorPausa: true,
-            siigoCreditNoteId: true,
-            siigoCreditNoteName: true,
-            siigoCreditNoteStatus: true,
-            siigoCreditNoteUrl: true,
-            siigoCreditNoteError: true,
-            siigoCreditNoteCreatedAt: true,
-            estadoVentaRegistro: true,
-            ventaIdRelacionada: true,
-            financierasDetalle: true,
-          },
+        if (numeroFactura || estadoFacturacion !== "PENDIENTE") {
+          return NextResponse.json({ error: "Este formulario solo permite corregir datos de cliente." }, { status: 409 });
+        }
+        const actualizado = await prisma.$transaction(async tx => {
+          const registro = await tx.registroVendedorVenta.update({
+            where: protegido,
+            data: {
+              tipoDocumento,
+              documentoNumero,
+              clienteNombre,
+              correo,
+              whatsapp,
+              direccion,
+              barrio,
+            },
+            select: {
+              id: true,
+              createdAt: true,
+              puntoVenta: true,
+              clienteNombre: true,
+              tipoDocumento: true,
+              documentoNumero: true,
+              correo: true,
+              whatsapp: true,
+              direccion: true,
+              barrio: true,
+              plataformaCredito: true,
+              creditoAutorizado: true,
+              cuotaInicial: true,
+              medioPago1Tipo: true,
+              medioPago1Valor: true,
+              medioPago2Tipo: true,
+              medioPago2Valor: true,
+              referenciaEquipo: true,
+              serialImei: true,
+              tipoEquipo: true,
+              tipoProducto: true,
+              jaladorNombre: true,
+              numeroFactura: true,
+              estadoFacturacion: true,
+              siigoInvoiceId: true,
+              siigoInvoiceName: true,
+              siigoInvoiceStatus: true,
+              siigoInvoiceUrl: true,
+              siigoInvoiceError: true,
+              siigoInvoiceCreatedAt: true,
+              siigoOmitidaPorPausa: true,
+              siigoCreditNoteId: true,
+              siigoCreditNoteName: true,
+              siigoCreditNoteStatus: true,
+              siigoCreditNoteUrl: true,
+              siigoCreditNoteError: true,
+              siigoCreditNoteCreatedAt: true,
+              estadoVentaRegistro: true,
+              ventaIdRelacionada: true,
+              financierasDetalle: true,
+            },
+          });
+          await auditarSiigo(tx, "CONECTAMOSFVV" + existente.ventaIdRelacionada, access.session.usuario,
+            "CORRECCION_CLIENTE", { registroId: id, origen: "facturador" });
+          return registro;
         });
 
         return NextResponse.json({
@@ -716,7 +643,7 @@ export async function PATCH(req: Request) {
       const segundaFinanciera = financierasActualizadas[1] ?? null;
 
       const actualizado = await prisma.registroVendedorVenta.update({
-        where: { id },
+        where: protegido,
         data: {
           tipoDocumento,
           documentoNumero,
@@ -792,55 +719,60 @@ export async function PATCH(req: Request) {
       });
     }
 
-    const actualizado = await prisma.registroVendedorVenta.update({
-      where: { id },
-      data: {
-        numeroFactura,
-        estadoFacturacion: "FACTURADO",
-        siigoInvoiceError: null,
-      },
-      select: {
-        id: true,
-        createdAt: true,
-        puntoVenta: true,
-        clienteNombre: true,
-        tipoDocumento: true,
-        documentoNumero: true,
-        correo: true,
-        whatsapp: true,
-        direccion: true,
-        barrio: true,
-        plataformaCredito: true,
-        creditoAutorizado: true,
-        cuotaInicial: true,
-        medioPago1Tipo: true,
-        medioPago1Valor: true,
-        medioPago2Tipo: true,
-        medioPago2Valor: true,
-        referenciaEquipo: true,
-        serialImei: true,
-        tipoEquipo: true,
-        tipoProducto: true,
-        jaladorNombre: true,
-        numeroFactura: true,
-        estadoFacturacion: true,
-        siigoInvoiceId: true,
-        siigoInvoiceName: true,
-        siigoInvoiceStatus: true,
-        siigoInvoiceUrl: true,
-        siigoInvoiceError: true,
-        siigoInvoiceCreatedAt: true,
-        siigoOmitidaPorPausa: true,
-        siigoCreditNoteId: true,
-        siigoCreditNoteName: true,
-        siigoCreditNoteStatus: true,
-        siigoCreditNoteUrl: true,
-        siigoCreditNoteError: true,
-        siigoCreditNoteCreatedAt: true,
-        estadoVentaRegistro: true,
-        ventaIdRelacionada: true,
-        financierasDetalle: true,
-      },
+    const actualizado = await prisma.$transaction(async (tx) => {
+      const registro = await tx.registroVendedorVenta.update({
+        where: protegido,
+        data: {
+          numeroFactura,
+          estadoFacturacion: "FACTURADO",
+          siigoInvoiceError: null,
+        },
+        select: {
+          id: true,
+          createdAt: true,
+          puntoVenta: true,
+          clienteNombre: true,
+          tipoDocumento: true,
+          documentoNumero: true,
+          correo: true,
+          whatsapp: true,
+          direccion: true,
+          barrio: true,
+          plataformaCredito: true,
+          creditoAutorizado: true,
+          cuotaInicial: true,
+          medioPago1Tipo: true,
+          medioPago1Valor: true,
+          medioPago2Tipo: true,
+          medioPago2Valor: true,
+          referenciaEquipo: true,
+          serialImei: true,
+          tipoEquipo: true,
+          tipoProducto: true,
+          jaladorNombre: true,
+          numeroFactura: true,
+          estadoFacturacion: true,
+          siigoInvoiceId: true,
+          siigoInvoiceName: true,
+          siigoInvoiceStatus: true,
+          siigoInvoiceUrl: true,
+          siigoInvoiceError: true,
+          siigoInvoiceCreatedAt: true,
+          siigoOmitidaPorPausa: true,
+          siigoCreditNoteId: true,
+          siigoCreditNoteName: true,
+          siigoCreditNoteStatus: true,
+          siigoCreditNoteUrl: true,
+          siigoCreditNoteError: true,
+          siigoCreditNoteCreatedAt: true,
+          estadoVentaRegistro: true,
+          ventaIdRelacionada: true,
+          financierasDetalle: true,
+        },
+      });
+      await auditarSiigo(tx, `CONECTAMOSFVV${existente.ventaIdRelacionada}`, access.session.usuario,
+        "FACTURA_MANUAL", { registroId: id, ventaId: existente.ventaIdRelacionada, numeroFactura });
+      return registro;
     });
 
     return NextResponse.json({

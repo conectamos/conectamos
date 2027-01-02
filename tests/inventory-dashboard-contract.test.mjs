@@ -58,6 +58,7 @@ const inventoryDebtParts = loadTypeScript("app/inventario/_components/inventory-
   "@/lib/monthly-reports-view": monthlyView, "@/lib/bodega-iphone-domain": iphoneDomain,
 });
 const inventoryParts = loadTypeScript("app/inventario/_components/inventory-dashboard-parts.tsx", {
+  "@/app/inventario/_components/detalle-compra": loadTypeScript("app/inventario/_components/detalle-compra.tsx"),
   react: childHooks, "next/link": linkComponent,
   "@/app/dashboard/_components/dashboard-icon": nullComponent,
   "@/lib/monthly-reports-view": monthlyView, "@/lib/prestamos": prestamos, "@/lib/inventory-debt-view": inventoryDebtView,
@@ -139,6 +140,7 @@ function pageProbe(initialState = {}, responses = {}, exportOptions = {}) {
   const Page = loadTypeScript(path, {
     react: hooks, "next/link": linkComponent,
     "@/lib/prestamos": prestamos, "@/lib/sedes": sedes, "@/lib/product-types": productTypes,
+    "@/lib/iva": loadTypeScript("lib/iva.ts"),
     "@/lib/access-control": access,
     "@/lib/use-live-refresh": { useLiveRefresh: (_callback, options) => { calls.push({ name: "refresh", options }); } },
     "@/app/dashboard/_components/operations-dashboard": { DashboardSidebar: () => null },
@@ -755,6 +757,25 @@ test("un conflicto de solicitud entre sedes conserva la selección y bloquea el 
   assert.equal(probe.state.items[0].estadoFinanciero, "DEUDA");
 });
 
+test("Costo muestra el IVA sin abrir la fila y distingue una compra sin IVA del histórico sin soporte", { skip: baselineMode }, () => {
+  function costo(compra) {
+    const row = inventoryParts.InventoryRow({
+      item: { ...items[0], costo: 1190000, compra }, selected: false, expanded: false, destino: "—",
+      actions: [], onSelect() {}, onToggle() {},
+    });
+    return elements(row).find(node => node?.type === "td" && node.props["data-label"] === "Costo");
+  }
+  const compra = { fechaAdquisicion: "2026-12-30", tratamiento: "GRAVADA", soporte: "QA-17", total: 1190000,
+    base: 1000000, ivaProveedor: 190000, ivaDescontable: 100000, costoContable: 1090000 };
+  const celda = costo(compra);
+  const visible = item => textOf(elements(item).find(n => n?.type === "summary")).replace(/\s+/g, " ");
+  assert.match(visible(celda), /^IVA \$ 190\.000$/);
+  assert.match(textOf(celda), /Costo contable.*1\.090\.000/);
+  assert.match(visible(costo({ ...compra, tratamiento: "EXCLUIDA", ivaProveedor: 0, ivaDescontable: 0,
+    base: 1190000, costoContable: 1190000 })), /^Sin IVA \$ 0$/);
+  assert.match(textOf(costo(null)), /IVA sin información/);
+});
+
 test("fila real conserva IMEI textual, datos adicionales, factura, destino y callbacks de operación", { skip: baselineMode }, () => {
   const fixture = { ...items[0], costo: -87_007_927.5, facturaStand: { id: 20, estado: "ERROR", nombre: "FV20", url: "https://qa.test/fv20", error: "Error de factura existente" } };
   const invoked = [];
@@ -1053,6 +1074,20 @@ test("acciones individuales respetan estado, proveedor, origen y rol; sólo ADMI
   }
 });
 
+test("stand protege el lote completo y permite consultar sin reemitir", {skip: baselineMode}, async () => {
+  const sede = { id: 2, nombre: "STAND QA", soloInventarioPorCobrar: true };
+  const stock = items.slice(0, 2).map((item, i) => ({...item, sede, sedeId: 2, costo: 1000000 + i / 100}));
+  const probe = pageProbe({ items: stock, idsSeleccionados: [10, 9] });
+  await probe.view.emitirFacturaStand();
+  assert.match(probe.state.mensaje, /en pausa/);
+  assert.ok(!probe.calls.some(c => c.name === "fetch"));
+  const lote = {...stock[0], facturaStand: {id: 9, estado: "PENDIENTE_DIAN"}};
+  const accion = probe.view.accionesEquipo(lote).find(a => a.key === "consultar-factura");
+  accion.onClick();
+  const request = probe.calls.find(c => c.name === "fetch");
+  assert.deepEqual(JSON.parse(request.options.body), {modo: "CONSULTAR_ESTADO", loteId: 9});
+});
+
 test("factura stand conserva exclusión de equipos ya facturados, total y validación de una sola sede", () => {
   const stand = { id: 2, nombre: "STAND QA", soloInventarioPorCobrar: true };
   const stock = items.slice(0, 3).map((item, index) => ({ ...item, sedeId: 2, sede: stand, facturaStand: index === 2 ? { id: 9, estado: "EMITIDA", nombre: "FV9", url: "https://qa.test/fv9", error: null } : null }));
@@ -1139,6 +1174,9 @@ function apiProbe(user, options = {}) {
     "@/lib/access-control": access, "@/lib/prestamos": prestamos, "@/lib/sedes": sedes, "@/lib/product-types": productTypes,
     "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: record("ensure-schema", undefined) }, "@/lib/siigo": {},
     "@/lib/inventory-intake-registration": {},
+    "@/lib/siigo-fiscal": {},
+    "@/lib/iva": loadTypeScript("lib/iva.ts"),
+    "@/lib/iva-compras": { comprasPorEquipo: async () => options.compras ?? new Map() },
     "@/lib/bodega-iphone-logistica": { procesarPrestamoIphone: async () => null, NOMBRE_BODEGA_IPHONE: "BODEGA IPHONE" },
     "@/lib/bodega-iphone-data": { obtenerTrasladoIphonePorInventario: async () => null, obtenerTrasladosIphone: async () => [] },
     "@/lib/inventario-pagos-proveedor": {
@@ -1220,8 +1258,20 @@ test("cambiar estado protege sede y transiciones exactas, y conserva actualizaci
   }
 });
 
+test("una compra con soporte conserva el costo y exige un ajuste para darla de baja", async () => {
+  const probe = apiProbe(session, { list: [items[0]], compras: new Map([[items[0].id, { soporte: "FV-101" }]]) });
+  const baja = await probe.endpoints["app/api/inventario/eliminar/route.ts"].POST(request("api/inventario/eliminar", { ids: [items[0].id] }));
+  assert.equal(baja.status, 400);
+  assert.match((await baja.json()).error, /ajuste documentado/);
+  const editar = await probe.endpoints["app/api/inventario/actualizar/route.ts"].POST(request("api/inventario/actualizar", {
+    ...items[0], costo: 90000, estadoFinanciero: "PAGO",
+  }));
+  assert.equal(editar.status, 409);
+  assert.equal(probe.calls.some(call => ["transaction", "update", "tx-delete"].includes(call.name)), false);
+});
+
 test("editar conserva ADMIN/AUDITOR y bloqueos vendidos/préstamo; eliminar parcial sóloADMIN omite comerciales pendientes", async () => {
-  const body = { id: 10, referencia: "Equipo 10", tipoProducto: "TELEFONIA", costo: 120.5, distribuidor: "Proveedor QA", estadoFinanciero: "PAGO", deboA: "deuda vieja" };
+  const body = { id: 10, referencia: "Equipo 10", tipoProducto: "TELEFONIA", costo: items[0].costo, distribuidor: "Proveedor QA", estadoFinanciero: "PAGO", deboA: "deuda vieja" };
   for (const rolNombre of ["ADMIN", "AUDITOR", "SUPERVISOR"]) {
     const probe = apiProbe({ ...session, rolNombre });
     const result = await probe.endpoints["app/api/inventario/actualizar/route.ts"].POST(request("api/inventario/actualizar", body));

@@ -111,6 +111,11 @@ function probePage(session, failures = []) {
     "@/lib/ventas-utils": utils,
     "@/lib/dashboard-commercial-summary": { getMonthlyCommercialSummary: record("commercial", (args) => comercialFixture(args.period)) },
     "@/lib/dashboard-financial-summary": { getDashboardCashSummary: record("financial", financialFixture) },
+    "@/lib/iva-dashboard": {
+      consultarBolsaIva: (_user, periodo, sedeId) => record("bolsaIva", {
+        mes: "19000.00", acumulado: "57000.00", primerDocumento: "10/08/2026",
+      })({ period: periodo.key, sedeId }),
+    },
     "@/lib/dashboard-overview": { getDashboardOperationalSummary: record("operational", operationalFixture) },
     "@/lib/vendor-welcome-message": { getVendorWelcomeMessage: record("welcome", "Mensaje real") },
     "@/lib/vendor-earnings": {
@@ -254,6 +259,22 @@ test("CIERRE queda fuera del menú y del catálogo de supervisores, incluso con 
       }
     }
     assert.ok(navigation.catalog.some(item => item.href === "/caja/cierre-dia"), "Conserva el cierre de caja independiente");
+  }
+});
+
+test("IVA y utilidad se ofrece una vez por menú a administración y auditoría sin un perfil restringido", async () => {
+  for (const [rolNombre, perfilTipo, permitido] of [
+    ["ADMIN", "ADMINISTRADOR", true], ["AUDITOR", "AUDITOR", true],
+    ["ADMIN", "SUPERVISOR_TIENDA", false], ["AUDITOR", "SUPERVISOR_TIENDA", false],
+    ["CAJA", "OPERATIVO", false],
+  ]) {
+    const result = await runPage({ ...baseSession, rolNombre, perfilTipo });
+    const navigation = operationsNavigation(result.props);
+    assert.equal(Boolean(getCall(result, "bolsaIva")), permitido);
+    assert.equal(result.props.bolsaIva?.mes, permitido ? "19000.00" : undefined);
+    for (const links of [navigation.sidebar, navigation.catalog]) {
+      assert.equal(links.filter(item => item.href === "/dashboard/iva").length, Number(permitido));
+    }
   }
 });
 

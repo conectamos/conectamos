@@ -26,7 +26,7 @@ const supervisor = { id: 2, usuario: "supervisor-qa", rolNombre: "SUPERVISOR", p
 const supervisorProfile = { ...supervisor, rolNombre: "ADMIN", perfilTipo: "SUPERVISOR_TIENDA" };
 const auditor = { ...admin, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" };
 const bodega = { ...admin, rolNombre: "BODEGA", perfilTipo: "BODEGA" };
-const equipment = {
+const equipment = { compra: { fechaAdquisicion: "2026-10-31", tratamiento: "EXCLUIDA", ivaProveedor: "0", ivaDescontable: "0", soporte: "CC-1022" },
   imeis: ["001234567890123"], referencia: "TECNO QA", tipoProducto: "TELEFONIA",
   costo: 350000, distribuidor: "QA", numeroFactura: "QA-123", estadoFinanciero: "PAGO",
 };
@@ -67,7 +67,7 @@ function harness({ user, value, beforeRegister = () => {}, failSettingsRead = fa
   });
   const captureStock = destination => async ({ data }) => {
     state.stock.push(...data.map(item => ({ destination, ...item })));
-    return { count: data.length };
+    return data.map(({ imei }, i) => ({ id: i + 1, imei }));
   };
   const tx = {
     $queryRaw: async (query, key) => {
@@ -77,8 +77,8 @@ function harness({ user, value, beforeRegister = () => {}, failSettingsRead = fa
       return db.$queryRaw(query, key);
     },
     sede: db.sede,
-    inventarioPrincipal: { createMany: captureStock("PRINCIPAL") },
-    inventarioSede: { createMany: captureStock("SEDE"), findFirst: async () => state.stock.at(-1) },
+    inventarioPrincipal: { createManyAndReturn: captureStock("PRINCIPAL") },
+    inventarioSede: { createManyAndReturn: captureStock("SEDE"), findFirst: async () => state.stock.at(-1) },
     movimientoInventario: {
       createMany: async ({ data }) => { state.movements.push(...data); return { count: data.length }; },
     },
@@ -92,6 +92,7 @@ function harness({ user, value, beforeRegister = () => {}, failSettingsRead = fa
     "@/lib/product-types": productTypes,
     "@/lib/active-operational-entities": operationalEntities,
     "@/lib/inventory-imeis": imeis,
+    "@/lib/iva-compras": { ...load("lib/iva-compras.ts"), registrarCompras: async () => {} },
     "@/lib/inventory-intake-registration": {
       ...registration,
       registrarCargaInventarioUnaVez: async ({ registrar }) => {

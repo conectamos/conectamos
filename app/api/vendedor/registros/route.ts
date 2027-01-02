@@ -586,7 +586,7 @@ function validarPayload(
       return { error: "Registra el valor del segundo ingreso contado" };
     }
     if (!facturaFotoDataUrl) {
-      return { error: "Debes adjuntar la foto de la factura" };
+      return { error: "Adjunta el soporte de la venta de contado" };
     }
 
     return {
@@ -700,6 +700,9 @@ function validarPayload(
     };
   }
 
+  if (financierasDetalleResult.data.slice(2).some(item => monedaMayorQueCero(item.cuotaInicial))) {
+    return { error: "Solo las dos primeras financieras admiten inicial. Revisa los cobros antes de continuar." };
+  }
   const primeraFinanciera = financierasDetalleResult.data[0];
   const segundaFinanciera = financierasDetalleResult.data[1] ?? null;
   const divideInicial =
@@ -1463,6 +1466,11 @@ export async function PATCH(req: Request) {
         serialImei: true,
         estadoVentaRegistro: true,
         ventaIdRelacionada: true,
+        siigoInvoiceAttempt: true,
+        siigoInvoiceId: true,
+        siigoCreditNoteId: true,
+        numeroFactura: true,
+        updatedAt: true,
       },
     });
 
@@ -1478,6 +1486,10 @@ export async function PATCH(req: Request) {
       String(existente.estadoVentaRegistro || "").trim().toUpperCase() ===
         "CONVERTIDO_EN_VENTA";
 
+    if (existente.siigoInvoiceAttempt || existente.siigoInvoiceId || existente.siigoCreditNoteId || existente.numeroFactura) {
+      return NextResponse.json({ error: "El registro ya tiene un documento o intento de emisión y es de solo lectura." }, { status: 409 });
+    }
+    const protegido = { id, updatedAt: existente.updatedAt, eliminadoEn: null, ventaIdRelacionada: existente.ventaIdRelacionada };
     if (modo === "ELIMINAR") {
       if (registroConvertido) {
         return NextResponse.json(
@@ -1500,7 +1512,7 @@ export async function PATCH(req: Request) {
       }
 
       await prisma.registroVendedorVenta.update({
-        where: { id },
+        where: protegido,
         data: {
           eliminadoEn: new Date(),
           eliminadoPor:
@@ -1547,11 +1559,24 @@ export async function PATCH(req: Request) {
         return responderRegistroDuplicado(registroDuplicado);
       }
 
-      const actualizado = await prisma.registroVendedorVenta.update({
-        where: { id },
-        data: payloadBasico.data,
-        select: REGISTRO_DETALLE_SELECT,
+      const actualizado = await prisma.$transaction(async tx => {
+        const [fiscal] = await tx.$queryRaw<{ ventaId: number }[]>`
+          SELECT "ventaId" FROM "VentaFiscal" WHERE "registroId" = ${id} AND "ventaId" = ${existente.ventaIdRelacionada}
+        `;
+        if (!fiscal) return null;
+        const registro = await tx.registroVendedorVenta.update({
+          where: protegido,
+          data: payloadBasico.data,
+          select: REGISTRO_DETALLE_SELECT,
+        });
+        await tx.$executeRaw`
+          INSERT INTO "SiigoEventoFiscal" ("clave","autor","accion","detalle")
+          VALUES (${"CONECTAMOSFVV" + fiscal.ventaId}, ${access.session.usuario}, 'CORRECCION_CLIENTE',
+            jsonb_build_object('registroId', ${id}::int, 'origen', 'vendedor'))
+        `;
+        return registro;
       });
+      if (!actualizado) return NextResponse.json({ error: "El registro histórico es de solo lectura." }, { status: 409 });
 
       return NextResponse.json({
         ok: true,
@@ -1644,7 +1669,7 @@ export async function PATCH(req: Request) {
     }
 
     const actualizado = await prisma.registroVendedorVenta.update({
-      where: { id },
+      where: protegido,
       data: {
         sedeId: sedeRegistro.id,
         ...payload.data,

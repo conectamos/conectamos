@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import ts from 'typescript';
+import { configuracion, perfiles } from './iva-sedes-local.mjs';
 
 const jsx = createRequire(import.meta.url)('react/jsx-runtime');
 function load(path, imports) {
@@ -57,6 +58,7 @@ function probe({ user = administrator, target = 2, fetchImpl = async () => respo
     '@/app/dashboard/_components/dashboard-icon': { __esModule: true, default: () => null },
     '@/app/ventas/_components/sales-dashboard-parts': { SalesProfile: () => null },
     '@/lib/access-control': access,
+    '@/lib/iva': load('lib/iva.ts', {}),
     '@/lib/admin-entity-removal-access': removalAccess,
     '@/app/_components/admin-delete-dialog': { __esModule: true, default: props => jsx.jsx('qa-delete-dialog', withoutKey(props)) },
     './inventory-intake-setting': { __esModule: true, default: () => null },
@@ -75,6 +77,90 @@ function probe({ user = administrator, target = 2, fetchImpl = async () => respo
   };
   ui.render(); return ui;
 }
+
+function sedesSiigo(fetchImpl) {
+  const ui = probe({ fetchImpl });
+  ui.state.sedes = perfiles.map((p, i) => ({
+    ...configuracion(p), activa: true, soloInventarioPorCobrar: p.lote,
+    siigoItemCode: i === 0 ? '001' : i === 7 ? null : '002',
+  }));
+  // Un cambio local de otra sección no debe guardarse ni perderse al confirmar el producto.
+  Object.assign(ui.state.ediciones[2], { clave: 'ejemplo-local', siigoItemCode: '002', siigoMailSend: false });
+  ui.state.catalogosSiigo = { products: { results: [
+    { code: '002', name: 'EXENTO' }, { code: '001', active: true }, { code: '0001' },
+  ] } };
+  ui.state.search = 'MOVIL SOLUTIONS';
+  return ui;
+}
+
+test('Siigo · autocompletar aplica 001 en las 15 sedes aunque haya filtros y solo guarda el producto', async () => {
+  const pending = deferred();
+  const ui = sedesSiigo(() => pending.promise);
+  const antes = structuredClone(ui.state.sedes);
+  const editada = structuredClone(ui.state.ediciones[2]);
+  const completar = button(ui.render(), 'Autocompletar');
+  assert.equal(completar.props['aria-describedby'], 'producto-siigo');
+  completar.props.onClick();
+  assert.equal(ui.calls.length, 0);
+  assert.deepEqual(ui.state.sedes, antes);
+  assert.equal(Object.keys(ui.state.ediciones).length, 15);
+  for (const sede of antes) {
+    const borrador = ui.state.ediciones[sede.id];
+    assert.equal(borrador.siigoItemCode, '001');
+    if (sede.id === 2) continue;
+    for (const campo of ['siigoInvoiceDocumentId', 'siigoPaymentTypeId', 'siigoPaymentDueDays', 'siigoCostCenterId', 'siigoSellerId']) {
+      assert.equal(borrador[campo], String(sede[campo]));
+    }
+    assert.equal(borrador.siigoMailSend, false);
+  }
+  const guardar = button(ui.render(), 'Guardar Siigo sugerido');
+  guardar.props.onClick();
+  guardar.props.onClick();
+  assert.equal(ui.calls.length, 1);
+  assert.equal(ui.calls[0].url, '/api/sedes/admin');
+  assert.equal(ui.calls[0].options.method, 'PATCH');
+  assert.deepEqual(ui.calls[0].body, {
+    accion: 'autocompletarProductoSiigo',
+    sedes: antes.map(({ id, siigoItemCode }) => ({ id, siigoItemCode })),
+  });
+  assert.equal(button(ui.render(), 'Autocompletar').props.disabled, true);
+  pending.resolve(response({ ok: true, siigoItemCode: '001', actualizadas: 14 }));
+  await settle();
+  assert.deepEqual(ui.state.sedes, antes.map(sede => ({ ...sede, siigoItemCode: '001' })));
+  assert.deepEqual(ui.state.ediciones[2], { ...editada, siigoItemCode: '001' });
+  assert.match(ui.state.mensaje, /001 confirmado en 15 sedes/);
+});
+
+test('Siigo · catálogo paginado sin 001 no selecciona un exento y un 001 inactivo bloquea la acción', () => {
+  const ui = sedesSiigo();
+  ui.state.catalogosSiigo.products = [{ code: '002', name: 'EXENTO' }];
+  button(ui.render(), 'Autocompletar').props.onClick();
+  assert.ok(perfiles.every(p => ui.state.ediciones[p.id].siigoItemCode === '001'));
+  ui.state.catalogosSiigo.products.push({ code: '001', active: false });
+  const tree = ui.render();
+  for (const label of ['Autocompletar', 'Guardar Siigo sugerido']) {
+    const action = button(tree, label);
+    assert.equal(action.props.disabled, true);
+    action.props.onClick();
+  }
+  const aviso = elements(tree).find(node => node.props?.id === 'producto-siigo');
+  assert.equal(aviso.props.role, 'alert');
+  assert.match(textOf(aviso), /001\s+está inactivo/);
+  assert.equal(ui.calls.length, 0);
+});
+
+test('Siigo · cambio simultáneo conserva el listado y las ediciones sin confirmar el guardado', async () => {
+  const ui = sedesSiigo(async () => response({ error: 'Cambió la lista de sedes' }, 409));
+  const antes = structuredClone(ui.state.sedes);
+  const previas = structuredClone(ui.state.ediciones);
+  button(ui.render(), 'Guardar Siigo sugerido').props.onClick();
+  await settle();
+  assert.deepEqual(ui.state.sedes, antes);
+  assert.deepEqual(ui.state.ediciones, previas);
+  assert.match(ui.state.catalogosSiigoError, /Cambió la lista/);
+  assert.equal(ui.state.guardandoSiigoMasivo, false);
+  assert.equal(ui.state.mensaje, '');
+});
 
 test('sedes UI: administración y auditoría pueden editar la invitación de una sede activa', () => {
   for (const user of [

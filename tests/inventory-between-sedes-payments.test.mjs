@@ -44,6 +44,7 @@ function fixture({ items = [destino, origen], loans = [prestamo], session = admi
         .map((row) => [row.deboA, { id: 999, nombre: row.deboA }])),
     },
     "@/lib/inventory-intake-registration": {},
+      "@/lib/iva-compras": { comprasPorEquipo: async () => new Map() },
     "@/lib/inventory-intake-access": {},
     "@/lib/inventory-intake-policy": {},
     "@/lib/inventario-pagos-proveedor": {

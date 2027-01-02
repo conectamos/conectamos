@@ -9,12 +9,16 @@ import {
 } from "@/app/dashboard/_components/operations-dashboard";
 import DashboardIcon from "@/app/dashboard/_components/dashboard-icon";
 import { SalesProfile } from "@/app/ventas/_components/sales-dashboard-parts";
-import { esPerfilAdministrativo, esRolAdministrativo, puedeAccederPanelVendedor } from "@/lib/access-control";
+import { esAdministradorCentral, esPerfilAdministrativo, esRolAdministrativo, puedeAccederPanelVendedor } from "@/lib/access-control";
 import styles from "./sale-review.module.css";
 import {
-  calcularValorNetoFinanciera,
+  construirDetalleFinancieras,
+  totalFinancierasBrutas,
+  totalFinancierasNetas as sumarFinancierasNetas,
   type CatalogoFinanciera,
 } from "@/lib/ventas-financieras";
+import { liquidarVenta, netoVoucher, type ReglaIva } from "@/lib/iva";
+
 const SERVICIOS = [
   "CONTADO",
   "FINANCIERA",
@@ -26,6 +30,9 @@ type EquipoInfo = {
   referencia: string;
   color: string | null;
   costo: number;
+  costoContable: number;
+  regla: ReglaIva | null;
+  reglaServicio: ReglaIva | null;
   mensaje?: string;
   origen?: string;
   sedeNombre?: string | null;
@@ -221,13 +228,15 @@ function normalizarRegistroVenta(value: unknown): RegistroVentaRelacionado | nul
 }
 
 function netoIngreso(valor: number, tipo: string) {
-  return tipo.toUpperCase() === "VOUCHER" ? valor * 0.95 : valor;
+  if (tipo.toUpperCase() !== "VOUCHER") return valor;
+  // Durante la escritura, la proyección fiscal presenta el error de importe.
+  try { return netoVoucher(valor); } catch { return 0; }
 }
 
 function cajaIngreso(valor: number, tipo: string) {
   const t = tipo.toUpperCase();
   if (t === "TRANSFERENCIA") return 0;
-  if (t === "VOUCHER") return valor * 0.95;
+  if (t === "VOUCHER") return netoIngreso(valor, t);
   return valor;
 }
 
@@ -339,6 +348,10 @@ export default function NuevaVentaPage() {
   const [referencia, setReferencia] = useState("");
   const [color, setColor] = useState("");
   const [costoEquipo, setCostoEquipo] = useState(0);
+  const [precioManual, setPrecioManual] = useState<string | null>(null);
+  const [descuento, setDescuento] = useState("");
+  const [valorServicio, setValorServicio] = useState("");
+  const [detalleServicio, setDetalleServicio] = useState("");
 
   const [ingreso1Base, setIngreso1Base] = useState("");
   const [ingreso2Base, setIngreso2Base] = useState("");
@@ -606,35 +619,29 @@ export default function NuevaVentaPage() {
     [ingreso1Base, ingreso2Base, tipoIngreso1, tipoIngreso2, usarIngreso2]
   );
 
-  const totalFinancierasNetas = useMemo(() => {
-    if (!mostrarFinancieras) return 0;
-    return finanzas.reduce(
-      (acc, f) =>
-        acc +
-        calcularValorNetoFinanciera(
-          f.nombre,
-          Number(f.valor || 0),
-          financierasCatalogo
-        ),
-      0
-    );
-  }, [finanzas, financierasCatalogo, mostrarFinancieras]);
-
-  const utilidad = useMemo(() => {
-    return (
-      totalIngresosNetos +
-      totalFinancierasNetas -
-      Number(costoEquipo || 0) -
-      Number(comision || 0) -
-      Number(salida || 0)
-    );
-  }, [
-    totalIngresosNetos,
-    totalFinancierasNetas,
-    costoEquipo,
-    comision,
-    salida,
-  ]);
+  const creditos = construirDetalleFinancieras(mostrarFinancieras ? finanzas : [], financierasCatalogo);
+  const totalFinancierasNetas = sumarFinancierasNetas(creditos);
+  const pagos = [
+    { tipo: tipoIngreso1, valor: Number(ingreso1Base || 0) },
+    { tipo: tipoIngreso2, valor: usarIngreso2 ? Number(ingreso2Base || 0) : 0 },
+  ];
+  const totalMedios = Math.round((pagos[0].valor + pagos[1].valor + totalFinancierasBrutas(creditos)) * 100) / 100;
+  const precioFinal = precioManual ?? String(totalMedios || "");
+  const costoContable = equipoConsultado?.costoContable ?? costoEquipo;
+  const proyeccion = (() => {
+    if (!equipoConsultado?.regla)
+      return { error: "No hay una regla vigente para este producto. Consulta con administración." };
+    try {
+      return { fiscal: liquidarVenta({
+        descripcion, precioFinal: Number(precioFinal), descuento: Number(descuento),
+        servicio: Number(valorServicio), detalleServicio, costoBruto: costoEquipo, costoContable,
+        pagos, financieras: creditos, comision: Number(comision), salida: Number(salida),
+      }, equipoConsultado.regla, equipoConsultado.reglaServicio) };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : "Revisa el precio final." };
+    }
+  })();
+  const utilidad = proyeccion.fiscal?.utilidad ?? null;
 
   const cajaOficina = useMemo(() => {
     return totalIngresosCaja - Number(comision || 0) - Number(salida || 0);
@@ -826,6 +833,11 @@ export default function NuevaVentaPage() {
           registroVendedorId: registroVendedor?.id ?? null,
           registroRevision: registroVendedor?.updatedAt || undefined,
           costoEquipoEsperado: costoEquipo,
+          costoContableEsperado: costoContable,
+          precioFinal: Number(precioFinal),
+          reglaId: equipoConsultado?.regla?.id,
+          reglaServicioId: equipoConsultado?.reglaServicio?.id,
+          descuento: Number(descuento), valorServicio: Number(valorServicio), detalleServicio,
         }),
       });
 
@@ -841,7 +853,7 @@ export default function NuevaVentaPage() {
 
       guardadoRef.current = true;
       setGuardado(true);
-      setMensaje("Venta guardada correctamente");
+      setMensaje(data.mensaje || "Venta guardada correctamente");
     } catch {
       setMensaje("Error al guardar la venta");
     } finally {
@@ -902,7 +914,7 @@ export default function NuevaVentaPage() {
   const pagoConfirmado = ingreso1Valido && ingreso2Valido && !confirmacionesIngresoPendientes;
   const datosCompletos = Boolean(servicio && descripcion.trim() && jalador && cerrador && ajustesValidos && financierasValidas);
   const registroRecibido = Boolean(registroVendedor && (!esModoAprobacion || registroVendedor.id === Number(registroIdParam)));
-  const puedeGuardar = Boolean(sesionCargada && catalogoCargado && !cargandoRegistroInicial && !consultandoEquipo && !guardando && !guardado && !registroDesactualizado && equipoValidado && pagoConfirmado && datosCompletos && (!esModoAprobacion || registroRecibido));
+  const puedeGuardar = Boolean(sesionCargada && catalogoCargado && !cargandoRegistroInicial && !consultandoEquipo && !guardando && !guardado && !registroDesactualizado && equipoValidado && pagoConfirmado && datosCompletos && registroRecibido && proyeccion.fiscal);
   const motivoBloqueo = errorConfiguracion || (!sesionCargada || !catalogoCargado ? "Validando sesión y catálogo…" : cargandoRegistroInicial ? "Cargando el registro…" :
     registroDesactualizado ? "Actualiza el registro y revisa sus valores antes de aprobar." :
     esModoAprobacion && !registroRecibido ? "Se requiere un registro pendiente válido." :
@@ -910,7 +922,8 @@ export default function NuevaVentaPage() {
     !ingreso1Valido || !ingreso2Valido ? "Completa los valores y medios de pago de los ingresos." :
     confirmacionesIngresoPendientes ? "Confirma los ingresos recibidos en Ingresos y ajustes." :
     !financierasValidas ? "Revisa los valores y nombres de las financieras." :
-    !datosCompletos ? "Completa los datos comerciales y revisa los ajustes." : "");
+    !registroRecibido ? "Completa el registro del cliente antes de facturar." :
+    !datosCompletos ? "Completa los datos comerciales y revisa los ajustes." : proyeccion.error || "");
   const puedeEditarCliente = Boolean(!guardado && registroVendedor && sessionActual &&
     (sessionActual.perfilId || esAdminActual) && puedeAccederPanelVendedor(sessionActual.perfilTipo, sessionActual.rolNombre));
   const revelarAjustes = () => {
@@ -958,7 +971,7 @@ export default function NuevaVentaPage() {
             { label: "Utilidad", value: utilidad, icon: "cash", tone: styles.greenIcon },
             { label: "Ingresos netos", value: totalIngresosNetos, icon: "send", tone: styles.blueIcon },
             { label: "Financieras netas", value: totalFinancierasNetas, icon: "document", tone: styles.redIcon },
-          ] as const).map(item => <div className={styles.metric} key={item.label}><span className={`${styles.metricIcon} ${item.tone}`}><DashboardIcon name={item.icon} /></span><div><p>{item.label}</p><strong className={item.value < 0 ? styles.negative : undefined}>{formatoPesos(item.value)}</strong></div></div>)}
+          ] as const).map(item => <div className={styles.metric} key={item.label}><span className={`${styles.metricIcon} ${item.tone}`}><DashboardIcon name={item.icon} /></span><div><p>{item.label}</p><strong className={item.value != null && item.value < 0 ? styles.negative : undefined}>{item.value == null ? "—" : formatoPesos(item.value)}</strong></div></div>)}
         </section>
         {esModoAprobacion && <ol className={styles.progress} aria-label="Avance de aprobación">{estadoAvance.map((paso, index) => <li key={index} className={`${paso.completo ? styles.stepComplete : ""} ${index === pasoActual ? styles.stepCurrent : ""}`} aria-current={index === pasoActual ? "step" : undefined}><span className={styles.stepNumber}>{index + 1}</span><strong>{paso.label}</strong>{paso.completo && <svg viewBox="0 0 20 20" aria-label="Completado"><circle cx="10" cy="10" r="9" fill="currentColor" /><path d="m6 10 3 3 5-6" stroke="white" fill="none" strokeWidth="2" /></svg>}<span className={styles.stepLine} /></li>)}</ol>}
         {(cargandoRegistroInicial || consultandoEquipo) && <div className={styles.loading} role="status"><DashboardIcon name="refresh" />{cargandoRegistroInicial ? "Cargando registro y verificando equipo…" : "Verificando disponibilidad del equipo…"}</div>}
@@ -972,6 +985,7 @@ export default function NuevaVentaPage() {
                 <div className={styles.equipmentFields}>
                   <div className={styles.field}><label htmlFor="sale-imei">IMEI</label><input id="sale-imei" value={serial} inputMode="numeric" autoComplete="off" maxLength={15} readOnly={bloqueoRegistroAsesor} className={inputBaseClass(bloqueoRegistroAsesor)} aria-invalid={Boolean(serial && !/^\d{15}$/.test(serial))} onChange={event => {
                     const value = limpiarNumero(event.target.value).slice(0, 15);
+                    setPrecioManual(null); setDescuento(""); setValorServicio(""); setDetalleServicio("");
                     setSerial(value); setEquipoConsultado(null); ++consultaEquipoRef.current;
                     if (value.length === 15) void buscarIMEI(value);
                     else { setConsultandoEquipo(false); aplicarRegistroVendedor(null); setReferencia(""); setColor(""); setCostoEquipo(0); setDescripcion(""); }
@@ -986,9 +1000,59 @@ export default function NuevaVentaPage() {
               </section>
               <section className={styles.card} aria-labelledby="cliente-title">
                 <header className={styles.cardHeader}><span className={styles.sectionIcon}><DashboardIcon name="user" /></span><h2 id="cliente-title">Cliente</h2>{puedeEditarCliente && <Link href={`/vendedor/registros?editar=${registroVendedor?.id}`} className={styles.editButton}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L21 6l-5-5L3 14l1 6Z" /></svg>Editar</Link>}</header>
-                {registroVendedor ? <dl className={styles.clientFields}><div><dt>Nombre</dt><dd>{registroVendedor.clienteNombre || "Sin dato"}</dd></div><div><dt>Cédula{registroVendedor.tipoDocumento ? ` · ${registroVendedor.tipoDocumento}` : ""}</dt><dd>{registroVendedor.documentoNumero.replace(/[.\s]/g, "") || "Sin dato"}</dd></div><div><dt>Celular</dt><dd>{registroVendedor.telefono || registroVendedor.whatsapp || "Sin dato"}</dd></div><div><dt>Correo</dt><dd>{registroVendedor.correo || "Sin dato"}</dd></div>{registroVendedor.telefono && registroVendedor.whatsapp && registroVendedor.telefono !== registroVendedor.whatsapp && <div><dt>WhatsApp</dt><dd>{registroVendedor.whatsapp}</dd></div>}</dl> : <p className={styles.emptyClient}>{cargandoRegistroInicial ? "Cargando datos del cliente…" : "Los datos del cliente se muestran al consultar un registro."}</p>}
+                {registroVendedor ? <dl className={styles.clientFields}><div><dt>Nombre</dt><dd>{registroVendedor.clienteNombre || "Sin dato"}</dd></div><div><dt>Cédula{registroVendedor.tipoDocumento ? ` · ${registroVendedor.tipoDocumento}` : ""}</dt><dd>{registroVendedor.documentoNumero.replace(/[.\s]/g, "") || "Sin dato"}</dd></div><div><dt>Celular</dt><dd>{registroVendedor.telefono || registroVendedor.whatsapp || "Sin dato"}</dd></div><div><dt>Correo</dt><dd>{registroVendedor.correo || "Sin dato"}</dd></div>{registroVendedor.telefono && registroVendedor.whatsapp && registroVendedor.telefono !== registroVendedor.whatsapp && <div><dt>WhatsApp</dt><dd>{registroVendedor.whatsapp}</dd></div>}</dl> : <p className={styles.emptyClient}>{cargandoRegistroInicial ? "Cargando datos del cliente…" : equipoConsultado ? <Link className={styles.textButton} href="/vendedor/registros">Registrar cliente y datos de facturación</Link> : "Los datos del cliente se muestran al consultar un registro."}</p>}
               </section>
             </div>
+            {equipoValidado && <section className={styles.card} aria-labelledby="invoice-title">
+              <header className={styles.cardHeader}>
+                <span className={styles.sectionIcon}><DashboardIcon name="document" /></span>
+                <h2 id="invoice-title">Factura de venta</h2>
+              </header>
+              <div className={styles.taxFields}>
+                <div className={styles.field}>
+                  <label htmlFor="invoice-price">Precio final con IVA</label>
+                  <input id="invoice-price" inputMode="decimal" value={formatoPesos(precioFinal)}
+                    readOnly={bloqueoRegistroAsesor} aria-invalid={Boolean(proyeccion.error)}
+                    onChange={e => setPrecioManual(monedaEscrita(e.target.value))} />
+                  {precioManual !== null && <button type="button" className={styles.textButton}
+                    onClick={() => setPrecioManual(null)}>Usar total de los pagos</button>}
+                </div>
+                <div><span>Pagos y créditos brutos</span><strong>{formatoPesos(totalMedios)}</strong></div>
+                <div><span>Costo contable</span><strong>{formatoPesos(costoContable)}</strong></div>
+                <div><span>Comisiones de medios y financieras</span><strong>{proyeccion.fiscal ?
+                  formatoPesos(Math.round((proyeccion.fiscal.comisionMedios + proyeccion.fiscal.comisionFinanciera) * 100) / 100) : "—"}</strong></div>
+              </div>
+              {esAdministradorCentral(sessionActual) && <details className={styles.taxOptions}>
+                <summary>Descuento o servicio incluido en el precio</summary>
+                <div className={styles.taxFields}>
+                  <div className={styles.field}><label htmlFor="sale-discount">Descuento aplicado al equipo, con IVA</label>
+                    <input id="sale-discount" value={formatoPesos(descuento)} inputMode="decimal" placeholder="$ 0" onChange={e => setDescuento(monedaEscrita(e.target.value))} /></div>
+                  <div className={styles.field}><label htmlFor="sale-serv-value">Valor final del servicio</label>
+                    <input id="sale-serv-value" value={formatoPesos(valorServicio)} inputMode="decimal" placeholder="$ 0" onChange={e => setValorServicio(monedaEscrita(e.target.value))} /></div>
+                  <div className={styles.field}><label htmlFor="sale-serv-name">Servicio prestado al entregar</label>
+                    <input id="sale-serv-name" value={detalleServicio} maxLength={150} onChange={e => setDetalleServicio(e.target.value)} /></div>
+                </div>
+              </details>}
+              <div aria-live="polite">
+                {proyeccion.error && <p role="alert" className={styles.taxWarning}>{proyeccion.error}</p>}
+                {proyeccion.fiscal?.pausaFacturacion && <p className={styles.taxWarning}>
+                  Factura en pausa · {proyeccion.fiscal.pausaFacturacion}. La venta quedará registrada sin envío a Siigo.
+                </p>}
+                {proyeccion.fiscal?.lineas.map(linea => <div className={styles.taxRow} key={linea.regla.id}>
+                  <strong>{linea.descripcion}</strong>
+                  <span>{linea.regla.tratamiento === "EXCLUIDO" ? "Excluido" : "Base gravable " + formatoPesos(Number.isInteger(linea.total) ? Math.round(linea.base) : linea.base)}</span>
+                  <span>{linea.regla.tratamiento === "EXENTO" ? "Exento" : "IVA " + linea.regla.porcentaje + " %"} · {formatoPesos(Number.isInteger(linea.total) ? linea.total - Math.round(linea.neto) : linea.iva)}</span>
+                  <strong>Total {formatoPesos(linea.total)}</strong>
+                </div>)}
+                {proyeccion.fiscal && proyeccion.fiscal.lineas.length > 1 &&
+                  <div className={styles.taxRow}>
+                    <strong>Factura completa</strong>
+                    <span>Sin IVA {formatoPesos(proyeccion.fiscal.neto)}</span>
+                    <span>IVA {formatoPesos(proyeccion.fiscal.iva)}</span>
+                    <strong>Total {formatoPesos(proyeccion.fiscal.total)}</strong>
+                  </div>}
+              </div>
+            </section>}
             <section className={styles.card} aria-labelledby="comercial-title">
               <header className={styles.cardHeader}><span className={styles.sectionIcon}><DashboardIcon name="users" /></span><h2 id="comercial-title">Equipo comercial</h2></header>
               <div className={styles.commercialFields}><div className={styles.field}><label htmlFor="sale-referrer">Jalador</label><select id="sale-referrer" value={jalador} onChange={event => setJalador(event.target.value)} className={inputBaseClass()}><option value="">Seleccionar jalador</option>{jaladoresDisponibles.map(item => <option key={item} value={item}>{item}</option>)}</select></div><div className={styles.field}><label htmlFor="sale-closer">Cerrador</label><select id="sale-closer" value={cerrador} onChange={event => setCerrador(event.target.value)} disabled={bloqueoRegistroAsesor} className={inputBaseClass(bloqueoRegistroAsesor)}><option value="">Seleccionar cerrador</option>{cerradoresDisponibles.map(item => <option key={item} value={item}>{item}</option>)}</select></div><div className={styles.field}><label htmlFor="sale-location">Sede</label><input id="sale-location" value={sedeRegistro} readOnly className={inputBaseClass(true)} /></div></div>

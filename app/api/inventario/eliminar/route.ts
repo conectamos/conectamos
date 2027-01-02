@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { comprasPorEquipo } from "@/lib/iva-compras";
 import { obtenerTrasladoIphonePorInventario } from "@/lib/bodega-iphone-data";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
@@ -114,10 +115,15 @@ export async function POST(req: Request) {
         .filter(Boolean)
     );
 
+    const compras = await comprasPorEquipo(prisma, "SEDE", items.map((item) => item.id));
     const eliminables: typeof items = [];
     const bloqueados: string[] = [];
 
     for (const item of items) {
+      if (compras.has(item.id)) {
+        bloqueados.push(`${item.imei} tiene adquisición registrada. Requiere un ajuste documentado.`);
+        continue;
+      }
       if (await obtenerTrasladoIphonePorInventario(prisma, item.id)) {
         bloqueados.push(`${item.imei}: tiene historial en Bodega iPhone`);
         continue;
@@ -149,7 +155,7 @@ export async function POST(req: Request) {
     if (eliminables.length === 0) {
       return NextResponse.json(
         {
-          error: "No hay equipos elegibles para eliminar",
+          error: compras.size ? "Las adquisiciones registradas requieren un ajuste documentado." : "No hay equipos elegibles para eliminar",
           bloqueados,
         },
         { status: 400 }

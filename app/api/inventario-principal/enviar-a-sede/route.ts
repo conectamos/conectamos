@@ -149,7 +149,7 @@ export async function POST(req: Request) {
 
     await prisma.$transaction(async (tx) => {
       await validarSedesActivasOperacion(tx, [sedeBodega.id, sedeDestinoId]);
-      await tx.inventarioSede.create({
+      const destino = await tx.inventarioSede.create({
         data: {
           imei: item.imei,
           referencia: item.referencia,
@@ -165,6 +165,11 @@ export async function POST(req: Request) {
           inventarioPrincipalId: item.id,
         },
       });
+
+      await tx.$executeRaw`
+        UPDATE "InventarioSede" d SET "ivaCompraId" = p."ivaCompraId" FROM "InventarioPrincipal" p
+        WHERE d.id = ${destino.id} AND p.id = ${item.id} AND d.imei = p.imei AND p."ivaCompraId" IS NOT NULL
+      `;
 
       await tx.inventarioPrincipal.update({
         where: { id: item.id },

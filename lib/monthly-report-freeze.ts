@@ -146,7 +146,7 @@ async function reconcileNovemberLoans(tx: Tx, end: Date, reports: Record<string,
   return row;
 }
 
-export async function captureMonthlyReports(key: string) {
+export async function captureMonthlyReports(key: string, options?: { repairNovember2026?: boolean }) {
   const period = getBogotaMonthRangeFromInput(key);
   if (!period || key < FIRST_FROZEN_PERIOD || period.end.getTime() > Date.now()) {
     throw new Error("Periodo de cierre inválido o todavía abierto");
@@ -162,15 +162,16 @@ export async function captureMonthlyReports(key: string) {
              transaction_timestamp() AS started
     `;
     if (!lock.locked || !lock.closed) return { busy: true };
-    // The second November edition has reconciled inventory. Only its
-    // warehouse receivable needs revision. Other periods stay immutable.
+    // The worker never revises a saved period. Only an explicit maintenance
+    // call may repair the first two editions of November 2026.
+    const repair = key === "2026-11" && options?.repairNovember2026 === true;
     const [existing] = await tx.$queryRaw<PreviousFreeze[]>`
       SELECT audit->>'version' AS version, captured_at AS saved,
-        CASE WHEN period_key='2026-11' AND audit->>'version' IN ('1','2') THEN sedes END AS sedes,
-        CASE WHEN period_key='2026-11' AND audit->>'version' IN ('1','2') THEN reports END AS reports
+        CASE WHEN ${repair}::boolean AND audit->>'version' IN ('1','2') THEN sedes END AS sedes,
+        CASE WHEN ${repair}::boolean AND audit->>'version' IN ('1','2') THEN reports END AS reports
       FROM dashboard_monthly_report_freezes WHERE period_key=${key}
     `;
-    if (existing && (key !== "2026-11" || !["1","2"].includes(existing.version))) return { busy: false };
+    if (existing && (!repair || !["1","2"].includes(existing.version))) return { busy: false };
     const onlyLoans = existing?.version === "2";
     if (legacy) {
       const [backfill] = await tx.$queryRaw<{locked: boolean}[]>`

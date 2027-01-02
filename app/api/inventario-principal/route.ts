@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { ErrorCompra, comprasPorEquipo, registrarCompras, validarCompraEquipo } from "@/lib/iva-compras";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeGestionarBodegaPrincipal } from "@/lib/access-control";
@@ -53,6 +54,7 @@ const inventario = await prisma.inventarioPrincipal.findMany({
       },
     });
 
+    const compras = await comprasPorEquipo(prisma, "PRINCIPAL", inventario.map((item) => item.id));
     const enriquecido = await enriquecerRegistrosConCatalogo(inventario.map((item) => ({
       ...item, referenciaEquipo: item.referencia,
     })));
@@ -64,6 +66,7 @@ const inventario = await prisma.inventarioPrincipal.findMany({
     const nombresDestino = new Map(sedesDestino.map((sede) => [sede.id, sede.nombre]));
     return NextResponse.json(enriquecido.map((item, index) => ({
       ...inventario[index], catalogoEquipo: item.catalogoEquipo,
+      compra: compras.get(item.id) ?? null,
       sedeDestinoNombre: item.sedeDestinoId ? nombresDestino.get(item.sedeDestinoId) || null : null,
     })));
   } catch (error) {
@@ -103,16 +106,19 @@ export async function POST(req: Request) {
     await ensureVendorProfilesSchema();
     const resultado = await registrarCargaInventarioUnaVez({
       usuarioId: user.id, destino: "PRINCIPAL", clave, imeis,
-      solicitud: { imeis, referencia, tipoProducto, color, costo, numeroFactura, distribuidor },
+      solicitud: { imeis, referencia, tipoProducto, color, costo, numeroFactura, distribuidor, compra: body.compra },
       registrar: async (tx) => {
         // Catalog changes must not prevent recovery of a previously committed response.
         const referenciaCatalogo = await buscarReferenciaInventarioActiva(referencia);
         if (!referenciaCatalogo) throw new InventoryIntakeError("Selecciona una referencia activa del catálogo.");
         const referenciaGuardar = referenciaCatalogo.nombre;
-        const created = await tx.inventarioPrincipal.createMany({
+        const compra = validarCompraEquipo(body.compra, costo, numeroFactura);
+        const equipos = await tx.inventarioPrincipal.createManyAndReturn({
+          select: { id: true, imei: true },
           data: imeis.map((imei) => ({ imei, referencia: referenciaGuardar, tipoProducto, color: color || null, costo, numeroFactura, distribuidor })),
         });
-        if (created.count !== imeis.length) throw new Error("La carga no se pudo completar.");
+        if (equipos.length !== imeis.length) throw new Error("La carga no se pudo completar.");
+        await registrarCompras(tx, { origen: "PRINCIPAL", usuarioId: user.id, proveedor: distribuidor, equipos, compra });
         await tx.movimientoInventario.createMany({
           data: imeis.map((imei) => ({
             imei, tipoMovimiento: "INGRESO_PRINCIPAL", referencia: referenciaGuardar,
@@ -120,11 +126,12 @@ export async function POST(req: Request) {
             observacion: `Ingreso a bodega principal. Factura: ${numeroFactura}. Distribuidor: ${distribuidor}`,
           })),
         });
-        return { ok: true, insertados: created.count, omitidos: 0, imeisOmitidos: [] as string[] };
+        return { ok: true, insertados: equipos.length, omitidos: 0, imeisOmitidos: [] as string[] };
       },
     });
     return NextResponse.json(resultado, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (error instanceof ErrorCompra) return NextResponse.json({ error: error.message }, { status: 400 });
     if (error instanceof InventoryIntakeError) {
       return NextResponse.json({ error: error.message, codigo: error.codigo }, { status: error.status });
     }

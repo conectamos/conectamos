@@ -2,12 +2,24 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { ensureVendorProfilesSchema } from "@/lib/vendor-profile-schema";
+import { centavos, motivoPausaLoteInventario } from "@/lib/iva";
 import {
+  auditarSiigo, estadoDian, guardarControlSiigo, guardarLoteFiscal, leerControlSiigo, obtenerLoteFiscal, registrarIvaFacturado,
+  requiereConsultaDian, verificarEquiposStand,
+} from "@/lib/siigo-fiscal";
+import {
+  consultarFacturaOriginal,
   createSiigoInvoiceForRegistro,
   findSiigoCreditNoteForInvoice,
   getSiigoErrorMessage,
   getSiigoErrorStatus,
   getSiigoInvoiceLabel,
+  SiigoFacturaObservada,
+  SiigoValidationError,
+  validarCodigoLoteSiigo,
+  type ControlSiigo,
+  type DocumentoFiscalSiigo,
+  type SiigoInvoiceResponse,
 } from "@/lib/siigo";
 
 const SIIGO_SEDE_SELECT = {
@@ -64,8 +76,56 @@ function errorDuplicado(error: unknown) {
   );
 }
 
+type Lote = { id: number; estado: string; siigoInvoiceId: string | null; siigoInvoiceAttempt: number };
+
+async function guardarResultado(
+  lote: Lote, invoice: SiigoInvoiceResponse, fiscal: DocumentoFiscalSiigo, autor: string, observacion?: string
+) {
+  const nombre = getSiigoInvoiceLabel(invoice);
+  if (!invoice.id || !nombre) throw new SiigoValidationError("Siigo no retornó el identificador de la factura.");
+  const diagnostico = estadoDian(invoice, observacion);
+  const estado = diagnostico.mensaje ? diagnostico.estado : "EMITIDA";
+  await prisma.$transaction(async (tx) => {
+    const cambio = await tx.facturaInventarioStand.updateMany({
+      where: {
+        id: lote.id, estado: lote.estado, siigoInvoiceId: lote.siigoInvoiceId,
+        siigoInvoiceAttempt: lote.siigoInvoiceAttempt,
+      },
+      data: {
+        estado, siigoInvoiceId: invoice.id, siigoInvoiceName: nombre,
+        siigoInvoiceStatus: invoice.stamp?.status ?? invoice.status ?? null,
+        siigoInvoiceUrl: invoice.public_url ?? null, siigoInvoiceError: diagnostico.mensaje,
+        ...(!lote.siigoInvoiceId && { siigoInvoiceCreatedAt: new Date() }),
+      },
+    });
+    if (cambio.count !== 1) throw new SiigoValidationError("El lote cambió. Actualiza el listado.");
+    const confirmado = diagnostico.mensaje ? null :
+      await registrarIvaFacturado(tx, { loteId: lote.id }, invoice, fiscal, autor, "FV");
+    await auditarSiigo(tx, `CSTAND${lote.id}N1`, autor, confirmado ? "CONFIRMADO" : estado, {
+      loteId: lote.id, id: invoice.id, total: invoice.total, estado: invoice.stamp?.status, ...confirmado,
+    });
+  });
+  return { nombre, estado, mensaje: diagnostico.mensaje || `Factura ${nombre} aceptada por la DIAN.` };
+}
+
+async function consultarEstado(loteId: number, autor: string) {
+  if (!Number.isSafeInteger(loteId) || loteId <= 0) {
+    return NextResponse.json({ error: "Indica el identificador del lote." }, { status: 400 });
+  }
+  const lote = await prisma.facturaInventarioStand.findUnique({ where: { id: loteId } });
+  if (!lote?.siigoInvoiceId || !requiereConsultaDian(lote.estado)) {
+    return NextResponse.json({ error: "No hay una factura pendiente de consulta para este lote." }, { status: 409 });
+  }
+  const fiscal = await obtenerLoteFiscal(loteId);
+  const control = await leerControlSiigo(`CSTAND${loteId}N1`);
+  const factura = await consultarFacturaOriginal({ fiscal, control }, lote.siigoInvoiceId);
+  const resultado = await guardarResultado(lote, factura, fiscal, autor);
+  return NextResponse.json({ ok: true, ...resultado });
+}
+
 export async function POST(req: Request) {
   let loteId: number | null = null;
+  let intento: number | undefined;
   let facturaAnteriorAnulada: {
     factura: string;
     notaCredito: string | null;
@@ -89,6 +149,8 @@ export async function POST(req: Request) {
     await ensureVendorProfilesSchema();
 
     const body = await req.json();
+    if (body.modo === "CONSULTAR_ESTADO") return await consultarEstado(body.loteId, user.usuario);
+    if (body.modo !== undefined) return NextResponse.json({ error: "Operación desconocida." }, { status: 400 });
     const inventarioIds = idsPositivosUnicos(body.inventarioIds);
     if (inventarioIds.length === 0) {
       return NextResponse.json(
@@ -171,12 +233,19 @@ export async function POST(req: Request) {
       );
     }
 
-    const diasVencimiento = Number(sedeSiigo.siigoPaymentDueDays ?? 0);
-    if (!Number.isInteger(diasVencimiento) || diasVencimiento < 0) {
+    const diasVencimiento = sedeSiigo.siigoPaymentDueDays;
+    if (!Number.isInteger(diasVencimiento) || diasVencimiento < 0 || diasVencimiento > 3650) {
       return NextResponse.json(
         { error: `El plazo Siigo configurado para ${sede.nombre} no es valido` },
         { status: 400 }
       );
+    }
+
+    const total = equipos.reduce((suma, item) => suma + centavos(Number(item.costo)), 0) / 100;
+    const pausa = motivoPausaLoteInventario(total);
+    if (pausa) return NextResponse.json({ error: `Facturación en pausa. ${pausa}.` }, { status: 409 });
+    if (!sedeSiigo.siigoStampSend) {
+      return NextResponse.json({ error: "Activa el envío a la DIAN en el stand para evitar borradores." }, { status: 409 });
     }
 
     const fiscal = {
@@ -228,6 +297,8 @@ export async function POST(req: Request) {
           select: {
             id: true,
             estado: true,
+            sedeId: true,
+            siigoInvoiceAttempt: true,
             siigoInvoiceId: true,
             siigoInvoiceName: true,
             siigoInvoiceUrl: true,
@@ -275,15 +346,22 @@ export async function POST(req: Request) {
       }
 
       const factura = facturas[0];
+      const original = await obtenerLoteFiscal(factura.id);
+      if (factura.sedeId !== sede.id) {
+        return NextResponse.json({ error: "El lote pertenece a otra sede." }, { status: 409 });
+      }
       if (factura.estado === "EMITIDA") {
         const notaCredito = await findSiigoCreditNoteForInvoice({
+          fiscal: original,
+          control: await leerControlSiigo(`CSTANDNC${factura.id}N1`),
+          controlFactura: await leerControlSiigo(`CSTAND${factura.id}N1`),
           invoiceId: factura.siigoInvoiceId,
           invoiceName: factura.siigoInvoiceName,
           invoiceCreatedAt:
             factura.siigoInvoiceCreatedAt || factura.createdAt,
         });
 
-        if (!notaCredito) {
+        if (!notaCredito || notaCredito.total !== original.total) {
           return NextResponse.json(
             {
               error: `La factura ${factura.siigoInvoiceName || `lote #${factura.id}`} sigue bloqueada porque Siigo no devolvio una nota credito valida que la relacione. Verifica que la NC este emitida y vuelve a intentar.`,
@@ -304,9 +382,9 @@ export async function POST(req: Request) {
           createdAt: item.createdAt.toISOString(),
         }));
 
-        await prisma.$transaction([
-          prisma.facturaInventarioStand.update({
-            where: { id: factura.id },
+        await prisma.$transaction(async (tx) => {
+          await tx.facturaInventarioStand.update({
+            where: { id: factura.id, estado: "EMITIDA" },
             data: {
               estado: "ANULADA",
               siigoCreditNoteId: notaCredito.id,
@@ -319,11 +397,13 @@ export async function POST(req: Request) {
               itemsLiberadosAt: new Date(),
               itemsLiberadosPor: liberadoPor,
             },
-          }),
-          prisma.facturaInventarioStandItem.deleteMany({
-            where: { facturaId: factura.id },
-          }),
-        ]);
+          });
+          await tx.facturaInventarioStandItem.deleteMany({ where: { facturaId: factura.id } });
+          const confirmado = await registrarIvaFacturado(tx, { loteId: factura.id }, notaCredito.documento, original, liberadoPor, "NC");
+          await auditarSiigo(tx, `CSTANDNC${factura.id}N1`, liberadoPor, "CONFIRMADO", {
+            loteId: factura.id, id: notaCredito.id, total: original.total, estado: notaCredito.status, ...confirmado,
+          });
+        });
 
         facturaAnteriorAnulada = {
           factura:
@@ -333,10 +413,19 @@ export async function POST(req: Request) {
       }
 
       if (factura.estado !== "EMITIDA") {
+        if (factura.siigoInvoiceId) {
+          return NextResponse.json({ error: "Ya existe una factura para este lote. Consulta su estado DIAN." }, { status: 409 });
+        }
+        const pausaOriginal = motivoPausaLoteInventario(original.total);
+        if (pausaOriginal) return NextResponse.json({ error: `Facturación en pausa. ${pausaOriginal}.` }, { status: 409 });
+        validarCodigoLoteSiigo(original, sedeSiigo.siigoItemCode);
+        if (original.total !== total) {
+          return NextResponse.json({ error: "El costo de los equipos cambió. Concilia el lote original." }, { status: 409 });
+        }
         if (factura.diasVencimiento !== diasVencimiento) {
           const condicionOriginal =
-            factura.diasVencimiento === 30
-              ? "credito a 30 dias"
+            factura.diasVencimiento > 0
+              ? `crédito a ${factura.diasVencimiento} días`
               : "pago inmediato";
           return NextResponse.json(
             {
@@ -360,46 +449,60 @@ export async function POST(req: Request) {
           );
         }
 
-        loteId = factura.id;
-        await prisma.facturaInventarioStand.update({
-          where: { id: loteId },
-          data: {
-            estado: "PROCESANDO",
-            siigoInvoiceError: null,
-            siigoInvoiceAttempt: { increment: 1 },
-          },
+        const reserva = await prisma.$transaction(async (tx) => {
+          await verificarEquiposStand(tx, equipos);
+          const reserva = await tx.facturaInventarioStand.updateMany({
+            where: { id: factura.id, updatedAt: factura.updatedAt, siigoInvoiceId: null, siigoCreditNoteId: null },
+            data: {
+              estado: "PROCESANDO",
+              siigoInvoiceError: null,
+              siigoInvoiceAttempt: { increment: 1 },
+            },
+          });
+          if (reserva.count === 1) {
+            await auditarSiigo(tx, `CSTAND${factura.id}N1`, user.usuario, "REINTENTO", { loteId: factura.id });
+          }
+          return reserva;
         });
+        if (reserva.count !== 1) {
+          return NextResponse.json({ error: "El lote ya está siendo procesado." }, { status: 409 });
+        }
+        loteId = factura.id;
+        intento = factura.siigoInvoiceAttempt + 1;
       }
     }
 
     if (!loteId) {
-      const total = equipos.reduce(
-        (acumulado, item) => acumulado + Number(item.costo || 0),
-        0
-      );
-      const lote = await prisma.facturaInventarioStand.create({
-        data: {
-          sedeId: sede.id,
-          estado: "PROCESANDO",
-          total,
-          cantidad: equipos.length,
-          diasVencimiento,
-          creadoPor: `${user.nombre} (${rol})`,
-          siigoInvoiceAttempt: 1,
-          items: {
-            create: equipos.map((item) => ({
-              inventarioSedeId: item.id,
-              imei: item.imei,
-              referencia: item.referencia,
-              tipoProducto: item.tipoProducto || "TELEFONIA",
-              color: item.color,
-              costo: Number(item.costo || 0),
-            })),
+      const lote = await prisma.$transaction(async (tx) => {
+        await verificarEquiposStand(tx, equipos);
+        const nuevo = await tx.facturaInventarioStand.create({
+          data: {
+            sedeId: sede.id,
+            estado: "PROCESANDO",
+            total,
+            cantidad: equipos.length,
+            diasVencimiento,
+            creadoPor: `${user.nombre} (${rol})`,
+            siigoInvoiceAttempt: 1,
+            items: {
+              create: equipos.map((item) => ({
+                inventarioSedeId: item.id,
+                imei: item.imei,
+                referencia: item.referencia,
+                tipoProducto: item.tipoProducto,
+                color: item.color,
+                costo: Number(item.costo || 0),
+              })),
+            },
           },
-        },
-        select: { id: true },
+          select: { id: true },
+        });
+        const detalle = await guardarLoteFiscal(tx, nuevo.id, equipos, user.usuario);
+        validarCodigoLoteSiigo(detalle, sedeSiigo.siigoItemCode);
+        return nuevo;
       });
       loteId = lote.id;
+      intento = 1;
     }
 
     const lote = await prisma.facturaInventarioStand.findUniqueOrThrow({
@@ -409,7 +512,10 @@ export async function POST(req: Request) {
       },
     });
 
-    const invoice = await createSiigoInvoiceForRegistro({
+    if (lote.siigoInvoiceAttempt !== intento || lote.estado !== "PROCESANDO" || lote.siigoInvoiceId) {
+      return NextResponse.json({ error: "Cambió la reserva del lote." }, { status: 409 });
+    }
+    const solicitud = {
       id: lote.id,
       createdAt: lote.createdAt,
       puntoVenta: sede.nombre,
@@ -420,52 +526,38 @@ export async function POST(req: Request) {
       whatsapp: fiscal.telefono,
       direccion: fiscal.direccion,
       plataformaCredito: "FACTURA INVENTARIO STAND",
-      creditoAutorizado: Number(lote.total),
-      cuotaInicial: 0,
-      medioPago1Tipo: "CREDITO",
-      medioPago1Valor: Number(lote.total),
       referenciaEquipo: `${lote.cantidad} equipos para ${sede.nombre}`,
       tipoEquipo: "NUEVO",
       tipoProducto: "MIXTO",
-      siigoItems: lote.items.map((item) => ({
-        referencia: item.referencia,
-        imei: item.imei,
-        price: Number(item.costo),
-        tipoProducto: item.tipoProducto,
-      })),
+      fiscal: await obtenerLoteFiscal(lote.id),
       siigoIdempotencyKey: `CSTAND${lote.id}N1`,
+      guardarControl: (control: ControlSiigo) => guardarControlSiigo(`CSTAND${lote.id}N1`, user.usuario, control),
       siigoPaymentDueDays: lote.diasVencimiento,
       siigoObservaciones: [
         `Factura de inventario para ${sede.nombre}`,
         `Lote CONECTAMOS #${lote.id}`,
         `${lote.cantidad} equipos seleccionados`,
-        lote.diasVencimiento === 30
-          ? "Condicion de pago: credito a 30 dias"
-          : "Condicion de pago: inmediato",
+        lote.diasVencimiento > 0
+          ? `Condición de pago a crédito con plazo de ${lote.diasVencimiento} días`
+          : "Condición de pago inmediato",
         `IMEI: ${lote.items.map((item) => item.imei).join(", ")}`,
       ].join(" | "),
       sede: sedeSiigo,
-    });
-    const invoiceLabel = getSiigoInvoiceLabel(invoice);
-
-    if (!invoice.id || !invoiceLabel) {
-      throw new Error(
-        "Siigo creo la factura, pero no retorno su identificador"
-      );
+    };
+    let invoice: SiigoInvoiceResponse;
+    let observacion: string | undefined;
+    try {
+      invoice = await createSiigoInvoiceForRegistro(solicitud);
+    } catch (error) {
+      if (!(error instanceof SiigoFacturaObservada)) throw error;
+      invoice = error.factura;
+      observacion = error.message;
     }
-
-    await prisma.facturaInventarioStand.update({
-      where: { id: lote.id },
-      data: {
-        estado: "EMITIDA",
-        siigoInvoiceId: invoice.id,
-        siigoInvoiceName: invoiceLabel,
-        siigoInvoiceStatus: invoice.status || null,
-        siigoInvoiceUrl: invoice.public_url || null,
-        siigoInvoiceError: null,
-        siigoInvoiceCreatedAt: new Date(),
-      },
-    });
+    const { nombre: invoiceLabel, estado, mensaje } =
+      await guardarResultado(lote, invoice, solicitud.fiscal, user.usuario, observacion);
+    if (estado !== "EMITIDA") {
+      return NextResponse.json({ error: mensaje, estado, loteId: lote.id }, { status: 409 });
+    }
 
     return NextResponse.json({
       ok: true,
@@ -487,8 +579,8 @@ export async function POST(req: Request) {
 
     if (loteId) {
       try {
-        await prisma.facturaInventarioStand.update({
-          where: { id: loteId },
+        await prisma.facturaInventarioStand.updateMany({
+          where: { id: loteId, estado: "PROCESANDO", siigoInvoiceId: null, siigoInvoiceAttempt: intento },
           data: {
             estado: "ERROR",
             siigoInvoiceError: getSiigoErrorMessage(error).slice(0, 4000),

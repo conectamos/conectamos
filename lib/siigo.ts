@@ -1,4 +1,4 @@
-import { esElectrodomestico, normalizarTipoProducto } from "@/lib/product-types";
+import { CODIGO_BIEN_IVA19, INICIO_IVA_MOVILES, centavos, esBienIva19, liquidarLinea, motivoPausaLoteInventario, motivoPausaVenta, type LineaFiscal, type ReglaIva, type ValoresVenta } from "@/lib/iva";
 
 type SiigoConfig = {
   apiBaseUrl: string;
@@ -10,7 +10,6 @@ type SiigoConfig = {
   sendDocumentNumber: boolean;
   sellerId: number;
   paymentTypeId: number;
-  itemCode: string | null;
   costCenterId: number | null;
   defaultCountryCode: string;
   defaultStateCode: string;
@@ -19,10 +18,6 @@ type SiigoConfig = {
   stampSend: boolean;
   mailSend: boolean;
   paymentDueDays: number;
-  exemptItemLimit: number;
-  maxInvoiceTotal: number;
-  applianceItemCode: string;
-  applianceTaxId: number | null;
 };
 
 type SiigoAuthConfig = Pick<
@@ -75,6 +70,8 @@ type SiigoDocumentType = {
   consecutive?: number;
   automatic_number?: boolean;
   active?: boolean;
+  discount_type?: string;
+  decimals?: boolean;
 };
 
 type SiigoTax = {
@@ -121,12 +118,24 @@ type SiigoSendMailResponse = {
   [key: string]: unknown;
 };
 
-type SiigoInvoiceItemPayload = {
-  code: string;
-  description: string;
-  quantity: number;
-  price: number;
-  taxes: Array<{ id: number }>;
+export type DocumentoFiscalSiigo = {
+  lineas: LineaFiscal[];
+  total: number;
+  contado?: boolean;
+  pagos?: ValoresVenta["pagos"];
+  financieras?: ValoresVenta["financieras"];
+};
+
+type PagoSiigo = { id: number; value: number; due_date?: string };
+export type ControlSiigo = {
+  documento: number;
+  numero: number | null;
+  centro: number | null;
+  vendedor: number;
+  cliente: string | null;
+  pagos: PagoSiigo[];
+  descuentos: (number | null)[];
+  factura: string | null;
 };
 
 export type RegistroSiigoInput = {
@@ -154,15 +163,9 @@ export type RegistroSiigoInput = {
   serialImei?: string | null;
   tipoEquipo?: string | null;
   tipoProducto?: string | null;
-  siigoCreditNoteId?: string | null;
-  siigoInvoiceAttempt?: unknown;
-  siigoCreditNoteCreatedAt?: Date | string | null;
-  siigoItems?: Array<{
-    referencia: string;
-    imei: string;
-    price: number;
-    tipoProducto?: string | null;
-  }>;
+  fiscal?: DocumentoFiscalSiigo;
+  control?: ControlSiigo | null;
+  guardarControl?: (control: ControlSiigo) => Promise<void>;
   siigoIdempotencyKey?: string;
   siigoObservaciones?: string;
   siigoPaymentDueDays?: unknown;
@@ -258,10 +261,18 @@ function isSiigoCustomerDataError(error: unknown) {
   );
 }
 
-class SiigoValidationError extends Error {
+export class SiigoValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "SiigoValidationError";
+  }
+}
+
+export class SiigoFacturaObservada extends SiigoValidationError {
+  readonly factura: SiigoInvoiceResponse;
+  constructor(factura: SiigoInvoiceResponse, mensaje: string) {
+    super(mensaje);
+    this.factura = factura;
   }
 }
 
@@ -342,16 +353,6 @@ function toPositiveInt(value: unknown) {
 function toNonNegativeInt(value: unknown) {
   const number = Number(value);
   return Number.isInteger(number) && number >= 0 ? number : null;
-}
-
-function readMoney(name: string, fallback: number) {
-  const number = Number(
-    String(process.env[name] || "")
-      .replace(/[^\d.]/g, "")
-      .trim()
-  );
-
-  return Number.isFinite(number) && number > 0 ? number : fallback;
 }
 
 function toNullableText(value: unknown) {
@@ -453,10 +454,6 @@ function getSiigoConfig(registro: RegistroSiigoInput): SiigoConfig {
     sendDocumentNumber: false,
     sellerId,
     paymentTypeId,
-    itemCode:
-      toNullableText(sede?.siigoItemCode) ||
-      process.env.SIIGO_ITEM_CODE?.trim() ||
-      null,
     costCenterId:
       toPositiveInt(sede?.siigoCostCenterId) ??
       toPositiveInt(process.env.SIIGO_COST_CENTER_ID),
@@ -476,10 +473,6 @@ function getSiigoConfig(registro: RegistroSiigoInput): SiigoConfig {
       toNonNegativeInt(registro.siigoPaymentDueDays) ??
       toNonNegativeInt(sede?.siigoPaymentDueDays) ??
       0,
-    exemptItemLimit: readMoney("SIIGO_EXEMPT_ITEM_LIMIT", 1150000),
-    maxInvoiceTotal: readMoney("SIIGO_MAX_INVOICE_TOTAL", 2300000),
-    applianceItemCode: "001",
-    applianceTaxId: toPositiveInt(process.env.SIIGO_VAT_19_TAX_ID),
   };
 }
 
@@ -695,54 +688,24 @@ function wait(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isContado(value: unknown) {
-  return String(value || "")
-    .trim()
-    .toUpperCase()
-    .startsWith("CONTADO");
+function documentoFiscal(registro: Pick<RegistroSiigoInput, "fiscal">): DocumentoFiscalSiigo {
+  const fiscal = registro.fiscal;
+  if (!fiscal?.lineas.length || !(fiscal.total > 0)) {
+    throw new SiigoValidationError("Falta el desglose fiscal original del documento.");
+  }
+  const total = fiscal.lineas.reduce((suma, linea) => suma + Math.round(linea.total * 100), 0);
+  if (total !== Math.round(fiscal.total * 100)) {
+    throw new SiigoValidationError("El total fiscal no coincide con las líneas de la factura.");
+  }
+  return fiscal;
 }
 
-function calculateInvoiceTotal(registro: RegistroSiigoInput) {
-  if (registro.siigoItems?.length) {
-    return roundMoney(
-      registro.siigoItems.reduce(
-        (total, item) => total + Math.max(0, toNumber(item.price)),
-        0
-      )
-    );
+function claveFiscal(registro: RegistroSiigoInput) {
+  const clave = registro.siigoIdempotencyKey ?? "";
+  if (!/^[A-Za-z0-9]{1,30}$/.test(clave)) {
+    throw new SiigoValidationError("Falta una clave de emisión válida para el documento.");
   }
-
-  const pago1 = toNumber(registro.medioPago1Valor);
-  const pago2 = toNumber(registro.medioPago2Valor);
-
-  if (isContado(registro.plataformaCredito) && pago1 + pago2 > 0) {
-    return roundMoney(pago1 + pago2);
-  }
-
-  const detalle = Array.isArray(registro.financierasDetalle)
-    ? registro.financierasDetalle
-    : [];
-  const totalDetalle = detalle.reduce((total, item) => {
-    if (!item || typeof item !== "object") {
-      return total;
-    }
-
-    const row = item as Record<string, unknown>;
-    return total + toNumber(row.creditoAutorizado) + toNumber(row.cuotaInicial);
-  }, 0);
-
-  if (totalDetalle > 0) {
-    return roundMoney(totalDetalle);
-  }
-
-  const totalBase =
-    toNumber(registro.creditoAutorizado) + toNumber(registro.cuotaInicial);
-
-  if (totalBase > 0) {
-    return roundMoney(totalBase);
-  }
-
-  return roundMoney(pago1 + pago2);
+  return clave;
 }
 
 function normalizeIdentification(value: unknown) {
@@ -847,11 +810,6 @@ function addDays(date: Date, days: number) {
   const next = new Date(date);
   next.setDate(next.getDate() + days);
   return next;
-}
-
-function resolveInvoiceDate(registro: RegistroSiigoInput) {
-  void registro;
-  return new Date();
 }
 
 function buildInvoiceCustomerPayload(
@@ -1081,43 +1039,8 @@ async function ensureCustomerForInvoice(
   }
 }
 
-function resolveItemCode(registro: RegistroSiigoInput, config: SiigoConfig) {
-  if (esElectrodomestico(registro.tipoProducto)) {
-    return config.applianceItemCode;
-  }
-
-  return (
-    config.itemCode ||
-    String(registro.referenciaEquipo || registro.serialImei || "").trim()
-  );
-}
-
-function isApplianceSale(registro: RegistroSiigoInput) {
-  return esElectrodomestico(registro.tipoProducto);
-}
-
-function hasApplianceItems(registro: RegistroSiigoInput) {
-  return Boolean(
-    registro.siigoItems?.some((item) =>
-      esElectrodomestico(item.tipoProducto)
-    )
-  );
-}
-
 function getInvoiceProductType(registro: RegistroSiigoInput) {
-  if (registro.siigoItems?.length) {
-    const tipos = Array.from(
-      new Set(
-        registro.siigoItems.map((item) =>
-          normalizarTipoProducto(item.tipoProducto)
-        )
-      )
-    );
-
-    return tipos.length === 1 ? tipos[0] : "MIXTO";
-  }
-
-  return normalizarTipoProducto(registro.tipoProducto);
+  return [...new Set(documentoFiscal(registro).lineas.map((l) => l.regla.categoria))].join(", ");
 }
 
 function normalizeCatalogText(value: unknown) {
@@ -1128,8 +1051,8 @@ function normalizeCatalogText(value: unknown) {
     .toUpperCase();
 }
 
-async function getSiigoTaxes(config: SiigoAuthConfig) {
-  if (taxesCache && taxesCache.expiresAt > Date.now()) {
+async function getSiigoTaxes(config: SiigoAuthConfig, renovar = false) {
+  if (!renovar && taxesCache && taxesCache.expiresAt > Date.now()) {
     return taxesCache.taxes;
   }
 
@@ -1141,7 +1064,7 @@ async function getSiigoTaxes(config: SiigoAuthConfig) {
     name: String(item.name || ""),
     type: String(item.type || ""),
     percentage: Number(item.percentage),
-    active: item.active !== false,
+    active: item.active === true,
   }));
 
   taxesCache = {
@@ -1152,51 +1075,39 @@ async function getSiigoTaxes(config: SiigoAuthConfig) {
   return taxes;
 }
 
-async function resolveApplianceTaxId(config: SiigoConfig) {
-  if (config.applianceTaxId) {
-    return config.applianceTaxId;
+async function validarImpuestos(config: SiigoAuthConfig, fiscal: DocumentoFiscalSiigo, renovar = false) {
+  const conImpuesto = fiscal.lineas.filter((l) => l.regla.impuestoSiigoId || l.regla.tratamiento === "GRAVADO");
+  if (!conImpuesto.length) return;
+  const catalogo = await getSiigoTaxes(config, renovar);
+  for (const { regla } of conImpuesto) {
+    const impuesto = catalogo.find((t) => t.id === regla.impuestoSiigoId);
+    const tipo = normalizeCatalogText(impuesto?.type || "");
+    if (!impuesto || impuesto.active !== true || impuesto.percentage !== regla.porcentaje ||
+        (tipo !== "IVA" && (tipo || !/^IVA\b/.test(normalizeCatalogText(impuesto.name || ""))))) {
+      throw new SiigoConfigurationError([`IVA activo de ${regla.porcentaje}% para ${regla.categoria} en Siigo`]);
+    }
   }
-
-  const taxes = await getSiigoTaxes(config);
-  const tax = taxes.find((item) => {
-    const id = Number(item.id);
-    const percentage = Number(item.percentage);
-    const type = normalizeCatalogText(item.type);
-    const name = normalizeCatalogText(item.name);
-
-    return (
-      Number.isInteger(id) &&
-      id > 0 &&
-      item.active !== false &&
-      Math.abs(percentage - 19) < 0.0001 &&
-      (type.includes("IVA") || name.includes("IVA"))
-    );
-  });
-
-  if (!tax?.id) {
-    throw new SiigoConfigurationError([
-      "impuesto IVA 19 activo en Siigo (/taxes) o variable SIIGO_VAT_19_TAX_ID",
-    ]);
-  }
-
-  return tax.id;
 }
 
-async function prepareConfigForRegistro(
-  config: SiigoConfig,
-  registro: RegistroSiigoInput
-) {
-  const needsApplianceTax =
-    isApplianceSale(registro) || hasApplianceItems(registro);
+function coincideProducto19(producto: Record<string, unknown>, impuestoId: number | null) {
+  const impuestos = toObjectArray(producto.taxes);
+  return producto.code === CODIGO_BIEN_IVA19 && producto.active === true &&
+    Array.isArray(producto.taxes) && producto.taxes.length === 1 &&
+    impuestos.length === 1 && Number(impuestos[0].id) === impuestoId;
+}
 
-  if (!needsApplianceTax || config.applianceTaxId) {
-    return config;
+// Las líneas proceden de la venta aprobada. Nunca sustituir códigos en una
+// venta anterior ni extender la regla de equipos a servicios al mismo tipo.
+async function validarBienes19(config: SiigoAuthConfig, fiscal: DocumentoFiscalSiigo) {
+  const bienes = fiscal.lineas.filter(l => esBienIva19(l.regla));
+  if (!bienes.length) return;
+  if (bienes.some(l => l.regla.codigoSiigo !== CODIGO_BIEN_IVA19)) {
+    throw new SiigoConfigurationError(["regla original incompatible con el producto 001 al 19 %. Revisar la venta sin reclasificarla"]);
   }
-
-  return {
-    ...config,
-    applianceTaxId: await resolveApplianceTaxId(config),
-  };
+  const catalogo = extractCatalogItems(await siigoFetch<unknown>(config, "/products?code=" + CODIGO_BIEN_IVA19, { method: "GET" }));
+  if (!bienes.every(l => catalogo.some(p => coincideProducto19(p, l.regla.impuestoSiigoId)))) {
+    throw new SiigoConfigurationError(["producto 001 activo con el mismo impuesto de IVA del 19 % que la venta"]);
+  }
 }
 
 function extractCatalogItems(value: unknown) {
@@ -1590,32 +1501,16 @@ function shouldIncludeCreditNoteInProductReport(document: SiigoReportDocument) {
   return isReportDocumentApproved(document);
 }
 
-function filterCreditNotesForProductReport(
-  invoices: SiigoReportDocument[],
-  creditNotes: SiigoReportDocument[]
-) {
-  const invoiceIds = new Set(
-    invoices.map((document) => String(document.id || "").trim()).filter(Boolean)
-  );
-  const invoiceNames = new Set(
-    invoices.map((document) => normalizeDocumentName(document.name)).filter(Boolean)
-  );
-
-  return creditNotes.filter((creditNote) => {
-    if (!shouldIncludeCreditNoteInProductReport(creditNote)) {
-      return false;
-    }
-
-    const invoiceReference = getCreditNoteInvoiceReference(creditNote);
-
-    if (!invoiceReference.id && !invoiceReference.name) {
-      return true;
-    }
-
-    return (
-      (invoiceReference.id && invoiceIds.has(invoiceReference.id)) ||
-      (invoiceReference.name && invoiceNames.has(invoiceReference.name))
-    );
+// Los períodos históricos conservan su criterio de vinculación local.
+// Para documentos nuevos la fecha de la nota determina el período del ajuste.
+function filterCreditNotesForProductReport(invoices: SiigoReportDocument[], creditNotes: SiigoReportDocument[]) {
+  const ids = new Set(invoices.map((factura) => String(factura.id || "").trim()).filter(Boolean));
+  const nombres = new Set(invoices.map((factura) => normalizeDocumentName(factura.name)).filter(Boolean));
+  return creditNotes.filter((nota) => {
+    if (!shouldIncludeCreditNoteInProductReport(nota)) return false;
+    if ((getReportDocumentDate(nota) || "") >= INICIO_IVA_MOVILES) return true;
+    const ref = getCreditNoteInvoiceReference(nota);
+    return (!ref.id && !ref.name) || ids.has(ref.id) || nombres.has(ref.name);
   });
 }
 
@@ -2054,51 +1949,20 @@ export type SiigoCreditNoteMatch = {
   status: string | null;
   url: string | null;
   createdAt: Date | null;
+  fecha: string;
+  total: number;
+  documento: SiigoInvoiceResponse;
 };
 
-function creditNoteCanReleaseInvoice(document: SiigoReportDocument) {
-  const statuses = [document.status, document.stamp?.status]
-    .map((item) => String(item || "").trim().toUpperCase())
-    .filter(Boolean);
-  const rejected = statuses.some((status) =>
-    [
-      "REJECT",
-      "RECHAZ",
-      "ERROR",
-      "VOID",
-      "CANCEL",
-      "ANUL",
-      "DRAFT",
-      "BORRADOR",
-      "PENDING",
-      "PENDIENTE",
-    ].some((marker) => status.includes(marker))
-  );
-
-  if (rejected) {
-    return false;
-  }
-
-  if (document.stamp?.cufe || document.stamp?.cude) {
-    return true;
-  }
-
-  if (statuses.length === 0) {
-    return true;
-  }
-
-  return statuses.some((status) =>
-    [
-      "APPROV",
-      "ACCEPT",
-      "APROB",
-      "ACEPT",
-      "CREATED",
-      "CREADA",
-      "SUCCESS",
-      "STAMP",
-    ].some((marker) => status.includes(marker))
-  );
+// Ni el CUFE/CUDE por sí solo ni la fecha de creación en Siigo acreditan
+// aceptación de la DIAN o el período fiscal del documento.
+export function fechaAceptadaDian(documento: SiigoInvoiceResponse) {
+  const fecha = documento.date;
+  if (documento.annulled === true || String(documento.stamp?.status).trim().toUpperCase() !== "ACCEPTED" ||
+      /REJECT|RECHAZ|ERROR|VOID|CANCEL|ANN?UL|DRAFT|BORRADOR|PENDING|PENDIENTE/i.test(String(documento.status)) ||
+      typeof fecha !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(fecha) ||
+      !Number.isFinite(Date.parse(fecha)) || new Date(fecha).toISOString().slice(0, 10) !== fecha) return null;
+  return fecha;
 }
 
 function siigoCreditNoteLookupDate(value: Date | string | null | undefined) {
@@ -2129,16 +1993,17 @@ function getSiigoDocumentCreatedAt(document: SiigoReportDocument) {
 }
 
 export async function findSiigoCreditNoteForInvoice(input: {
-  invoiceId?: string | null;
+  control?: ControlSiigo | null;
+  controlFactura?: ControlSiigo | null;
+  invoiceId: string | null;
   invoiceName?: string | null;
   invoiceCreatedAt?: Date | string | null;
+  fiscal: DocumentoFiscalSiigo;
 }): Promise<SiigoCreditNoteMatch | null> {
   const expectedId = String(input.invoiceId || "").trim();
   const expectedName = normalizeDocumentName(input.invoiceName);
 
-  if (!expectedId && !expectedName) {
-    return null;
-  }
+  if (!expectedId) throw new SiigoValidationError("La nota requiere el identificador de la factura original.");
 
   const start = siigoCreditNoteLookupDate(input.invoiceCreatedAt);
   start.setUTCDate(start.getUTCDate() - 2);
@@ -2150,34 +2015,30 @@ export async function findSiigoCreditNoteForInvoice(input: {
     siigoDateOnly(start),
     siigoDateOnly(end)
   );
-  const matches = creditNotes
-    .filter(creditNoteCanReleaseInvoice)
-    .filter((creditNote) => {
-      const reference = getCreditNoteInvoiceReference(creditNote);
-
-      return (
-        (expectedId && reference.id === expectedId) ||
-        (expectedName && reference.name === expectedName)
-      );
-    })
-    .sort(
-      (a, b) =>
-        (getSiigoDocumentCreatedAt(b)?.getTime() || 0) -
-        (getSiigoDocumentCreatedAt(a)?.getTime() || 0)
-    );
-  const match = matches[0];
-  const id = String(match?.id || "").trim();
-
-  if (!match || !id) {
-    return null;
+  // Una nota pendiente o incompatible tampoco permite crear una segunda.
+  const matches = creditNotes.filter((nota) => {
+    const ref = getCreditNoteInvoiceReference(nota);
+    return ref.id === expectedId || Boolean(expectedName && ref.name === expectedName);
+  });
+  if (!matches.length) return null;
+  const [match] = matches;
+  const id = String(match.id || "").trim();
+  const fecha = fechaAceptadaDian(match);
+  if (matches.length !== 1 || !id || getCreditNoteInvoiceReference(match).id !== expectedId || !fecha) {
+    throw new SiigoValidationError("La nota crédito requiere conciliación de su referencia, fecha o aceptación DIAN. No se emitirá otra nota.");
   }
+  validarRespuesta(match, input.fiscal, input.control);
+  if (input.controlFactura) validarAnulacion(match, input.controlFactura);
 
   return {
     id,
     name: getReportDocumentLabel(match),
-    status: getReportDocumentStatusLabel(match) || null,
+    status: match.stamp?.status || null,
     url: toNullableText(match.public_url),
     createdAt: getSiigoDocumentCreatedAt(match),
+    fecha,
+    total: Number(match.total),
+    documento: match,
   };
 }
 
@@ -2190,10 +2051,7 @@ export async function getSiigoMonthlyReport(
     fetchSiigoReportDocuments(config, "/invoices", dateStart, dateEnd),
     fetchSiigoReportDocuments(config, "/credit-notes", dateStart, dateEnd),
   ]);
-  const reportCreditNotes = filterCreditNotesForProductReport(
-    invoices,
-    creditNotes
-  );
+  const reportCreditNotes = filterCreditNotesForProductReport(invoices, creditNotes);
   const facturas = summarizeReportDocuments(invoices);
   const notasCredito = summarizeReportDocuments(reportCreditNotes);
   const productReport = summarizeProductsFromDocuments(
@@ -2218,7 +2076,28 @@ export async function getSiigoMonthlyReport(
   };
 }
 
-async function getInvoiceDocumentNumber(config: SiigoConfig) {
+type TipoDescuentoSiigo = "Value" | "Percentage";
+
+function tiposDeComprobante(respuesta: unknown): SiigoDocumentType[] {
+  if (respuesta && typeof respuesta === "object" && "id" in respuesta && toPositiveInt(respuesta.id)) {
+    return [respuesta as SiigoDocumentType];
+  }
+  return extractCatalogItems(respuesta) as SiigoDocumentType[];
+}
+
+function consecutivoSiigo(tipo: SiigoDocumentType): number | null {
+  if (tipo.automatic_number === true) return null;
+  if (tipo.automatic_number !== false) {
+    throw new SiigoConfigurationError(["modalidad de numeración del comprobante"]);
+  }
+  const numero = Number(tipo.consecutive);
+  if (Number.isSafeInteger(numero) && numero > 0) return numero;
+  throw new SiigoConfigurationError([
+    `consecutivo disponible para document.id ${tipo.id}`,
+  ]);
+}
+
+async function obtenerTipoFactura(config: SiigoConfig, id: number) {
   const response = await siigoFetch<unknown>(
     config,
     "/document-types?type=FV",
@@ -2226,39 +2105,47 @@ async function getInvoiceDocumentNumber(config: SiigoConfig) {
       method: "GET",
     }
   );
-  const documentType = extractCatalogItems(response).find(
-    (item) => Number(item.id) === config.documentId
-  ) as SiigoDocumentType | undefined;
+  const documentType = tiposDeComprobante(response).find(
+    (item) => Number(item.id) === id
+  );
 
-  if (!documentType) {
+  if (!documentType || documentType.active === false) {
     throw new SiigoConfigurationError([
-      `document.id ${config.documentId} no existe en tipos de factura Siigo`,
+      `document.id ${id} no existe en tipos de factura Siigo`,
     ]);
   }
 
-  if (documentType.automatic_number !== false) {
-    return null;
-  }
-
-  const consecutive = Number(documentType?.consecutive);
-
-  if (Number.isInteger(consecutive) && consecutive > 0) {
-    return consecutive;
-  }
-
-  throw new SiigoConfigurationError([
-    `consecutivo disponible para document.id ${config.documentId}`,
-  ]);
+  return documentType;
 }
 
-async function resolveCreditNoteDocumentId(config: SiigoConfig) {
+async function getInvoiceDocument(config: SiigoConfig, fiscal: DocumentoFiscalSiigo) {
+  const tipo = await obtenerTipoFactura(config, config.documentId);
+  return { number: consecutivoSiigo(tipo), tipoDescuento: validarTipoDescuento(fiscal, tipo) };
+}
+
+function validarTipoDescuento(fiscal: DocumentoFiscalSiigo, tipo: SiigoDocumentType): TipoDescuentoSiigo {
+  const modalidad = tipo.discount_type;
+  const conDescuento = fiscal.lineas.filter((linea) => linea.descuento > 0);
+  if (conDescuento.length && modalidad !== "Value" && modalidad !== "Percentage") {
+    throw new SiigoConfigurationError(["modalidad de descuento por ítem del comprobante Siigo"]);
+  }
+  if (tipo.decimals === false && fiscal.lineas.some((l) =>
+    !Number.isInteger(l.neto) || !Number.isInteger(l.iva) || !Number.isInteger(descuentoSinIva(l)))) {
+    throw new SiigoConfigurationError(["comprobante Siigo con decimales para conservar el IVA exacto"]);
+  }
+  // Comprobar el redondeo antes de cualquier alta de cliente o de documento.
+  const tipoDescuento = modalidad === "Percentage" ? "Percentage" : "Value";
+  for (const linea of conDescuento) precioConDescuento(linea, tipoDescuento);
+  return tipoDescuento;
+}
+
+async function resolveCreditNoteDocumentId(
+  config: SiigoConfig, fiscal: DocumentoFiscalSiigo, invoice: SiigoInvoiceResponse,
+  control?: ControlSiigo | null
+) {
   const explicitDocumentId = toPositiveInt(
     process.env.SIIGO_CREDIT_NOTE_DOCUMENT_ID
   );
-
-  if (explicitDocumentId !== null) {
-    return explicitDocumentId;
-  }
 
   const response = await siigoFetch<unknown>(
     config,
@@ -2267,13 +2154,35 @@ async function resolveCreditNoteDocumentId(config: SiigoConfig) {
       method: "GET",
     }
   );
-  const activeDocuments = extractCatalogItems(response).filter((item) => {
+  const activeDocuments = tiposDeComprobante(response).filter((item) => {
     const id = Number(item.id);
-    return Number.isInteger(id) && id > 0 && item.active !== false;
+    return Number.isInteger(id) && id > 0 && item.active !== false &&
+      (explicitDocumentId === null || id === explicitDocumentId);
   });
 
   if (activeDocuments.length === 1) {
-    return Number(activeDocuments[0].id);
+    const nota = activeDocuments[0];
+    const number = consecutivoSiigo(nota);
+    let tipo = nota;
+    if (nota.discount_type == null && fiscal.lineas.some((l) => l.descuento > 0)) {
+      // Algunos catálogos de NC omiten la modalidad. Preferir el dato validado
+      // al facturar, incluso si después cambió la configuración de la sede.
+      if (control) {
+        const modalidad = control.descuentos.some(p => p != null) ? "Percentage" : "Value";
+        if (control.descuentos.length !== fiscal.lineas.length ||
+            fiscal.lineas.some((linea, i) => linea.descuento > 0 && modalidad === "Percentage" &&
+              precioConDescuento(linea, modalidad).discount !== control.descuentos[i])) {
+          throw new SiigoValidationError("El descuento original de la factura requiere conciliación.");
+        }
+        tipo = { ...nota, discount_type: modalidad };
+      } else {
+        const originalId = toPositiveInt(invoice.document?.id);
+        if (!originalId) throw new SiigoConfigurationError(["tipo de la factura original para el descuento de la nota"]);
+        const original = await obtenerTipoFactura(config, originalId);
+        tipo = { ...nota, discount_type: original.discount_type, decimals: nota.decimals ?? original.decimals };
+      }
+    }
+    return { id: Number(nota.id), number, tipoDescuento: validarTipoDescuento(fiscal, tipo) };
   }
 
   throw new SiigoConfigurationError([
@@ -2339,20 +2248,15 @@ function describeInvoiceStamp(invoice: SiigoInvoiceResponse) {
 
 function assertInvoiceReadyForCreditNote(invoice: SiigoInvoiceResponse) {
   const stamp = invoice.stamp;
-
-  if (!stamp) {
+  if (fechaAceptadaDian(invoice) && invoiceHasElectronicStamp(invoice)) {
     return;
   }
 
-  if (invoiceHasElectronicStamp(invoice)) {
-    return;
-  }
-
-  const status = String(stamp.status || "").trim();
+  const status = String(stamp?.status || "").trim();
   const detail = status ? ` Estado DIAN actual: ${status}.` : "";
 
   throw new SiigoValidationError(
-    `Siigo encontro la factura ${describeInvoiceForCreditNote(invoice)}, pero aun no tiene CUFE/CUDE de DIAN.${detail} Primero envia esa factura electronicamente en Siigo y luego vuelve a eliminar la venta para generar la nota credito.`
+    `Revisa la fecha, el CUFE/CUDE y la aceptación DIAN de la factura ${describeInvoiceForCreditNote(invoice)} antes de generar una nota crédito.${detail}`
   );
 }
 
@@ -2385,7 +2289,7 @@ function isInvalidDocumentSiigoError(error: unknown): error is SiigoApiError {
 }
 
 async function fetchInvoiceById(
-  config: SiigoConfig,
+  config: SiigoAuthConfig,
   invoiceId: string
 ): Promise<SiigoInvoiceResponse | null> {
   if (!isUuid(invoiceId)) {
@@ -2475,267 +2379,271 @@ async function resolveInvoiceForCreditNote(
   );
 }
 
-function onlyDigits(value: unknown) {
-  return String(value || "").replace(/\D/g, "");
-}
-
-function hashText(value: string) {
-  let hash = 2166136261;
-
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-
-  return hash >>> 0;
-}
-
-function luhnCheckDigit(base: string) {
-  let sum = 0;
-  let shouldDouble = true;
-
-  for (let index = base.length - 1; index >= 0; index -= 1) {
-    let digit = Number(base[index] || 0);
-
-    if (shouldDouble) {
-      digit *= 2;
-      digit = Math.floor(digit / 10) + (digit % 10);
-    }
-
-    sum += digit;
-    shouldDouble = !shouldDouble;
-  }
-
-  return String((10 - (sum % 10)) % 10);
-}
-
-function deterministicDigits(seed: string, length: number) {
-  let state = hashText(seed) || 1;
-  let output = "";
-
-  while (output.length < length) {
-    state = Math.imul(state, 1664525) + 1013904223;
-    output += String(state >>> 0);
-  }
-
-  return output.slice(0, length);
-}
-
-function buildSyntheticImei(registro: RegistroSiigoInput, index: number) {
-  const original = onlyDigits(registro.serialImei);
-  const seed = [
-    registro.id,
-    registro.documentoNumero,
-    registro.serialImei,
-    index,
-  ].join("|");
-  let base = `35${deterministicDigits(seed, 12)}`;
-  let imei = `${base}${luhnCheckDigit(base)}`;
-
-  if (imei === original) {
-    base = `35${deterministicDigits(`${seed}|ALT`, 12)}`;
-    imei = `${base}${luhnCheckDigit(base)}`;
-  }
-
-  return imei;
-}
-
-function buildItemDescription(registro: RegistroSiigoInput, itemIndex: number) {
-  const imei =
-    itemIndex === 0
-      ? onlyDigits(registro.serialImei)
-      : buildSyntheticImei(registro, itemIndex);
-
-  return [
-    registro.referenciaEquipo || "Equipo CONECTAMOS",
-    imei ? `IMEI ${imei}` : null,
-  ]
-    .filter(Boolean)
-    .join(" - ")
-    .slice(0, 450);
-}
-
-function buildExplicitInvoiceItems(
-  registro: RegistroSiigoInput,
-  config: SiigoConfig
+// Un renglón por bien o servicio real. Los cobros y desembolsos nunca son ítems.
+export function construirItemsSiigo(
+  registro: RegistroSiigoInput, nota = false, tipoDescuento: TipoDescuentoSiigo = "Value"
 ) {
-  const inputItems = registro.siigoItems || [];
-
-  return inputItems.flatMap((item) => {
-    const price = roundMoney(toNumber(item.price));
-    const appliance = esElectrodomestico(item.tipoProducto);
-    const itemCode = appliance
-      ? config.applianceItemCode
-      : config.itemCode || String(item.referencia || item.imei || "").trim();
-    const baseDescription = [
-      item.referencia || "Equipo CONECTAMOS",
-      item.imei ? `IMEI ${String(item.imei).trim()}` : null,
-    ]
-      .filter(Boolean)
-      .join(" - ");
-
-    if (!itemCode) {
-      throw new SiigoValidationError(
-        `No hay codigo de producto para el IMEI ${item.imei || "-"}`
-      );
+  return documentoFiscal(registro).lineas.map((linea) => {
+    const { regla, total, neto, iva, descuento } = linea;
+    const { porcentaje, tratamiento, impuestoSiigoId, codigoSiigo } = regla;
+    if (!codigoSiigo?.trim() || !linea.descripcion?.trim() || ![total, neto, iva, descuento, porcentaje]
+          .every((n) => Number.isFinite(n) && n >= 0) || total <= 0 ||
+        (tratamiento === "GRAVADO" ? (!impuestoSiigoId || !porcentaje) : porcentaje !== 0)) {
+      throw new SiigoValidationError("Línea sin código, precio o impuesto Siigo válido.");
     }
-
-    if (price <= 0) {
-      throw new SiigoValidationError(
-        `El IMEI ${item.imei || "-"} no tiene un costo positivo para facturar`
-      );
+    const esperado = liquidarLinea(regla, "Control", total);
+    if (esperado.neto !== neto || esperado.iva !== iva || esperado.base !== linea.base) {
+      throw new SiigoValidationError("La base, el IVA y el precio final no coinciden.");
     }
-
-    if (appliance) {
-      if (!config.applianceTaxId) {
-        throw new SiigoConfigurationError([
-          "impuesto IVA 19 activo en Siigo (/taxes) o variable SIIGO_VAT_19_TAX_ID",
-        ]);
-      }
-
-      return [
-        {
-          code: itemCode,
-          description: baseDescription.slice(0, 450),
-          quantity: 1,
-          price: roundMoney(price / 1.19),
-          taxes: [{ id: config.applianceTaxId }],
-        },
-      ];
-    }
-
-    const itemCount = Math.max(1, Math.ceil(Math.round(price) / config.exemptItemLimit));
-    const baseValue = Math.floor(Math.round(price) / itemCount);
-    let remainingValue = Math.round(price);
-
-    return Array.from({ length: itemCount }, (_, index) => {
-      const isLast = index === itemCount - 1;
-      const chunkPrice = isLast ? remainingValue : baseValue;
-      remainingValue -= chunkPrice;
-
-      return {
-        code: itemCode,
-        description: [
-          baseDescription,
-          itemCount > 1 ? `Parte ${index + 1}/${itemCount}` : null,
-        ]
-          .filter(Boolean)
-          .join(" - ")
-          .slice(0, 450),
-        quantity: 1,
-        price: chunkPrice,
-        taxes: [],
-      };
-    });
+    const precio = precioConDescuento(linea, tipoDescuento);
+    return {
+      code: codigoSiigo.trim(),
+      description: linea.descripcion.trim().slice(0, 450),
+      quantity: 1,
+      ...precio,
+      ...(tratamiento === "EXCLUIDO" ? { vat_excluded: true } : {}),
+      ...(!nota && !descuento && porcentaje > 0 ? { taxed_price: total } : {}),
+      taxes: impuestoSiigoId ? [{ id: impuestoSiigoId }] : [],
+    };
   });
 }
 
-function buildInvoiceItems(
-  registro: RegistroSiigoInput,
-  config: SiigoConfig,
-  total: number
-): SiigoInvoiceItemPayload[] {
-  if (registro.siigoItems?.length) {
-    return buildExplicitInvoiceItems(registro, config);
+function descuentoSinIva(linea: LineaFiscal) {
+  if (!linea.descuento) return 0;
+  if (roundMoney(linea.descuento) !== linea.descuento) {
+    throw new SiigoValidationError("El descuento requiere pesos con hasta dos decimales.");
+  }
+  const antes = liquidarLinea(linea.regla, "Control", roundMoney(linea.total + linea.descuento));
+  return roundMoney(antes.neto - linea.neto);
+}
+
+// El descuento informado es el ahorro final con IVA. Siigo calcula el
+// descuento sobre el precio antes de IVA, con hasta seis decimales de precio.
+function precioConDescuento(
+  linea: LineaFiscal, modalidad: TipoDescuentoSiigo
+): { price: number; discount?: number } {
+  const factor = 1 + linea.regla.porcentaje / 100;
+  const descuento = descuentoSinIva(linea);
+  if (!linea.descuento) return { price: Number((linea.total / factor).toFixed(6)) };
+  if (descuento <= 0) throw new SiigoValidationError("El descuento sin IVA debe ser positivo.");
+  if (modalidad === "Value") {
+    return { price: Number((linea.total / factor + descuento).toFixed(6)), discount: descuento };
   }
 
-  const itemCode = resolveItemCode(registro, config);
-  const applianceSale = isApplianceSale(registro);
-
-  if (!itemCode) {
+  // Política local conservadora para el porcentaje por ítem. No sustituir un
+  // descuento por otro aproximado ni desplazar la diferencia a los pagos.
+  const escala = BigInt(10000);
+  const redondear = (n: bigint, d: bigint) => (n + d / BigInt(2)) / d;
+  const centimos = (n: number) => BigInt(centavos(n));
+  const rebaja = centimos(linea.descuento);
+  const bruto = centimos(linea.total) + rebaja;
+  const tasa = redondear(rebaja * escala, bruto);
+  const tarifa = centimos(linea.regla.porcentaje);
+  const precio = redondear(bruto * escala * escala, escala + tarifa);
+  const neto = centimos(linea.neto);
+  const descuentoNeto = centimos(descuento);
+  const final = precio * (escala - tasa);
+  if (modalidad !== "Percentage" || tasa <= BigInt(0) || tasa >= escala ||
+      redondear(bruto * tasa, escala) !== rebaja ||
+      redondear(precio * tasa, escala * escala) !== descuentoNeto ||
+      redondear(precio, escala) !== neto + descuentoNeto ||
+      redondear(final, escala * escala) !== neto ||
+      redondear(final * tarifa, escala * escala * escala) !== centimos(linea.iva)) {
     throw new SiigoValidationError(
-      "No hay codigo de producto para Siigo. Configura SIIGO_ITEM_CODE o registra una referencia."
+      "No es posible expresar el descuento como porcentaje de dos decimales sin cambiar los valores de la venta. Revisa el comprobante en Siigo."
     );
   }
-
-  if (applianceSale) {
-    if (!config.applianceTaxId) {
-      throw new SiigoConfigurationError([
-        "impuesto IVA 19 activo en Siigo (/taxes) o variable SIIGO_VAT_19_TAX_ID",
-      ]);
-    }
-
-    return [
-      {
-        code: itemCode,
-        description: buildItemDescription(registro, 0),
-        quantity: 1,
-        price: roundMoney(total / 1.19),
-        taxes: [{ id: config.applianceTaxId }],
-      },
-    ];
-  }
-
-  const limit = config.exemptItemLimit;
-  const roundedTotal = Math.round(total);
-  const itemCount = Math.max(1, Math.ceil(roundedTotal / limit));
-  const baseValue = Math.floor(roundedTotal / itemCount);
-  let remainingValue = roundedTotal;
-  const chunks = Array.from({ length: itemCount }, (_, index) => {
-    const isLast = index === itemCount - 1;
-    const value = isLast ? remainingValue : baseValue;
-    remainingValue -= value;
-    return value;
-  });
-
-  return chunks.map((price, index) => ({
-    code: itemCode,
-    description: buildItemDescription(registro, index),
-    quantity: 1,
-    price,
-    taxes: [],
-  }));
+  return { price: Number(precio) / 1000000, discount: Number(tasa) / 100 };
 }
 
-function calculatePaymentValueFromItems(
-  items: SiigoInvoiceItemPayload[]
-) {
-  return roundMoney(
-    items.reduce((total, item) => {
-      const subtotal = roundMoney(item.price * item.quantity);
-      const taxValue =
-        item.taxes.length > 0 ? roundMoney(subtotal * 0.19) : 0;
+// La financiera cubre el crédito del comprador. La sede usa Efectivo
+// para esa parte. El banco y la tarjeta de cobros directos son específicos.
+type CanalPago = "EFECTIVO" | "TRANSFERENCIA" | "VOUCHER";
+type MapaMedios = Partial<Record<Exclude<CanalPago, "EFECTIVO">, number>>;
+function mapaMedios(sedeId?: number): MapaMedios {
+  const datos = process.env.SIIGO_MEDIOS_VENTA_JSON?.trim();
+  if (!datos || !sedeId) return {};
+  try {
+    const sedes = JSON.parse(datos);
+    if (!sedes || typeof sedes !== "object" || Array.isArray(sedes)) throw new Error();
+    if (!Object.hasOwn(sedes, sedeId)) return {};
+    const mapa = sedes[sedeId];
+    if (!mapa || typeof mapa !== "object" || Array.isArray(mapa) ||
+        Object.entries(mapa).some(([k,v]) => !["TRANSFERENCIA","VOUCHER"].includes(k) ||
+          typeof v !== "number" || !Number.isSafeInteger(v) || v < 1)) throw new Error();
+    return mapa;
+  } catch {
+    throw new SiigoConfigurationError(["mapa de medios de pago válido para la sede"]);
+  }
+}
 
-      return total + subtotal + taxValue;
-    }, 0)
-  );
+async function catalogoPagos(config: SiigoConfig, tipo: "FV" | "NC") {
+  return extractCatalogItems(await siigoFetch<unknown>(config, "/payment-types?document_type=" + tipo, {method:"GET"}));
+}
+
+function validarMedio(catalogo: Record<string, unknown>[], id: number, credito: boolean, clase: string) {
+  const medio = catalogo.find(m => Number(m.id) === id);
+  if (!medio || medio.active !== true || medio.due_date !== credito ||
+      (clase === "EFECTIVO" && normalizeCatalogText(medio.name) !== "EFECTIVO")) {
+    throw new SiigoConfigurationError([
+      `medio de pago ${clase} activo ${credito ? "con" : "sin"} vencimiento en el comprobante`,
+    ]);
+  }
+}
+
+// El producto del stand corresponde a telefonía. Otros bienes tienen su regla
+// propia. No reemplazar el producto de una línea fiscal ya registrada.
+export function validarCodigoLoteSiigo(fiscal: DocumentoFiscalSiigo, codigoSede?: string | null) {
+  if (fiscal.lineas.some(({ regla }) =>
+    regla.categoria === "TELEFONIA" && esBienIva19(regla) &&
+    (codigoSede?.trim() !== CODIGO_BIEN_IVA19 || regla.codigoSiigo !== CODIGO_BIEN_IVA19)
+  )) {
+    throw new SiigoConfigurationError(["producto 001 en el stand y su regla de telefonía gravada al 19 %. Revisa el lote antes de emitir"]);
+  }
+}
+
+async function pagosFactura(registro: RegistroSiigoInput, config: SiigoConfig, stand: boolean, fecha: Date) {
+  const fiscal = documentoFiscal(registro);
+  const catalogo = await catalogoPagos(config, "FV");
+  if (stand) {
+    const dias = registro.siigoPaymentDueDays ?? registro.sede?.siigoPaymentDueDays;
+    if (typeof dias !== "number" || !Number.isSafeInteger(dias) || dias < 0 || dias > 3650) {
+      throw new SiigoConfigurationError(["plazo confirmado para el lote de inventario"]);
+    }
+    validarMedio(catalogo, config.paymentTypeId, dias > 0, "del lote");
+    return [{
+      id: config.paymentTypeId, value: fiscal.total,
+      ...(dias > 0 ? { due_date: formatBogotaDate(addDays(fecha, dias)) } : {}),
+    }];
+  }
+  const canales = new Map<CanalPago, number>();
+  const mapa = mapaMedios(registro.sede?.id);
+  const sumar = (canal: CanalPago, valor: number) => {
+    const importe = centavos(valor);
+    if (importe) canales.set(canal, (canales.get(canal) ?? 0) + importe);
+  };
+  if (!fiscal.financieras?.some(f => f.valorBruto > 0)) {
+    throw new SiigoValidationError("Falta el crédito bruto de la financiera.");
+  }
+  for (const financiera of fiscal.financieras) sumar("EFECTIVO", financiera.valorBruto);
+  for (const {tipo,valor} of fiscal.pagos ?? []) {
+    if (valor === 0) continue;
+    if (tipo !== "EFECTIVO" && tipo !== "TRANSFERENCIA" && tipo !== "VOUCHER")
+      throw new SiigoValidationError("Medio de pago sin correspondencia en Siigo.");
+    sumar(tipo, valor);
+  }
+  if ([...canales.values()].reduce((a,b)=>a+b,0) !== centavos(fiscal.total)) {
+    throw new SiigoValidationError("Los cobros y créditos originales no concuerdan con la factura financiada.");
+  }
+  const usados = new Set<number>();
+  return [...canales].map(([canal, centimos]): PagoSiigo => {
+    const id = canal === "EFECTIVO" ? config.paymentTypeId : mapa[canal];
+    if (!id || usados.has(id)) throw new SiigoConfigurationError([`medio específico de ${canal} para esta sede`]);
+    usados.add(id);
+    validarMedio(catalogo, id, false, canal);
+    return { id, value: centimos / 100 };
+  });
+}
+
+function leerPagos(valor: unknown): PagoSiigo[] {
+  const pagos = toObjectArray(valor);
+  if (!Array.isArray(valor) || !pagos.length || pagos.length !== valor.length ||
+      pagos.some(p => !toPositiveInt(p.id) || p.value == null || !(Number(p.value) > 0) ||
+        roundMoney(Number(p.value)) !== Number(p.value) ||
+        (p.due_date != null && (typeof p.due_date !== "string" || !/^\d{4}-\d\d-\d\d$/.test(p.due_date))))) {
+    throw new SiigoValidationError("El desglose de pagos de Siigo requiere conciliación.");
+  }
+  return pagos.map(p => ({ id: Number(p.id), value: Number(p.value), ...(p.due_date ? {due_date:String(p.due_date)} : {}) }));
+}
+
+function mismosPagos(entrada: unknown, esperados: PagoSiigo[], fechas: boolean) {
+  const lista = (pagos: PagoSiigo[]) => pagos.map(p =>
+    JSON.stringify([p.id, p.value, fechas ? p.due_date ?? null : null])).sort();
+  return JSON.stringify(lista(leerPagos(entrada))) === JSON.stringify(lista(esperados));
+}
+
+function comprobarImputacion(doc: SiigoInvoiceResponse, control: ControlSiigo, original: boolean) {
+  const cliente = (doc.customer as {identification?:unknown} | undefined)?.identification;
+  if ((control.cliente !== null && String(cliente ?? "").trim() !== control.cliente) ||
+      (doc.cost_center == null ? null : Number(doc.cost_center)) !== control.centro ||
+      Number(doc.seller) !== control.vendedor || !mismosPagos(doc.payments,control.pagos,original)) {
+    throw new SiigoValidationError("Comprador, medio, vencimiento, centro o vendedor en Siigo requieren conciliación.");
+  }
+}
+
+function validarAnulacion(nota: SiigoInvoiceResponse, controlFactura: ControlSiigo) {
+  comprobarImputacion(nota, controlFactura, false);
+}
+
+function validarRespuesta(documento: SiigoInvoiceResponse, fiscal: DocumentoFiscalSiigo, control?: ControlSiigo | null) {
+  if (typeof documento?.id !== "string" || !documento.id.trim() || !getSiigoInvoiceLabel(documento) ||
+      Number(documento.total) !== fiscal.total || !Array.isArray(documento.payments) ||
+      documento.payments.some((pago) => !pago || pago.value == null ||
+        !Number.isFinite(Number(pago.value)) || Number(pago.value) < 0) ||
+      roundMoney(sumDocumentPayments(documento.payments)) !== fiscal.total) {
+    throw new SiigoValidationError("Siigo devolvió un documento sin identificación o con totales distintos. Requiere conciliación.");
+  }
+  if (control) {
+    comprobarImputacion(documento, control, true);
+    if (Number(documento.document?.id) !== control.documento ||
+        (control.numero !== null && Number(documento.number) !== control.numero) ||
+        (control.factura !== null && (documento.invoice as {id?:string} | undefined)?.id !== control.factura)) {
+      throw new SiigoValidationError("El tipo de comprobante, consecutivo o factura de referencia requieren conciliación.");
+    }
+  }
+  const items = toObjectArray(documento.items);
+  if (!Array.isArray(documento.items) || documento.items.length !== items.length ||
+      !items.length || items.length !== fiscal.lineas.length || items.some((item, i) => {
+    const linea = fiscal.lineas[i];
+    const taxes = toObjectArray(item.taxes);
+    if (item.taxes != null && (!Array.isArray(item.taxes) || item.taxes.length !== taxes.length)) return true;
+    const impuesto = taxes[0];
+    const porcentaje = control?.descuentos[i];
+    const recibido = (item.discount as {percentage?:unknown} | undefined)?.percentage;
+    if (porcentaje != null && recibido != null && Number(recibido) !== porcentaje) return true;
+    const descuento = typeof item.discount === "object" && item.discount
+      ? (item.discount as Record<string, unknown>).value : item.discount;
+    if (String(item.code) !== linea.regla.codigoSiigo || Number(item.quantity) !== 1 || item.price == null ||
+        Number(item.total) !== linea.total || Number(descuento ?? 0) !== descuentoSinIva(linea) ||
+        roundMoney(Number(item.price) - Number(descuento ?? 0)) !== linea.neto) return true;
+    if (!linea.regla.impuestoSiigoId) return taxes.length !== 0;
+    return taxes.length !== 1 || impuesto.value == null || impuesto.percentage == null ||
+      Number(impuesto.id) !== linea.regla.impuestoSiigoId ||
+      Number(impuesto.value) !== linea.iva || Number(impuesto.percentage) !== linea.regla.porcentaje ||
+      (impuesto.base_value != null && Number(impuesto.base_value) !== linea.base);
+  })) {
+    throw new SiigoValidationError("Los renglones o impuestos devueltos por Siigo requieren conciliación.");
+  }
+  return items.reduce((suma, item) => suma + Math.round(Number(toObjectArray(item.taxes)[0]?.value ?? 0) * 100), 0) / 100;
+}
+
+export function certificarIvaSiigo(documento: SiigoInvoiceResponse, fiscal: DocumentoFiscalSiigo) {
+  const fecha = fechaAceptadaDian(documento);
+  if (!fecha || typeof documento.id !== "string" || !documento.id.trim()) {
+    throw new SiigoValidationError("Falta identificación, fecha del documento o aceptación DIAN.");
+  }
+  return { id: documento.id, fecha, iva: validarRespuesta(documento, fiscal) };
 }
 
 function buildInvoicePayload(
   registro: RegistroSiigoInput,
   config: SiigoConfig,
   customer: SiigoCustomer,
-  documentNumber: number | null
+  documentNumber: number | null,
+  tipoDescuento: TipoDescuentoSiigo,
+  payments: PagoSiigo[],
+  invoiceDate: Date
 ) {
   const identification = getSiigoIdentificationData(
     registro.tipoDocumento,
     registro.documentoNumero
   ).identification;
-  const total = calculateInvoiceTotal(registro);
-  const invoiceDate = resolveInvoiceDate(registro);
 
   if (!identification) {
     throw new SiigoValidationError("El registro no tiene identificacion valida");
   }
 
-  if (total <= 0) {
-    throw new SiigoValidationError(
-      "No se pudo calcular un valor positivo para la factura"
-    );
-  }
-
-  if (
-    !registro.siigoItems?.length &&
-    !isApplianceSale(registro) &&
-    total > config.maxInvoiceTotal
-  ) {
-    throw new SiigoValidationError(
-      `La venta supera el valor maximo permitido para facturar en Siigo (${config.maxInvoiceTotal.toLocaleString("es-CO")})`
-    );
-  }
-
-  const items = buildInvoiceItems(registro, config, total);
-  const paymentValue = calculatePaymentValueFromItems(items);
+  const items = construirItemsSiigo(registro, false, tipoDescuento);
 
   return {
     document: {
@@ -2751,15 +2659,9 @@ function buildInvoicePayload(
       buildObservations(registro),
     ]
       .filter(Boolean)
-      .join(" | "),
+      .join(" | ").slice(0, 4000),
     items,
-    payments: [
-      {
-        id: config.paymentTypeId,
-        value: paymentValue,
-        due_date: formatBogotaDate(addDays(invoiceDate, config.paymentDueDays)),
-      },
-    ],
+    payments,
     ...(config.stampSend ? { stamp: { send: true } } : {}),
     ...(config.mailSend ? { mail: { send: true } } : {}),
   };
@@ -2818,7 +2720,7 @@ function summarizeInvoicePayloadForError(
     `seller ${payload.seller || "-"}`,
     `payment ${paymentSummary || "-"}`,
     payload.cost_center ? `cost_center ${payload.cost_center}` : "sin cost_center",
-    `customer ${customer?.identification || "-"}:${customer?.branch_office ?? 0}`,
+    customer?.identification ? "customer informado" : "sin customer",
     `items ${itemSummary || "-"}`,
     payload.stamp ? "stamp si" : "stamp no",
     payload.mail ? "mail si" : "mail no",
@@ -2826,14 +2728,52 @@ function summarizeInvoicePayloadForError(
   ].join(" / ");
 }
 
+function crearControl(
+  payload: { document: {id:number}; number?: number; cost_center?: number; seller:number; payments:PagoSiigo[]; items:{discount?:number}[] },
+  modalidad: TipoDescuentoSiigo, cliente: string, factura: string | null
+): ControlSiigo {
+  return {
+    documento: payload.document.id, numero: payload.number ?? null, centro: payload.cost_center ?? null,
+    vendedor: payload.seller, cliente, factura, pagos: payload.payments.map(p => ({ ...p })),
+    descuentos: payload.items.map(i => modalidad === "Percentage" ? i.discount ?? null : null),
+  };
+}
+
+// Primer filtro local. La reserva persistente se hace en guardarControl,
+// antes del envío y también cuando los procesos están en servidores distintos.
+const consecutivosEnCurso = new Set<string>();
+async function conConsecutivo<T>(tipo: "FV" | "NC", id: number, numero: number | null, ejecutar: () => Promise<T>) {
+  if (numero === null) return ejecutar();
+  const clave = [tipo, id, numero].join("/");
+  if (consecutivosEnCurso.has(clave))
+    throw new SiigoValidationError("El consecutivo manual se está usando en otra operación.");
+  consecutivosEnCurso.add(clave);
+  try {
+    return await ejecutar();
+  } finally {
+    consecutivosEnCurso.delete(clave);
+  }
+}
+
+function datosDeFactura(invoice: SiigoInvoiceResponse) {
+  const cliente = String((invoice.customer as {identification?:unknown} | undefined)?.identification ?? "").trim();
+  const centro = toPositiveInt(invoice.cost_center);
+  const vendedor = toPositiveInt(invoice.seller);
+  const pagos = leerPagos(invoice.payments);
+  if (!centro || !vendedor || !cliente || pagos.filter(p => p.due_date).length > 1) {
+    throw new SiigoValidationError("La imputación de la factura original requiere conciliación.");
+  }
+  return { cliente, centro, vendedor, pagos };
+}
+
 function buildCreditNotePayload(
   registro: RegistroSiigoInput,
   config: SiigoConfig,
   invoiceId: string,
-  creditNoteDocumentId: number,
+  nota: Awaited<ReturnType<typeof resolveCreditNoteDocumentId>>,
+  original: ReturnType<typeof datosDeFactura>,
   shouldSendStamp: boolean
 ) {
-  const total = calculateInvoiceTotal(registro);
   const today = new Date();
 
   if (!invoiceId) {
@@ -2842,45 +2782,32 @@ function buildCreditNotePayload(
     );
   }
 
-  if (total <= 0) {
-    throw new SiigoValidationError(
-      "No se pudo calcular un valor positivo para la nota credito"
-    );
+  if (resolveCreditNoteReason() !== 2 || !shouldSendStamp) {
+    throw new SiigoConfigurationError(["motivo de anulación total y envío electrónico de la nota crédito"]);
   }
 
-  if (!config.costCenterId) {
-    throw new SiigoConfigurationError([
-      "centro de costo Siigo de la sede para emitir nota credito",
-    ]);
-  }
-
-  const items = buildInvoiceItems(registro, config, total);
-  const paymentValue = calculatePaymentValueFromItems(items);
+  const items = construirItemsSiigo(registro, true, nota.tipoDescuento);
 
   return {
     document: {
-      id: creditNoteDocumentId,
+      id: nota.id,
     },
+    ...(nota.number ? { number: nota.number } : {}),
     date: formatBogotaDate(today),
     invoice: invoiceId,
-    reason: resolveCreditNoteReason(),
-    cost_center: config.costCenterId,
-    seller: config.sellerId,
+    reason: 2,
+    cost_center: original.centro,
+    seller: original.vendedor,
     observations: [
-      `Nota credito por eliminacion de venta`,
+      "Nota crédito total por anulación",
       buildObservations(registro),
     ]
       .filter(Boolean)
       .join(" | ")
       .slice(0, 4000),
     items,
-    payments: [
-      {
-        id: config.paymentTypeId,
-        value: paymentValue,
-        due_date: formatBogotaDate(today),
-      },
-    ],
+    payments: original.pagos.map(({id, value, due_date}) =>
+      ({id, value, ...(due_date ? {due_date: formatBogotaDate(today)} : {})})),
     ...(shouldSendStamp ? { stamp: { send: true } } : {}),
     ...(config.mailSend ? { mail: { send: true } } : {}),
   };
@@ -2982,56 +2909,47 @@ export function getSiigoErrorStatus(error: unknown) {
   return 500;
 }
 
+export async function consultarFacturaOriginal(registro: Pick<RegistroSiigoInput, "fiscal" | "control">, id: string) {
+  const factura = await fetchInvoiceById(getSiigoAuthConfig(), id);
+  if (!factura || factura.id !== id) throw new SiigoValidationError("No se encontró el documento original en Siigo.");
+  validarRespuesta(factura, documentoFiscal(registro), registro.control);
+  return factura;
+}
+
 export async function createSiigoInvoiceForRegistro(
   registro: RegistroSiigoInput
 ) {
-  let config = getSiigoConfig(registro);
-  const identification = getSiigoIdentificationData(
-    registro.tipoDocumento,
-    registro.documentoNumero
-  ).identification;
-  const total = calculateInvoiceTotal(registro);
-
-  if (!identification) {
-    throw new SiigoValidationError("El registro no tiene identificacion valida");
+  const config = getSiigoConfig(registro);
+  const fiscal = documentoFiscal(registro);
+  const idempotencyKey = claveFiscal(registro);
+  const stand = /^CSTAND\d+N1$/.test(idempotencyKey);
+  const pausa = stand
+    ? motivoPausaLoteInventario(fiscal.total)
+    : motivoPausaVenta(fiscal, registro.plataformaCredito);
+  if (pausa) throw new SiigoValidationError(pausa);
+  if (stand) validarCodigoLoteSiigo(fiscal, registro.sede?.siigoItemCode);
+  if (!config.stampSend) {
+    throw new SiigoConfigurationError(["envío electrónico a la DIAN habilitado en la sede para evitar borradores"]);
   }
+  construirItemsSiigo(registro);
+  await validarImpuestos(config, fiscal);
+  const doc = await getInvoiceDocument(config, fiscal);
+  await validarBienes19(config, fiscal);
+  const fecha = new Date();
+  const pagos = await pagosFactura(registro, config, stand, fecha);
+  return conConsecutivo("FV", config.documentId, doc.number, async () => {
+    const customer = await ensureCustomerForInvoice(config, registro);
+    const payload = buildInvoicePayload(registro, config, customer, doc.number, doc.tipoDescuento, pagos, fecha);
+    const control = crearControl(payload, doc.tipoDescuento, String(payload.customer.identification), null);
+    await registro.guardarControl?.(control);
+    return enviarFactura(config, payload, idempotencyKey, fiscal, control);
+  });
+}
 
-  if (total <= 0) {
-    throw new SiigoValidationError(
-      "No se pudo calcular un valor positivo para la factura"
-    );
-  }
-
-  if (
-    !registro.siigoItems?.length &&
-    !isApplianceSale(registro) &&
-    total > config.maxInvoiceTotal
-  ) {
-    throw new SiigoValidationError(
-      `La venta supera el valor maximo permitido para facturar en Siigo (${config.maxInvoiceTotal.toLocaleString("es-CO")})`
-    );
-  }
-
-  config = await prepareConfigForRegistro(config, registro);
-
-  const customer = await ensureCustomerForInvoice(config, registro);
-  const documentNumber = await getInvoiceDocumentNumber(config);
-  const payload = buildInvoicePayload(
-    registro,
-    config,
-    customer,
-    documentNumber
-  );
-  const invoiceAttempt = toNonNegativeInt(registro.siigoInvoiceAttempt) ?? 0;
-  const invoiceKeyVersion = registro.siigoCreditNoteId
-    ? `R${hashText(registro.siigoCreditNoteId).toString(36).slice(0, 8)}`
-    : `N2A${invoiceAttempt}`;
-  const customIdempotencyKey = String(registro.siigoIdempotencyKey || "").trim();
-  const idempotencyKey = (
-    customIdempotencyKey ||
-    `CONECTAMOS${registro.id}${invoiceKeyVersion}`
-  ).slice(0, 30);
-
+async function enviarFactura(
+  config: SiigoConfig, payload: ReturnType<typeof buildInvoicePayload>, idempotencyKey: string,
+  fiscal: DocumentoFiscalSiigo, control: ControlSiigo
+) {
   let invoice: SiigoInvoiceResponse | null = null;
   let lastError: unknown = null;
 
@@ -3077,15 +2995,13 @@ export async function createSiigoInvoiceForRegistro(
     throw lastError || new Error("Siigo no retorno factura");
   }
 
-  if (config.mailSend && invoice.id) {
-    try {
-      await sendSiigoInvoiceByEmail(config, invoice.id, registro.correo);
-    } catch (error) {
-      console.warn(
-        "WARN SIIGO MAIL SEND:",
-        getSiigoErrorMessage(error)
-      );
+  try {
+    validarRespuesta(invoice, fiscal, control);
+  } catch (error) {
+    if (invoice.id && error instanceof SiigoValidationError) {
+      throw new SiigoFacturaObservada(invoice, error.message);
     }
+    throw error;
   }
 
   return invoice;
@@ -3111,8 +3027,10 @@ export async function createSiigoCreditNoteForRegistro(
   invoiceId: string,
   invoiceName?: string | null
 ) {
-  let config = getSiigoConfig(registro);
-  config = await prepareConfigForRegistro(config, registro);
+  const config = getSiigoConfig(registro);
+  const fiscal = documentoFiscal(registro);
+  const idempotencyKey = claveFiscal(registro);
+  await validarImpuestos(config, fiscal);
   const invoice = await resolveInvoiceForCreditNote(
     config,
     invoiceId,
@@ -3121,24 +3039,38 @@ export async function createSiigoCreditNoteForRegistro(
   const resolvedInvoiceId = String(invoice.id || "").trim();
 
   assertInvoiceReadyForCreditNote(invoice);
+  validarRespuesta(invoice, fiscal, registro.control);
 
-  const creditNoteDocumentId = await resolveCreditNoteDocumentId(config);
+  if (resolvedInvoiceId !== invoiceId || Number(invoice.total) !== fiscal.total) {
+    throw new SiigoValidationError("La factura consultada difiere del documento original.");
+  }
+  const original = datosDeFactura(invoice);
+  const doc = await resolveCreditNoteDocumentId(config, fiscal, invoice, registro.control);
+  const medios = await catalogoPagos(config, "NC");
+  for (const pago of original.pagos) validarMedio(medios, pago.id, Boolean(pago.due_date), "de la factura original");
   const payload = buildCreditNotePayload(
     registro,
     config,
     resolvedInvoiceId,
-    creditNoteDocumentId,
+    doc,
+    original,
     config.stampSend || invoiceHasElectronicStamp(invoice)
   );
-  const customIdempotencyKey = String(registro.siigoIdempotencyKey || "").trim();
-  const idempotencyKey = (
-    customIdempotencyKey || `CONECTAMOSNC${registro.id}N1`
-  )
-    .replace(/[^A-Za-z0-9]/g, "")
-    .slice(0, 30);
+  const control = crearControl(payload, doc.tipoDescuento, original.cliente, resolvedInvoiceId);
+  return conConsecutivo("NC", doc.id, doc.number, async () => {
+    await registro.guardarControl?.(control);
+    return enviarNota(config, payload, idempotencyKey, fiscal, control, invoice);
+  });
+}
 
+async function enviarNota(
+  config: SiigoConfig, payload: ReturnType<typeof buildCreditNotePayload>, idempotencyKey: string,
+  fiscal: DocumentoFiscalSiigo, control: ControlSiigo, invoice: SiigoInvoiceResponse
+) {
+  const resolvedInvoiceId = payload.invoice;
+  const creditNoteDocumentId = payload.document.id;
   try {
-    return await siigoFetch<SiigoCreditNoteResponse>(
+    const nota = await siigoFetch<SiigoCreditNoteResponse>(
       config,
       "/credit-notes",
       {
@@ -3149,6 +3081,12 @@ export async function createSiigoCreditNoteForRegistro(
         idempotencyKey,
       }
     );
+    validarRespuesta(nota, fiscal, control);
+    const vinculada = nota.invoice as { id?: string } | undefined;
+    if (vinculada?.id !== resolvedInvoiceId) {
+      throw new SiigoValidationError("La nota crédito no corresponde a la factura solicitada.");
+    }
+    return nota;
   } catch (error) {
     if (isInvalidDocumentSiigoError(error)) {
       throw new SiigoApiError(
@@ -3160,6 +3098,100 @@ export async function createSiigoCreditNoteForRegistro(
 
     throw error;
   }
+}
+
+type SedeRevision = Pick<NonNullable<RegistroSiigoInput["sede"]>, "nombre" | "codigo" | "siigoEnabled" |
+  "id" | "siigoCostCenterId" | "siigoPaymentDueDays" |
+  "siigoStampSend" | "siigoInvoiceDocumentId" | "siigoSellerId" | "siigoPaymentTypeId">;
+
+// Consulta solicitada por administración. Lee catálogos sin tocar terceros,
+// consecutivos, ventas, facturas ni el estado del interruptor de emisión.
+export async function verificarReglaSiigo(regla: Omit<ReglaIva, "id">, sedes: SedeRevision[]) {
+  const config = getSiigoAuthConfig();
+  const alertas: string[] = [];
+  const muestra = liquidarLinea({ ...regla, id: 0 }, "Simulación de tarifa", 1700000);
+  try {
+    await validarImpuestos(config, { total: muestra.total, lineas: [muestra] }, true);
+  } catch (error) {
+    if (!(error instanceof SiigoConfigurationError)) throw error;
+    alertas.push("No se encontró el ID del impuesto activo con el tipo y porcentaje indicados.");
+  }
+  const consultar = async (ruta: string) =>
+    extractCatalogItems(await siigoFetch<unknown>(config, ruta, { method: "GET" }));
+  const [productos, documentos, pagos, usuarios, centros] = await Promise.all([
+    consultar("/products?code=" + encodeURIComponent(regla.codigoSiigo)),
+    consultar("/document-types?type=FV"), consultar("/payment-types?document_type=FV"),
+    consultar("/users"), consultar("/cost-centers"),
+  ]);
+  if (!productos.some(p => p.code === regla.codigoSiigo && p.active === true))
+    alertas.push("No se encontró un producto o servicio activo con ese código exacto.");
+  else if (esBienIva19(regla) && !productos.some(p => coincideProducto19(p, regla.impuestoSiigoId)))
+    alertas.push("El producto 001 debe tener únicamente el impuesto de IVA del 19 % seleccionado.");
+  if (!sedes.length) alertas.push("No hay sedes activas de venta para verificar.");
+  const normalizar = (v?: string | null) => String(v || "").trim().toUpperCase();
+  const online = sedes.find(s => normalizar(s.nombre) === "ONLINE" || normalizar(s.codigo) === "ONLINE");
+  const asignaciones = sedes.map(sede => {
+    const stand = normalizar(sede.nombre).startsWith("STAND ") || normalizar(sede.codigo).startsWith("STAND-");
+    return { sede, emisor: stand ? online : sede };
+  });
+  // Los stands que usan ONLINE representan un único emisor para este control.
+  const emisoresPorCentro = new Map<number, Map<number, string>>();
+  for (const { emisor } of asignaciones) {
+    if (!emisor?.siigoEnabled || !emisor.siigoCostCenterId) continue;
+    const centro = emisor.siigoCostCenterId;
+    const emisores = emisoresPorCentro.get(centro) ?? new Map<number, string>();
+    emisores.set(emisor.id, emisor.nombre);
+    emisoresPorCentro.set(centro, emisores);
+  }
+  const resultados = asignaciones.map(({ sede, emisor }) => {
+    const avisos: string[] = [];
+    if (!emisor) avisos.push("Falta la sede ONLINE");
+    else {
+      if (!emisor.siigoEnabled) avisos.push("Integración sin habilitar");
+      if (!emisor.siigoStampSend) avisos.push("Envío electrónico sin habilitar");
+      if (!usuarios.some(u => Number(u.id) === emisor.siigoSellerId && u.active === true))
+        avisos.push("Verificar vendedor activo");
+      if (!centros.some(c => Number(c.id) === emisor.siigoCostCenterId && c.active === true))
+        avisos.push("Verificar centro de costo activo");
+      if (emisor.siigoEnabled && emisor.siigoCostCenterId) {
+        const emisores = emisoresPorCentro.get(emisor.siigoCostCenterId);
+        if (emisores && emisores.size > 1) {
+          const otros = [...emisores].filter(([id]) => id !== emisor.id).map(([, nombre]) => nombre);
+          avisos.push(`Centro de costo ${emisor.siigoCostCenterId} compartido con ${otros.join(", ")}. Confirma la asignación.`);
+        }
+      }
+      const comprobante = documentos.find(d => Number(d.id) === emisor.siigoInvoiceDocumentId);
+      if (!comprobante || comprobante.active === false) avisos.push("Revisar comprobante de factura");
+      else {
+        if (comprobante.decimals === false) avisos.push("Comprobante sin decimales");
+        if (!["Value","Percentage"].includes(String(comprobante.discount_type))) avisos.push("Verificar modalidad de descuentos");
+        if (comprobante.automatic_number !== true &&
+            (comprobante.automatic_number !== false || !toPositiveInt(comprobante.consecutive)))
+          avisos.push("Verificar numeración y consecutivo disponible");
+        const centro = comprobante.cost_center_default ?? (typeof comprobante.cost_center === "number" ? comprobante.cost_center : null);
+        if (centro && Number(centro) !== emisor.siigoCostCenterId) avisos.push("El centro de costo difiere del predeterminado");
+      }
+      try {
+        validarMedio(pagos, Number(emisor.siigoPaymentTypeId), false, "EFECTIVO");
+        if (emisor.siigoPaymentDueDays > 0) avisos.push("El pago en Efectivo se envía sin vencimiento aunque la sede tenga plazo");
+        const medios = mapaMedios(emisor.id);
+        const ids = new Set([emisor.siigoPaymentTypeId]);
+        for (const [canal, id] of Object.entries(medios)) {
+          if (ids.has(id)) throw new SiigoConfigurationError(["medios de pago distintos"]);
+          ids.add(id);
+          validarMedio(pagos, id, false, canal);
+        }
+      } catch (error) {
+        if (!(error instanceof SiigoConfigurationError)) throw error;
+        avisos.push("Revisar medio de pago Efectivo y medios directos sin vencimiento");
+      }
+    }
+    return { sede: sede.nombre, emisor: emisor?.nombre ?? null, avisos };
+  });
+  return {
+    alertas, sedes: resultados,
+    ejemplo: { neto: muestra.neto, base: muestra.base, iva: muestra.iva, total: muestra.total },
+  };
 }
 
 export async function getSiigoSetupCatalogs() {

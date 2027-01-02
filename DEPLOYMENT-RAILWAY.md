@@ -89,15 +89,12 @@ repeticion del mismo cron no duplica la notificacion.
 
 Opcionales para Siigo:
 
-- `SIIGO_ITEM_CODE`
 - `SIIGO_API_BASE_URL`
 - `SIIGO_AUTH_URL`
 - `SIIGO_DEFAULT_COUNTRY_CODE`
 - `SIIGO_DEFAULT_STATE_CODE`
 - `SIIGO_DEFAULT_CITY_CODE`
 - `SIIGO_DEFAULT_POSTAL_CODE`
-- `SIIGO_EXEMPT_ITEM_LIMIT`
-- `SIIGO_MAX_INVOICE_TOTAL`
 
 La resolucion/documento, vendedor, forma de pago, ciudad y opciones de envio se configuran por sede en `Dashboard > Sedes`. Si faltan las variables de credenciales o la sede no esta configurada, la app no envia nada a Siigo y muestra el dato pendiente en el modulo de facturacion.
 
@@ -108,13 +105,10 @@ La resolucion/documento, vendedor, forma de pago, ciudad y opciones de envio se 
 - `SIIGO_PARTNER_ID`: nombre de la app, por ejemplo `CONECTAMOSAPP`.
 - `SIIGO_API_BASE_URL`: opcional; si no se define usa `https://api.siigo.com/v1` para los metodos de API.
 - `SIIGO_AUTH_URL`: opcional; si no se define usa `https://api.siigo.com/auth`.
-- `SIIGO_ITEM_CODE`: codigo fijo opcional del producto en Siigo. Cada sede puede tener su propio codigo.
 - `SIIGO_DEFAULT_COUNTRY_CODE`: por defecto `CO`.
 - `SIIGO_DEFAULT_STATE_CODE`: respaldo opcional si una sede no tiene codigo de departamento.
 - `SIIGO_DEFAULT_CITY_CODE`: respaldo opcional si una sede no tiene codigo de ciudad.
 - `SIIGO_DEFAULT_POSTAL_CODE`: codigo postal de respaldo.
-- `SIIGO_EXEMPT_ITEM_LIMIT`: tope por linea exenta. Por defecto `1150000`.
-- `SIIGO_MAX_INVOICE_TOTAL`: valor maximo que se permite facturar en Siigo. Por defecto `2300000`.
 
 ### Variables para consulta SUMASPAY
 
@@ -138,20 +132,21 @@ En `Dashboard > Sedes`, cada sede puede activar Siigo y definir:
 - Documento/resolucion de factura de venta (`document-types?type=FV`).
 - Vendedor Siigo (`users`).
 - Forma de pago (`payment-types?document_type=FV`).
-- Codigo de producto, centro de costo, pais, departamento, ciudad y codigo postal.
+- Centro de costo, pais, departamento, ciudad y codigo postal.
 - Si envia a DIAN y/o por correo al crear la factura.
 
-Las facturas se envian a Siigo sin impuestos en los items. Si el valor del
-equipo supera `$1.150.000`, la app divide el producto en varias lineas enteras,
-repartidas lo mas parejo posible y de maximo ese valor. Si la venta supera
-`$2.300.000`, la app no permite emitir la factura en Siigo. Confirma con
-contabilidad que el producto usado en Siigo tambien este creado como exento o
-excluido de IVA.
+### Preparación fiscal en un entorno independiente
 
-Los stands y la sede `ONLINE` facturan usando la configuracion Siigo de `ONLINE`.
-Para los stands no hace falta duplicar la resolucion: configura `ONLINE` y los registros
-guardados en sedes cuyo nombre empiece por `Stand` o codigo empiece por `STAND-`
-tomaran esa resolucion.
+La revisión 8 del laboratorio integra `main` en `58cbd90`. La [guía de operación](docs/IVA-OPERACION.md) incluye la prueba local del autocompletado de telefonía en `001` para los 15 perfiles y los ejemplos de PAYJOY y ADDI con inventario anterior y nuevo. Se usan datos ficticios y un simulador local de Siigo. El proceso mensual conserva los cierres ya guardados. En el laboratorio, las ventas nuevas superiores a $2.500.000 con IVA y las de contado quedan en pausa de envío. Las pausas ya registradas se conservan. Se requiere revisar con contabilidad el procedimiento de facturación oportuna antes de activar estas reglas. Los lotes de inventario admiten un medio inmediato a cero días y siguen sujetos al límite de $2.000.000 por lote y a la coincidencia de producto y regla.
+
+El comando de predespliegue existente de CONECTAMOS ejecuta al final de `db:apply-crm` el paso `scripts/instalar-iva-railway.mjs`. Solo en el servicio de producción autorizado se instala el esquema de IVA en una transacción y se crean las dos reglas iniciales de bienes. El instalador verifica el esquema, la configuración mínima de las sedes y los totales históricos. Los documentos sin desglose fiscal original se conservan y requieren conciliación independiente. En ambientes de ensayo, usar los tres scripts de la guía de operación y datos ficticios.
+
+- En cada regla se definen el código de producto y el identificador de [impuesto en Siigo](https://developers.siigo.com/docs/siigoapi/catalog/2-get-taxes/). Telefonía y electrodomésticos gravados al 19 % usan `001`. Confirma el impuesto activo del producto en el ambiente elegido. Las exclusiones no llevan identificador.
+- Verifica en los [tipos de comprobante](https://developers.siigo.com/docs/siigoapi/invoice/7-get-document-types) la precisión decimal, modalidad de numeración y consecutivo manual. Para `Value` se transmite el descuento antes de IVA. Para `Percentage` se exige un porcentaje de hasta dos decimales que reproduzca los importes al centavo.
+- Una venta elegible genera una [factura](https://developers.siigo.com/docs/siigoapi/invoice/1-create-invoice/) por el total con un renglón por concepto. El medio Efectivo de la sede recibe el crédito bruto cubierto por las financieras y cualquier efectivo directo sin generar cartera del comprador. Los cobros directos por transferencia o tarjeta requieren un mapa `SIIGO_MEDIOS_VENTA_JSON` por ID de sede emisora. Ver [guía de operación](docs/IVA-OPERACION.md). Valida con contabilidad las cuentas, la conciliación de desembolsos y el centro de costo. Las ventas ordinarias de stands usan ONLINE. El lote independiente de inventario usa la configuración del stand y su propio plazo.
+- La fecha de emisión corresponde al día del envío en Bogotá. El precio y la regla son los guardados en la venta. Las [notas crédito](https://developers.siigo.com/docs/siigoapi/credit-note/1-create-credit-note/) utilizan ese mismo desglose. Solo una nota total confirmada revierte la venta a efectos fiscales.
+- Los emisores automático, manual y por lote comparten una [clave de idempotencia](https://developers.siigo.com/docs/siigoapi/idempotencia/) por venta. Ante un fallo revisa los eventos `SiigoEventoFiscal` y el documento en Siigo. Un reintento desde el panel conserva la clave. Nunca borres la referencia para forzar una emisión.
+- Pruebas locales sin credenciales ni red mediante `node --test tests/iva-siigo.test.mjs tests/iva-homologacion.test.mjs tests/iva-homologacion-sedes.test.mjs tests/iva-verificar.test.mjs`. Ejecuta `node tests/iva-homologacion-diagnostico.mjs` para ver los controles individuales. Antes de cualquier despliegue falta validar la configuración efectiva de Siigo en una cuenta de pruebas y comprobar la respuesta electrónica.
 
 ### Ejemplo de `SESSION_SECRET`
 

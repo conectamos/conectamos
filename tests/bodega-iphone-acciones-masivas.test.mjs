@@ -53,7 +53,7 @@ async function preparar(t) {
 
   async function alta(imei, datos = {}, financiado = true) {
     const respuesta = await post(api, {
-      ...ficha, ...datos, accion: "ingresar", imeis: [imei], clave: `alta-masiva-${imei}`,
+      ...ficha, ...datos, accion: "ingresar", compra: { fechaAdquisicion: "2026-10-31", tratamiento: "EXCLUIDA", ivaProveedor: "0", ivaDescontable: "0", soporte: "CC-1022" }, imeis: [imei], clave: `alta-masiva-${imei}`,
       proveedorCompraId: body.proveedor.id, estadoFinanciero: financiado ? "PENDIENTE" : "CANCELADO",
       ...(financiado ? { deuda: { valor: 800000, fecha: "2026-12-01", vencimiento: "2026-12-15" } } : {}),
     });
@@ -132,10 +132,10 @@ test("la edición de una selección cambia solo los campos elegidos, sincroniza 
   assert.deepEqual(await capturar(pg, financieras), Object.fromEntries(financieras.map((tabla) => [tabla, antes[tabla]])));
 
   const costoNuevo = await post(api, { accion: "editar-lote", ids: [bodega.id], cambios: { costo: 1150000, fechaIngreso: "2026-12-02" } });
-  assert.equal(costoNuevo.status, 200);
+  assert.equal(costoNuevo.status, 409);
   const editado = (await leerEquipos(api)).find((item) => item.id === bodega.id);
-  assert.equal(editado.costo, 1150000);
-  assert.equal(editado.fechaIngreso, "2026-12-02");
+  assert.equal(editado.costo, 1100000);
+  assert.equal(editado.fechaIngreso, "2026-12-01");
   const individual = await post(api, { ...editado, accion: "editar", color: "Verde" });
   assert.equal(individual.status, 200);
   assert.equal((await leerEquipos(api)).find((item) => item.id === bodega.id).color, "Verde");

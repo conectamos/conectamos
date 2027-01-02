@@ -1,16 +1,16 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
+import { LIMITE_FACTURACION_VENTA, motivoPausaVenta } from "@/lib/iva";
+import { obtenerVentaFiscal } from "@/lib/iva-server";
 import {
   getSiigoErrorMessage,
   getSiigoErrorStatus,
   getSiigoCreditNoteLabel,
   getSiigoInvoiceLabel,
   SiigoConfigurationError,
-  createSiigoCreditNoteForRegistro,
-  createSiigoInvoiceForRegistro,
   sendSiigoInvoiceEmailForRegistro,
 } from "@/lib/siigo";
-import { avanzarIntentoFacturaSiigo } from "@/lib/siigo-attempt";
+import { consultarEstadoFiscal, emitirFacturaFiscal, emitirNotaFiscal, requiereConsultaDian } from "@/lib/siigo-fiscal";
 import { guardarFacturacionVentasSiigo, leerFacturacionVentasSiigo } from "@/lib/siigo-sales-billing";
 import {
   esAdministradorCentral,
@@ -20,7 +20,6 @@ import {
 } from "@/lib/access-control";
 import { ensureVendorProfilesSchema } from "@/lib/vendor-profile-schema";
 import prisma from "@/lib/prisma";
-import { esElectrodomestico } from "@/lib/product-types";
 
 async function requireFacturador() {
   const session = await getSessionUser();
@@ -188,70 +187,6 @@ function esRegistroConvertidoParaFacturar(registro: {
   );
 }
 
-function toNumberMoneda(value: unknown) {
-  if (value === null || value === undefined || value === "") {
-    return 0;
-  }
-
-  const parsed = Number(String(value).replace(/[^\d.-]/g, ""));
-
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function readSiigoMaxInvoiceTotal() {
-  const parsed = Number(
-    String(process.env.SIIGO_MAX_INVOICE_TOTAL || "").replace(/[^\d.-]/g, "")
-  );
-
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 2300000;
-}
-
-function calcularTotalFacturableSiigo(registro: {
-  plataformaCredito?: string | null;
-  creditoAutorizado?: unknown;
-  cuotaInicial?: unknown;
-  medioPago1Valor?: unknown;
-  medioPago2Valor?: unknown;
-  financierasDetalle?: unknown;
-}) {
-  const pago1 = toNumberMoneda(registro.medioPago1Valor);
-  const pago2 = toNumberMoneda(registro.medioPago2Valor);
-
-  if (
-    String(registro.plataformaCredito || "").trim().toUpperCase().startsWith("CONTADO") &&
-    pago1 + pago2 > 0
-  ) {
-    return Math.round(pago1 + pago2);
-  }
-
-  const detalle = Array.isArray(registro.financierasDetalle)
-    ? registro.financierasDetalle
-    : [];
-  const totalDetalle = detalle.reduce((total, item) => {
-    if (!item || typeof item !== "object") {
-      return total;
-    }
-
-    const row = item as Record<string, unknown>;
-
-    return total + toNumberMoneda(row.creditoAutorizado) + toNumberMoneda(row.cuotaInicial);
-  }, 0);
-
-  if (totalDetalle > 0) {
-    return Math.round(totalDetalle);
-  }
-
-  const totalBase =
-    toNumberMoneda(registro.creditoAutorizado) +
-    toNumberMoneda(registro.cuotaInicial);
-
-  if (totalBase > 0) {
-    return Math.round(totalBase);
-  }
-
-  return Math.round(pago1 + pago2);
-}
-
 async function aplicarResolucionOnlineParaStands<
   T extends { sede: null | { nombre?: string | null; codigo?: string | null } },
 >(registro: T): Promise<T> {
@@ -292,50 +227,16 @@ async function aplicarResolucionOnlineParaStands<
 }
 
 async function emitirFacturaParaRegistro(
-  registro: Parameters<typeof createSiigoInvoiceForRegistro>[0] & {
-    id: number;
-    sede: null | { nombre?: string | null; codigo?: string | null };
-  }
+  registro: Parameters<typeof emitirFacturaFiscal>[0] & { sede: null | { nombre?: string | null; codigo?: string | null } },
+  canal: "MANUAL" | "LOTE",
+  autor: string
 ) {
-  const registroConIntento = await avanzarIntentoFacturaSiigo(registro);
-  const registroParaSiigo = await aplicarResolucionOnlineParaStands(
-    registroConIntento
-  );
-  const invoice = await createSiigoInvoiceForRegistro(registroParaSiigo);
-  const invoiceLabel = getSiigoInvoiceLabel(invoice);
-
-  if (!invoice.id || !invoiceLabel) {
-    throw new Error(
-      "Siigo creo la factura, pero no retorno identificador suficiente"
-    );
-  }
-
-  const actualizado = await prisma.registroVendedorVenta.update({
-    where: { id: registro.id },
-    data: {
-      numeroFactura: invoiceLabel,
-      estadoFacturacion: "FACTURADO",
-      siigoInvoiceId: invoice.id,
-      siigoInvoiceName: invoiceLabel,
-      siigoInvoiceStatus: invoice.status ?? null,
-      siigoInvoiceUrl: invoice.public_url ?? null,
-      siigoInvoiceError: null,
-      siigoInvoiceCreatedAt: new Date(),
-      siigoCreditNoteId: null,
-      siigoCreditNoteName: null,
-      siigoCreditNoteStatus: null,
-      siigoCreditNoteUrl: null,
-      siigoCreditNoteError: null,
-      siigoCreditNoteCreatedAt: null,
-    },
-    select: REGISTRO_FACTURADOR_SELECT,
+  const configurado = await aplicarResolucionOnlineParaStands(registro);
+  const invoice = await emitirFacturaFiscal(configurado, canal, autor);
+  const actualizado = await prisma.registroVendedorVenta.findUniqueOrThrow({
+    where: { id: registro.id }, select: REGISTRO_FACTURADOR_SELECT,
   });
-
-  return {
-    actualizado,
-    invoice,
-    invoiceLabel,
-  };
+  return { actualizado, invoice, invoiceLabel: getSiigoInvoiceLabel(invoice) };
 }
 
 const PAUSA_SIIGO = "La facturacion electronica de ventas esta pausada.";
@@ -397,9 +298,7 @@ export async function PATCH(req: Request) {
 }
 
 export async function POST(req: Request) {
-  let registroId: number | null = null;
   let contextoSiigo = "";
-  let modoOperacion = "";
 
   try {
     const access = await requireFacturador();
@@ -413,7 +312,11 @@ export async function POST(req: Request) {
     const body = (await req.json()) as Record<string, unknown>;
     const id = Number(body.id);
     const modo = String(body.modo || "").trim().toUpperCase();
-    modoOperacion = modo;
+    const autor = access.session.usuario;
+    if (body.modo !== undefined && (typeof body.modo !== "string" ||
+        !["FACTURAR_PENDIENTES", "NOTA_CREDITO", "REENVIAR_CORREO", "CONSULTAR_ESTADO"].includes(modo))) {
+      return NextResponse.json({ error: "Operación de facturación desconocida." }, { status: 400 });
+    }
 
     if (modo === "FACTURAR_PENDIENTES") {
       const puedeFacturarPendientes =
@@ -433,6 +336,19 @@ export async function POST(req: Request) {
         Math.max(Number(body.limit) || 20, 1),
         50
       );
+      const fiscales = await prisma.$queryRaw<{ registroId: number }[]>`
+        SELECT f."registroId" FROM "VentaFiscal" f
+        JOIN "RegistroVendedorVenta" r ON r."id" = f."registroId" AND r."ventaIdRelacionada" = f."ventaId"
+        LEFT JOIN "ReversionFiscal" a ON a."ventaId" = f."ventaId"
+        WHERE a."ventaId" IS NULL AND r."eliminadoEn" IS NULL AND r."numeroFactura" IS NULL
+          AND r."siigoInvoiceId" IS NULL AND r."siigoCreditNoteId" IS NULL AND NOT r."siigoOmitidaPorPausa"
+          AND r."estadoFacturacion" = 'PENDIENTE' AND r."siigoInvoiceError" IS NULL
+          AND f."total" <= ${LIMITE_FACTURACION_VENTA}
+          AND f."detalle"->>'pausaFacturacion' IS NULL
+          AND NOT COALESCE((f."detalle"->>'contado')::boolean,
+            upper(btrim(r."plataformaCredito")) IN ('CONTADO','CONTADO CLARO','CONTADO LIBRES'), false)
+        ORDER BY f."ventaId" LIMIT ${Math.floor(limit)}
+      `;
       const pendientes = await prisma.registroVendedorVenta.findMany({
         where: {
           eliminadoEn: null,
@@ -440,88 +356,20 @@ export async function POST(req: Request) {
           siigoInvoiceId: null,
           siigoCreditNoteId: null,
           siigoOmitidaPorPausa: false,
-          OR: [
-            { siigoInvoiceError: null },
-            {
-              siigoInvoiceError: {
-                contains: "document_settings",
-                mode: "insensitive",
-              },
-            },
-            {
-              siigoInvoiceError: {
-                contains: "number cannot be used",
-                mode: "insensitive",
-              },
-            },
-            {
-              OR: [
-                {
-                  siigoInvoiceError: {
-                    contains: "document_query_service",
-                    mode: "insensitive",
-                  },
-                },
-                {
-                  siigoInvoiceError: {
-                    contains: "temporalmente no disponible",
-                    mode: "insensitive",
-                  },
-                },
-                {
-                  siigoInvoiceError: {
-                    contains: "temporarily unavailable",
-                    mode: "insensitive",
-                  },
-                },
-              ],
-            },
-            {
-              OR: [
-                {
-                  siigoInvoiceError: {
-                    contains: "invalid_dian_resolution",
-                    mode: "insensitive",
-                  },
-                },
-                {
-                  siigoInvoiceError: {
-                    contains: "resolucion DIAN",
-                    mode: "insensitive",
-                  },
-                },
-              ],
-            },
-          ],
-          AND: [
-            {
-              OR: [
-                {
-                  ventaIdRelacionada: {
-                    not: null,
-                  },
-                },
-                {
-                  estadoVentaRegistro: "CONVERTIDO_EN_VENTA",
-                },
-              ],
-            },
-          ],
+          id: { in: fiscales.map((fila) => fila.registroId) },
         },
         orderBy: {
           createdAt: "asc",
         },
-        take: limit,
+        take: Math.floor(limit),
         select: REGISTRO_FACTURADOR_SELECT,
       });
 
       const registrosActualizados: unknown[] = [];
       const errores: Array<{ id: number; error: string }> = [];
       let emitidas = 0;
-      let omitidasTope = 0;
       let procesadas = 0;
       let facturacionPausada = false;
-      const maxInvoiceTotal = readSiigoMaxInvoiceTotal();
 
       for (const pendiente of pendientes) {
         if (!(await leerFacturacionVentasSiigo())) {
@@ -531,27 +379,7 @@ export async function POST(req: Request) {
         procesadas += 1;
 
         try {
-          const totalSiigo = calcularTotalFacturableSiigo(pendiente);
-
-          if (!esElectrodomestico(pendiente.tipoProducto) && totalSiigo > maxInvoiceTotal) {
-            const message = `Supera tope Siigo: ${totalSiigo.toLocaleString(
-              "es-CO"
-            )}. Maximo ${maxInvoiceTotal.toLocaleString("es-CO")}.`;
-            const actualizado = await prisma.registroVendedorVenta.update({
-              where: { id: pendiente.id },
-              data: {
-                siigoInvoiceError: message.slice(0, 2000),
-              },
-              select: REGISTRO_FACTURADOR_SELECT,
-            });
-
-            registrosActualizados.push(serializarRegistro(actualizado));
-            errores.push({ id: pendiente.id, error: message });
-            omitidasTope += 1;
-            continue;
-          }
-
-          const { actualizado } = await emitirFacturaParaRegistro(pendiente);
+          const { actualizado } = await emitirFacturaParaRegistro(pendiente, "LOTE", autor);
           registrosActualizados.push(serializarRegistro(actualizado));
           emitidas += 1;
         } catch (error) {
@@ -562,20 +390,11 @@ export async function POST(req: Request) {
             : baseMessage;
 
           errores.push({ id: pendiente.id, error: message });
-
-          try {
-            const actualizado = await prisma.registroVendedorVenta.update({
-              where: { id: pendiente.id },
-              data: {
-                siigoInvoiceError: message.slice(0, 2000),
-              },
-              select: REGISTRO_FACTURADOR_SELECT,
-            });
-
-            registrosActualizados.push(serializarRegistro(actualizado));
-          } catch (updateError) {
-            console.error("ERROR GUARDANDO ERROR SIIGO LOTE:", updateError);
-          }
+          // Un rechazo DIAN puede tener ID definitivo. Refrescar sin volver a emitir.
+          const revisado = await prisma.registroVendedorVenta.findFirst({
+            where: { id: pendiente.id, eliminadoEn: null }, select: REGISTRO_FACTURADOR_SELECT,
+          });
+          if (revisado) registrosActualizados.push(serializarRegistro(revisado));
         }
       }
 
@@ -586,14 +405,13 @@ export async function POST(req: Request) {
             ? `${PAUSA_SIIGO} Facturas emitidas antes de la pausa: ${emitidas}.`
             : pendientes.length === 0
               ? "No hay ventas convertidas pendientes para facturar en Siigo"
-              : `Lote Siigo procesado: ${emitidas} factura(s) emitida(s), ${errores.length} con error, ${omitidasTope} sobre tope.`,
+              : `Lote Siigo procesado. ${emitidas} facturas emitidas y ${errores.length} con error.`,
         ...(facturacionPausada ? { facturacionSiigoHabilitada: false } : {}),
         registros: registrosActualizados,
         resumen: {
           procesadas,
           emitidas,
           errores: errores.length,
-          omitidasTope,
           limite: limit,
         },
         errores,
@@ -603,8 +421,6 @@ export async function POST(req: Request) {
     if (!Number.isInteger(id) || id <= 0) {
       return NextResponse.json({ error: "Registro invalido" }, { status: 400 });
     }
-
-    registroId = id;
 
     const registro = await prisma.registroVendedorVenta.findFirst({
       where: {
@@ -621,6 +437,16 @@ export async function POST(req: Request) {
       );
     }
 
+    if (modo === "CONSULTAR_ESTADO" || (modo === "" && registro.siigoInvoiceId && requiereConsultaDian(registro.estadoFacturacion))) {
+      const mensaje = await consultarEstadoFiscal(await aplicarResolucionOnlineParaStands(registro), autor);
+      const actualizado = await prisma.registroVendedorVenta.findUniqueOrThrow({
+        where: { id }, select: REGISTRO_FACTURADOR_SELECT,
+      });
+      return NextResponse.json({ ok: true, mensaje, registro: serializarRegistro(actualizado) });
+    }
+    if ((registro.siigoInvoiceId && requiereConsultaDian(registro.estadoFacturacion)) || registro.siigoCreditNoteId) {
+      return NextResponse.json({ error: "La factura requiere conciliación o ya fue anulada." }, { status: 409 });
+    }
     if (modo === "NOTA_CREDITO") {
       const puedeEmitirNotaCredito =
         esRolAdministrativo(access.session.rolNombre) ||
@@ -642,42 +468,10 @@ export async function POST(req: Request) {
 
       const registroParaSiigo = await aplicarResolucionOnlineParaStands(registro);
       contextoSiigo = describirConfiguracionSiigo(registroParaSiigo.sede);
-      const creditNote = await createSiigoCreditNoteForRegistro(
-        registroParaSiigo,
-        registro.siigoInvoiceId,
-        registro.siigoInvoiceName || registro.numeroFactura
-      );
+      const creditNote = await emitirNotaFiscal(registroParaSiigo, autor);
       const creditNoteLabel = getSiigoCreditNoteLabel(creditNote);
-
-      if (!creditNote.id || !creditNoteLabel) {
-        return NextResponse.json(
-          {
-            error:
-              "Siigo creo la nota credito, pero no retorno identificador suficiente",
-          },
-          { status: 502 }
-        );
-      }
-
-      const actualizado = await prisma.registroVendedorVenta.update({
-        where: { id },
-        data: {
-          numeroFactura: null,
-          estadoFacturacion: "NOTA_CREDITO",
-          siigoInvoiceId: null,
-          siigoInvoiceName: null,
-          siigoInvoiceStatus: null,
-          siigoInvoiceUrl: null,
-          siigoInvoiceError: null,
-          siigoInvoiceCreatedAt: null,
-          siigoCreditNoteId: creditNote.id,
-          siigoCreditNoteName: creditNoteLabel,
-          siigoCreditNoteStatus: creditNote.status ?? null,
-          siigoCreditNoteUrl: creditNote.public_url ?? null,
-          siigoCreditNoteError: null,
-          siigoCreditNoteCreatedAt: new Date(),
-        },
-        select: REGISTRO_FACTURADOR_SELECT,
+      const actualizado = await prisma.registroVendedorVenta.findUniqueOrThrow({
+        where: { id }, select: REGISTRO_FACTURADOR_SELECT,
       });
 
       return NextResponse.json({
@@ -704,13 +498,7 @@ export async function POST(req: Request) {
       const registroParaSiigo = await aplicarResolucionOnlineParaStands(registro);
       contextoSiigo = describirConfiguracionSiigo(registroParaSiigo.sede);
       const mailResponse = await sendSiigoInvoiceEmailForRegistro(registroParaSiigo);
-      const actualizado = await prisma.registroVendedorVenta.update({
-        where: { id },
-        data: {
-          siigoInvoiceError: null,
-        },
-        select: REGISTRO_FACTURADOR_SELECT,
-      });
+      const actualizado = registro;
 
       return NextResponse.json({
         ok: true,
@@ -731,8 +519,7 @@ export async function POST(req: Request) {
     if (registro.numeroFactura) {
       return NextResponse.json(
         {
-          error:
-            "Este registro ya tiene numero de factura manual. Limpia o ajusta el registro antes de emitir en Siigo.",
+          error: "Este registro ya tiene una factura manual y no se puede volver a emitir.",
         },
         { status: 400 }
       );
@@ -748,11 +535,14 @@ export async function POST(req: Request) {
       );
     }
 
+    if (!(await leerFacturacionVentasSiigo())) return responderFacturacionPausada();
+    const fiscal = await obtenerVentaFiscal(prisma, registro.id);
+    const motivo = fiscal && motivoPausaVenta(fiscal, registro.plataformaCredito);
+    if (motivo) return NextResponse.json({ error: "Factura en pausa. " + motivo + "." }, { status: 409 });
     const registroParaSiigo = await aplicarResolucionOnlineParaStands(registro);
     contextoSiigo = describirConfiguracionSiigo(registroParaSiigo.sede);
-    if (!(await leerFacturacionVentasSiigo())) return responderFacturacionPausada();
     const { actualizado, invoice, invoiceLabel } =
-      await emitirFacturaParaRegistro(registroParaSiigo);
+      await emitirFacturaParaRegistro(registroParaSiigo, "MANUAL", autor);
 
     return NextResponse.json({
       ok: true,
@@ -767,39 +557,7 @@ export async function POST(req: Request) {
     });
   } catch (error) {
     const baseMessage = getSiigoErrorMessage(error);
-    const message = contextoSiigo
-      ? `${baseMessage} Configuracion enviada: ${contextoSiigo}.`
-      : baseMessage;
-    let registroConError: unknown = null;
-
-    console.error("ERROR POST FACTURADOR SIIGO:", error);
-
-    if (registroId && modoOperacion !== "REENVIAR_CORREO") {
-      try {
-        registroConError = await prisma.registroVendedorVenta.update({
-          where: { id: registroId },
-          data: {
-            ...(modoOperacion === "NOTA_CREDITO"
-              ? { siigoCreditNoteError: message.slice(0, 2000) }
-              : { siigoInvoiceError: message.slice(0, 2000) }),
-          },
-          select: REGISTRO_FACTURADOR_SELECT,
-        });
-      } catch (updateError) {
-        console.error("ERROR GUARDANDO ERROR SIIGO:", updateError);
-      }
-    }
-
-    return NextResponse.json(
-      {
-        error: message,
-        registro: registroConError
-          ? serializarRegistro(
-              registroConError as Parameters<typeof serializarRegistro>[0]
-            )
-          : null,
-      },
-      { status: getSiigoErrorStatus(error) }
-    );
+    const message = contextoSiigo ? `${baseMessage} Configuración enviada: ${contextoSiigo}.` : baseMessage;
+    return NextResponse.json({ error: message, requiereActualizar: true }, { status: getSiigoErrorStatus(error) });
   }
 }

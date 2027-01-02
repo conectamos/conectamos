@@ -8,6 +8,7 @@ import { esDeudaEntreSedes, esProveedorPagoRequiereAprobacion } from "@/lib/pres
 import { useLiveRefresh } from "@/lib/use-live-refresh";
 import { esSedeOperativaInventario } from "@/lib/sedes";
 import { TIPOS_PRODUCTO } from "@/lib/product-types";
+import { LIMITE_FACTURACION_LOTE } from "@/lib/iva";
 import {
   DashboardSidebar,
   type NavigationItem,
@@ -22,6 +23,7 @@ import { crearLibroSeleccionInventario } from "@/lib/inventory-selection-export"
 import styles from "./inventory.module.css";
 
 type InventarioItem = {
+  compra?: import("@/lib/iva-compras").CompraInventario | null;
   id: number;
   imei: string;
   referencia: string;
@@ -1121,11 +1123,12 @@ export default function InventarioPage() {
   const totalFacturaStand = useMemo(
     () =>
       itemsSeleccionadosParaFactura.reduce(
-        (acumulado, item) => acumulado + Number(item.costo || 0),
+        (acumulado, item) => acumulado + Math.round(Number(item.costo || 0) * 100),
         0
-      ),
+      ) / 100,
     [itemsSeleccionadosParaFactura]
   );
+  const pausaStand = totalFacturaStand > LIMITE_FACTURACION_LOTE;
 
   const motivoFacturaStandInvalida = useMemo(() => {
     if (itemsSeleccionados.length === 0) return "Selecciona al menos un equipo.";
@@ -1410,7 +1413,28 @@ export default function InventarioPage() {
     }
   };
 
+  const consultarEstadoStand = async (loteId: number) => {
+    try {
+      setCargando(true);
+      const res = await fetch("/api/inventario/factura-stand", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modo: "CONSULTAR_ESTADO", loteId }),
+      });
+      const data = await res.json();
+      setMensaje(res.ok ? data.mensaje || "Estado actualizado" : data.error || "No se pudo verificar la factura");
+      await cargarInventario(true);
+    } catch {
+      setMensaje("No se pudo consultar el estado en Siigo. Revisa el lote antes de continuar.");
+    } finally {
+      setCargando(false);
+    }
+  };
+
   const emitirFacturaStand = async () => {
+    if (pausaStand) {
+      setMensaje("Factura en pausa. El total supera $2.000.000.");
+      return;
+    }
     if (!seleccionFacturaStandValida) {
       setMensaje(
         motivoFacturaStandInvalida ||
@@ -1436,6 +1460,7 @@ export default function InventarioPage() {
         error?: string;
         mensaje?: string;
         factura?: FacturaStandResultado;
+        loteId?: number;
         facturaAnteriorAnulada?: {
           factura: string;
           notaCredito: string | null;
@@ -1443,7 +1468,12 @@ export default function InventarioPage() {
       };
 
       if (!res.ok || !data.factura) {
+        setMostrarModalFacturaStand(false);
         setMensaje(data.error || "No fue posible emitir la factura");
+        if (data.loteId) {
+          setIdsSeleccionados([]);
+          await cargarInventario(true);
+        }
         return;
       }
 
@@ -1456,7 +1486,9 @@ export default function InventarioPage() {
       setMensaje(data.mensaje || "Factura emitida correctamente");
       await cargarInventario(true);
     } catch {
-      setMensaje("Error comunicando la factura con Siigo");
+      setMostrarModalFacturaStand(false);
+      setMensaje("No se pudo confirmar la emisión. Revisa el estado del lote antes de continuar.");
+      await cargarInventario(true);
     } finally {
       setCargando(false);
     }
@@ -1626,6 +1658,10 @@ export default function InventarioPage() {
   };
   const accionesEquipo = (item: InventarioItem): InventoryAction[] => {
     const acciones: InventoryAction[] = [{ key: "historial", label: "Ver historial", icon: "document-search", href: `/inventario/historial?imei=${encodeURIComponent(item.imei)}` }];
+    const lote = item.facturaStand;
+    if (esAdmin && lote && ["PENDIENTE_DIAN", "RECHAZADA_DIAN", "POR_CONCILIAR"].includes(lote.estado)) {
+      acciones.push({ key: "consultar-factura", label: "Consultar estado en Siigo", icon: "document-search", onClick: () => void consultarEstadoStand(lote.id), disabled: cargando });
+    }
     if (puedeDevolverABodega(item)) acciones.push({ key: "bodega", label: "Devolver a bodega", icon: "inventory", onClick: () => void devolverABodega(item), disabled: cargando });
     if (puedeEnviarPrestamo(item)) acciones.push({ key: "prestamo", label: "Enviar a sede", icon: "send", onClick: () => abrirPrestamo(item), disabled: cargando });
     if (puedePasarAPendiente(item)) acciones.push({ key: "pendiente", label: "Marcar pendiente", icon: "clock", onClick: () => void cambiarEstado(item, "PENDIENTE"), disabled: cargando });
@@ -2029,9 +2065,9 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
               )}
 
               <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
-                Esta accion genera una factura electronica real. No marca los
-                equipos como pagados, no los elimina y no modifica caja,
-                prestamos ni ventas.
+                {pausaStand
+                  ? "Factura en pausa. El total del lote supera $2.000.000. Revisa la obligación de facturar antes de continuar."
+                  : "Esta acción genera una factura electrónica real del lote con pago inmediato o a crédito según la configuración del stand. La factura no cambia los pagos, la caja, los préstamos ni las ventas."}
               </div>
 
               <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
@@ -2046,12 +2082,12 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
                 <button
                   type="button"
                   onClick={() => void emitirFacturaStand()}
-                  disabled={cargando || !seleccionFacturaStandValida}
+                  disabled={cargando || !seleccionFacturaStandValida || pausaStand}
                   className="rounded-2xl bg-blue-700 px-5 py-3 text-sm font-bold text-white transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {cargando
                     ? "Verificando y enviando..."
-                    : "Emitir factura"}
+                    : pausaStand ? "Factura en pausa" : "Emitir factura"}
                 </button>
               </div>
             </div>
@@ -2419,6 +2455,7 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
               <p className="text-sm text-slate-600">
                 {itemCambio.referencia} - {itemCambio.sede?.nombre || "Sede sin configurar"}
               </p>
+              <p className="mt-2 text-sm text-slate-600">Si el equipo ya tiene una venta o factura, gestiona primero la devolución y su documento de ajuste.</p>
             </div>
 
             <div className="mt-5 grid gap-4 md:grid-cols-2">
@@ -2558,12 +2595,8 @@ vistaDisponible && (pestana === "deudas" || filtrosEstado.includes("DEUDA") || i
                 </label>
                 <input
                   value={formularioEditar.costo ? formatoPesos(Number(formularioEditar.costo)) : ""}
-                  onChange={(e) =>
-                    setFormularioEditar((actual) => ({
-                      ...actual,
-                      costo: e.target.value.replace(/\D/g, ""),
-                    }))
-                  }
+                  readOnly
+                  aria-label="Costo de adquisición protegido"
                   className="w-full rounded-2xl border border-slate-300 px-4 py-3 text-base text-slate-900 outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
                 />
               </div>

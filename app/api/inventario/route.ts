@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { ErrorCompra, comprasPorEquipo, registrarCompras, validarCompraEquipo } from "@/lib/iva-compras";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { esRolBodega, puedeAccederModulosOperativos } from "@/lib/access-control";
@@ -266,6 +267,7 @@ export async function GET(req: Request) {
       cantidadInventarioOrigen.set(key, (cantidadInventarioOrigen.get(key) ?? 0) + 1);
     }
 
+    const compras = await comprasPorEquipo(prisma, "SEDE", inventario.map((item) => item.id));
     const inventarioConPrestamo = inventario.map((item) => {
       const { facturaStandItem, ...inventarioItem } = item;
       const nombreAcreedor = nombreHistoricoAcreedor(item.deboA);
@@ -305,6 +307,7 @@ export async function GET(req: Request) {
 
       return {
         ...inventarioItem,
+        compra: compras.get(item.id) ?? null,
         inventarioPrincipalId: undefined,
         acreedorId: acreedor?.id ?? null,
         acreedorNombre: acreedor?.nombre ?? null,
@@ -384,7 +387,7 @@ export async function POST(req: Request) {
     await ensureVendorProfilesSchema();
     const resultado = await registrarCargaInventarioUnaVez({
       usuarioId: user.id, destino: "SEDE", clave, imeis,
-      solicitud: { imeis, referencia, tipoProducto, color, costo, distribuidor, sedeId, estadoFinanciero, deboA },
+      solicitud: { imeis, referencia, tipoProducto, color, costo, distribuidor, sedeId, estadoFinanciero, deboA, compra: data.compra },
       registrar: async (tx) => {
         if (!esAdmin && !(await leerIngresoDirectoSede(tx))) {
           throw new InventoryIntakeError(INGRESO_DIRECTO_DESHABILITADO, 403, "INGRESO_DESHABILITADO");
@@ -393,13 +396,16 @@ export async function POST(req: Request) {
         const sede = await tx.sede.findUnique({ where: { id: sedeId }, select: { nombre: true } });
         if (!sede) throw new InventoryIntakeError("Sede inválida.");
         if (esSedeVentas(sede.nombre)) throw new InventoryIntakeError("La sede VENTAS es informativa y no puede recibir equipos de inventario.");
-        const created = await tx.inventarioSede.createMany({
+        const compra = validarCompraEquipo(data.compra, costo);
+        const equipos = await tx.inventarioSede.createManyAndReturn({
+          select: { id: true, imei: true },
           data: imeis.map((imei) => ({
             imei, referencia, tipoProducto, color: color || null, costo, distribuidor, sedeId,
             estadoFinanciero, deboA, estadoActual: "BODEGA", origen: "MANUAL", inventarioPrincipalId: null,
           })),
         });
-        if (created.count !== imeis.length) throw new Error("La carga no se pudo completar.");
+        if (equipos.length !== imeis.length) throw new Error("La carga no se pudo completar.");
+        await registrarCompras(tx, { origen: "SEDE", usuarioId: user.id, sedeId, proveedor: distribuidor, equipos, compra });
         await tx.movimientoInventario.createMany({
           data: imeis.map((imei) => ({
             imei, tipoMovimiento: "INGRESO_SEDE", referencia, color: color || null,
@@ -411,12 +417,13 @@ export async function POST(req: Request) {
           where: { sedeId, imei: imeis[0] },
           select: { id: true, imei: true, referencia: true, tipoProducto: true, sedeId: true, estadoActual: true, estadoFinanciero: true },
         }) : null;
-        return { ok: true, mensaje: "Guardado correctamente", item, insertados: created.count, omitidos: 0, imeisOmitidos: [] as string[] };
+        return { ok: true, mensaje: "Guardado correctamente", item, insertados: equipos.length, omitidos: 0, imeisOmitidos: [] as string[] };
       },
     });
     return NextResponse.json(resultado, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof EntidadOperativaInactivaError) return NextResponse.json({ error: error.message }, { status: error.status });
+    if (error instanceof ErrorCompra) return NextResponse.json({ error: error.message }, { status: 400 });
     if (error instanceof InventoryIntakeError) {
       return NextResponse.json({ error: error.message, codigo: error.codigo }, { status: error.status });
     }

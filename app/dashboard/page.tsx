@@ -11,6 +11,7 @@ import { puedeConsultarExtensionesPayJoy } from "@/lib/payjoy-extensions-access"
 import prisma from "@/lib/prisma";
 import {
   esAdministradorCentral,
+  puedeConsultarIva,
   esRolAuditor,
   esPerfilAuditor,
   normalizarPerfilTipo,
@@ -40,6 +41,7 @@ import {
   type CommercialRankingItem,
 } from "@/lib/dashboard-commercial-summary";
 import { getDashboardCashSummary } from "@/lib/dashboard-financial-summary";
+import { consultarBolsaIva } from "@/lib/iva-dashboard";
 import { getVendorEarningsSummary } from "@/lib/vendor-earnings";
 import { getDashboardOperationalSummary } from "@/lib/dashboard-overview";
 import { getSalesRoleActivitySummary } from "@/lib/dashboard-sales-role-summary";
@@ -809,6 +811,7 @@ export default async function DashboardPage({
     !esPerfilVentas &&
     !esFacturador &&
     (!esSedeSoloInventario || esStandSoloInventario);
+  const puedeVerIva = puedeConsultarIva(session);
   const resultadosDashboard = mostrarDashboardOperativo
     ? await Promise.allSettled([
         esStandSoloInventario
@@ -834,11 +837,15 @@ export default async function DashboardPage({
             !esStandSoloInventario && (esAdmin || esSupervisor),
           fechaCorte: mesActual.end,
         }),
+        puedeVerIva
+          ? consultarBolsaIva(session, mesActual, sedeDashboardId)
+          : Promise.resolve(null),
       ])
     : null;
   const resultadoComercial = resultadosDashboard?.[0] ?? null;
   const resultadoFinanciero = resultadosDashboard?.[1] ?? null;
   const resultadoOperativo = resultadosDashboard?.[2] ?? null;
+  const resultadoIva = resultadosDashboard?.[3];
   const resumenComercialDisponible = resultadoComercial?.status === "fulfilled";
   const resumenFinancieroDisponible = resultadoFinanciero?.status === "fulfilled";
   const resumenOperativoDisponible = resultadoOperativo?.status === "fulfilled";
@@ -851,6 +858,9 @@ export default async function DashboardPage({
   }
   if (resultadoOperativo?.status === "rejected") {
     console.error("ERROR CARGANDO RESUMEN OPERATIVO DEL DASHBOARD:", resultadoOperativo.reason);
+  }
+  if (resultadoIva?.status === "rejected") {
+    console.error("ERROR CARGANDO BOLSA DE IVA:", resultadoIva.reason);
   }
 
   const resumenComercialMensual = mostrarDashboardOperativo
@@ -941,6 +951,8 @@ export default async function DashboardPage({
         )}
         {esAdministradorCentral(session) && <InvoiceDueNotifications userKey={`${session.id}:${session.perfilId ?? "usuario"}`} />}
         <OperationsDashboard
+          canViewIva={puedeVerIva}
+          bolsaIva={resultadoIva?.status === "fulfilled" ? resultadoIva.value : null}
           iphoneNavigation={puedeVerBodegaIphone ? bodegaIphoneNavigation : undefined}
           commercial={resumenComercialMensual}
           commercialAvailable={resumenComercialDisponible}
@@ -1113,6 +1125,9 @@ export default async function DashboardPage({
         { href: "/caja/gestion", label: "Ingresos / Gastos", tone: "secondary" },
         { href: "/caja/arqueo", label: "Arqueo", tone: "secondary" },
         { href: "/dashboard/financiero", label: "Panel financiero", tone: "secondary" },
+        ...(puedeConsultarIva(session)
+          ? ([{ href: "/dashboard/iva", label: "IVA y utilidad", tone: "secondary" }] as ModuleAction[])
+          : []),
         {
           href: esAdmin ? "/dashboard/financiero/cartera" : "/caja/cartera",
           label: "Cartera",
@@ -1425,7 +1440,7 @@ export default async function DashboardPage({
         {esAdmin && resumenComercialMensual ? (
           <section className="mt-6 grid gap-4 md:grid-cols-2 2xl:grid-cols-4">
             <MetricCard
-              label="Utilidad del mes"
+              label="Utilidad antes de notas crédito"
               value={formatoPesos(Number(resumenComercialMensual.utilidad || 0))}
               detail={`Acumulado de ${mesActual.label}.`}
               valueClassName="text-emerald-600"

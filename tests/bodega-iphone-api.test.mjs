@@ -6,6 +6,7 @@ import { crearBaseIphone, iphoneAdmin } from "./helpers/bodega-iphone-db.mjs";
 const route = "app/api/bodega-iphone/route.ts";
 const url = "http://qa.local/api/bodega-iphone";
 const equipo = {
+  compra: { fechaAdquisicion: "2026-10-31", tratamiento: "EXCLUIDA", ivaProveedor: "0", ivaDescontable: "0", soporte: "CC-1022" },
   accion: "ingresar", imeis: ["001234567890125", "001234567890126"],
   referencia: "iPhone 14", capacidad: "128 GB", condicion: "USADO", bateria: 85, color: "Negro",
   costo: "1500000.25", fechaIngreso: "2026-11-02", observaciones: "Compra de prueba",
@@ -122,7 +123,7 @@ test("abonos masivos, reintentos, pago total y edición auditada con saldos inde
   assert.equal(eventos[1].detalle.referencia, "TRX-01");
   assert.equal(eventos[0].detalle.color.antes, "Negro");
   const egresos = (await db.pg.query('SELECT id, tipo, concepto, valor, "sedeId" FROM "CajaMovimiento" ORDER BY id')).rows;
-  assert.deepEqual(egresos.map(({ id, ...movimiento }) => movimiento), [
+  assert.deepEqual(egresos.map(({ tipo, concepto, valor, sedeId }) => ({ tipo, concepto, valor, sedeId })), [
     { tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 1500000.25, sedeId: 1 },
     { tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 500000.3, sedeId: 1 },
     { tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 1200000.15, sedeId: 1 },
@@ -239,7 +240,7 @@ test("el catálogo deja seleccionar y retirar proveedores, con pagos e historial
 test("una compra histórica sin proveedor conserva su reintento y permite completar el dato una vez", async (t) => {
   const db = await crearBaseIphone(t, { aplicarCompra: false });
   const anterior = {
-    ...equipo, imeis: ["001234567890136"], estadoFinanciero: "CANCELADO", deuda: undefined,
+    ...equipo, compra: undefined, imeis: ["001234567890136"], estadoFinanciero: "CANCELADO", deuda: undefined,
     clave: "compra-historica-qa",
   };
   const ficha = db.load("lib/bodega-iphone-domain.ts").leerFichaIphone(anterior);
@@ -328,7 +329,7 @@ test("egresos iPhone de compra masiva y abonos son atómicos, idempotentes y no 
   assert.equal((await post(api, pagado)).status, 200);
   assert.deepEqual(await estado(), despues);
   const egresos = (await db.pg.query('SELECT id, tipo, concepto, valor, "sedeId" FROM "CajaMovimiento" ORDER BY id')).rows;
-  assert.deepEqual(egresos.map(({ id, ...asiento }) => asiento), [
+  assert.deepEqual(egresos.map(({ tipo, concepto, valor, sedeId }) => ({ tipo, concepto, valor, sedeId })), [
     { tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 3000000.5, sedeId: 1 },
     { tipo: "EGRESO", concepto: "EGRESO BODEGA IPHONE", valor: 200000.25, sedeId: 1 },
   ]);
@@ -348,7 +349,7 @@ test("egresos iPhone de compra masiva y abonos son atómicos, idempotentes y no 
   assert.equal(cajaIphone.saldo, -3200000.75);
   assert.equal(cajaIphone.cantidad, 2);
 
-  const antiguaPagada = { ...pagado, imeis: ["001234567890129"], clave: "compra-pagada-historica" };
+  const antiguaPagada = { ...pagado, compra: undefined, compra: undefined, imeis: ["001234567890129"], clave: "compra-pagada-historica" };
   const { leerFichaIphone } = db.load("lib/bodega-iphone-domain.ts");
   const fichaAnterior = leerFichaIphone(antiguaPagada);
   await db.pg.query(`

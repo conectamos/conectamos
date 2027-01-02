@@ -4,6 +4,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type { getMonthlyCommercialSummary } from "@/lib/dashboard-commercial-summary";
 import type { getDashboardCashSummary } from "@/lib/dashboard-financial-summary";
 import type { DashboardOperationalSummary } from "@/lib/dashboard-overview";
+import type { BolsaIva } from "@/lib/iva-dashboard";
 import DashboardFilters from "./dashboard-filters";
 import DashboardIcon, { type DashboardIconName } from "./dashboard-icon";
 import DashboardUtilityGate from "./dashboard-utility-gate";
@@ -424,7 +425,7 @@ function SalesUtilityChart({
         viewBox={`0 0 ${width} ${height}`}
         className="min-h-[285px] min-w-[700px] w-full"
         role="img"
-        aria-label={mostrarUtilidad ? "Número de ventas y utilidad por día" : "Número de ventas por día"}
+        aria-label={mostrarUtilidad ? "Número de ventas y utilidad por día antes de notas crédito" : "Número de ventas por día"}
       >
         <text x={padding.left} y="13" fill="#e30613" fontSize="9" fontWeight="700" letterSpacing="0.08em">
           VENTAS
@@ -500,7 +501,7 @@ function SalesUtilityChart({
         {mostrarUtilidad &&
           utilidadPoints.map(({ x, y }, index) => (
             <circle key={`utilidad-${data[index].fecha}`} cx={x} cy={y} r="2.8" fill="#159455">
-              <title>{`${data[index].fecha}: utilidad ${formatoPesos(data[index].utilidad)}`}</title>
+              <title>{`${data[index].fecha}: utilidad antes de notas crédito ${formatoPesos(data[index].utilidad)}`}</title>
             </circle>
           ))}
       </svg>
@@ -566,8 +567,8 @@ function PerformancePanel({ items, mostrarSoloVentas, context, ingresos, detaile
       return <div className={styles.salesRow} key={item.sedeId}><span title={item.nombre}>{item.nombre}</span><div className={styles.barTrack} style={{ "--share": `${share}%` } as CSSProperties}><div className={styles.bar} style={{ width: `${share}%` }} /><span className={styles.barCount} data-performance-sales-count>{formatoNumero(item.ventas)}</span></div></div>;
     })}</div>}
     <div className={styles.salesDetail}><HomeDetailDialog title="Detalle de ventas y rankings" context={context} buttonLabel="Ver detalle y rankings">
-      {!mostrarSoloVentas && <p className="mb-4 text-sm">Ingresos comerciales <strong>{formatoPesos(ingresos)}</strong></p>}
-      <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Sede</th><th>Ventas</th>{!mostrarSoloVentas && <><th>Ingresos</th><th>Utilidad</th></>}</tr></thead><tbody>{ordenados.map((item) => <tr key={item.sedeId}><td>{item.nombre}</td><td>{formatoNumero(item.ventas)}</td>{!mostrarSoloVentas && <><td className={item.ingresos < 0 ? styles.negative : undefined}>{formatoPesos(item.ingresos)}</td><td className={item.utilidad < 0 ? styles.negative : undefined}>{formatoPesos(item.utilidad)}</td></>}</tr>)}</tbody></table></div>
+      {!mostrarSoloVentas && <p className="mb-4 text-sm">Cobros directos netos <strong>{formatoPesos(ingresos)}</strong></p>}
+      <div className={styles.tableWrap}><table className={styles.table}><thead><tr><th>Sede</th><th>Ventas</th>{!mostrarSoloVentas && <><th>Cobros directos netos</th><th>Utilidad antes de notas crédito</th></>}</tr></thead><tbody>{ordenados.map((item) => <tr key={item.sedeId}><td>{item.nombre}</td><td>{formatoNumero(item.ventas)}</td>{!mostrarSoloVentas && <><td className={item.ingresos < 0 ? styles.negative : undefined}>{formatoPesos(item.ingresos)}</td><td className={item.utilidad < 0 ? styles.negative : undefined}>{formatoPesos(item.utilidad)}</td></>}</tr>)}</tbody></table></div>
       {detailedRankings}
     </HomeDetailDialog></div>
   </>;
@@ -852,6 +853,8 @@ export default function OperationsDashboard({
   puedeVerReporteSiigo,
   puedeVerExtensionesPayJoy = false,
   canManageInvoices = false,
+  canViewIva = false,
+  bolsaIva,
   canExportBaseDatos = false,
   canAccessCierre = false,
   canAccessCrm = false,
@@ -885,6 +888,8 @@ export default function OperationsDashboard({
   puedeVerReporteSiigo: boolean;
   puedeVerExtensionesPayJoy?: boolean;
   canManageInvoices?: boolean;
+  canViewIva?: boolean;
+  bolsaIva?: BolsaIva | null;
   canExportBaseDatos?: boolean;
   canAccessCierre?: boolean;
   canAccessCrm?: boolean;
@@ -900,8 +905,11 @@ export default function OperationsDashboard({
   const datosParciales =
     esStandSoloInventario
       ? !operationalAvailable
-      : !commercialAvailable || !financialAvailable || !operationalAvailable;
+      : !commercialAvailable || !financialAvailable || !operationalAvailable || (canViewIva && !bolsaIva);
   const reportHref = esAdmin ? "/dashboard/reportes" : "/dashboard/analitico";
+  const ivaLinks: NavigationItem[] = canViewIva
+    ? [{ href: "/dashboard/iva", icon: "pie", label: "IVA y utilidad" }]
+    : [];
   const nuevoInventario: NavigationItem[] = puedeIngresarInventario
     ? [{ href: "/inventario/nuevo", icon: "inventory", label: "Nuevo inventario" }]
     : [];
@@ -952,6 +960,7 @@ export default function OperationsDashboard({
       icon: "cash",
       links: [
         ...invoicePaymentLinks,
+        ...ivaLinks,
         { href: "/cierre", label: "CIERRE", description: "Créditos efectivos por financiera y periodo.", icon: "reports" },
         { href: "/caja/cierre-dia", label: "Cierre del día" },
         { href: "/caja/gestion", label: "Ingresos / gastos" },
@@ -1175,6 +1184,7 @@ export default function OperationsDashboard({
   const quickActions = [...roleQuickActions, ...payJoyExtensionLinks];
   const visibleNavigation = [
     ...navigationItems,
+    ...ivaLinks,
     ...(iphoneNavigation ? [iphoneNavigation] : []),
     ...crmNavigation.filter((link) => !navigationItems.some((item) => item.href === link.href)),
     ...(canManageInvoices ? [obligationsNavigation] : []),
@@ -1193,12 +1203,20 @@ export default function OperationsDashboard({
       {esStandSoloInventario ? <StandInventoryContent coverageLabel={coverageLabel} operational={operational} operationalAvailable={operationalAvailable} quickActions={quickActions} toolGroups={toolGroups} usuario={usuario} storageUserKey={storageUserKey} /> : <>
         <section className={styles.metrics} aria-label="Indicadores principales">
           <HomeMetric label="Ventas" value={commercialAvailable ? formatoNumero(commercial.ventas) : "No disponible"} icon="sales" />
-          {esAdmin ? <><HomeMetric label="Utilidad" value={commercialAvailable ? formatoPesos(commercial.utilidad) : "No disponible"} icon="loans" negative={commercialAvailable && commercial.utilidad < 0} /><HomeMetric label="Caja" value={financialAvailable && financial ? formatoPesos(financial.cajaDisponible) : "No disponible"} icon="cash" negative={!!financial && financial.cajaDisponible < 0} /></> : <>
+          {esAdmin ? <><HomeMetric label="Utilidad antes de notas crédito" value={commercialAvailable ? formatoPesos(commercial.utilidad) : "No disponible"} icon="loans" negative={commercialAvailable && commercial.utilidad < 0} /><HomeMetric label="Caja" value={financialAvailable && financial ? formatoPesos(financial.cajaDisponible) : "No disponible"} icon="cash" negative={!!financial && financial.cajaDisponible < 0} /></> : <>
             <DashboardUtilityGate key={context} coverageLabel={coverageLabel} requiereClave period={period} periodLabel={periodLabel} showCashCard={!modoSupervisorSinMontos} variant="home" />
             {modoSupervisorSinMontos && <HomeMetric label="Caja" value={financialAvailable && financial ? formatoPesos(financial.cajaDisponible) : "No disponible"} icon="cash" negative={!!financial && financial.cajaDisponible < 0} />}
           </>}
           <HomeMetric label="En bodega" value={operationalAvailable ? formatoNumero(operational.equiposEnBodega) : "No disponible"} icon="inventory" />
         </section>
+        {canViewIva && <section className={styles.bolsaIva} aria-label="Bolsa IVA">
+          <h2><DashboardIcon name="wallet" />Bolsa IVA</h2>
+          {bolsaIva?.primerDocumento ? <>
+            <div>IVA facturado del mes menos notas crédito<strong>{formatoPesos(Number(bolsaIva.mes))}</strong></div>
+            <div>Acumulado desde el {bolsaIva.primerDocumento}<strong>{formatoPesos(Number(bolsaIva.acumulado))}</strong></div>
+          </> : <p>{bolsaIva ? "Sin documentos aceptados registrados hasta este mes." : "IVA facturado no disponible."}</p>}
+          <Link href={`/dashboard/iva?period=${encodeURIComponent(period)}${sedeId ? `&sedeId=${sedeId}` : ""}`}>Ver IVA y utilidad</Link>
+        </section>}
         <section className={styles.pending} aria-label="Pendientes operativos">
           <div className={styles.pendingTitle}><span><DashboardIcon name="warning" /></span>Pendientes <strong>{operationalAvailable ? formatoNumero(operational.pendientesTotal) : "No disponibles"}</strong></div>
           {operationalAvailable && <>
@@ -1210,7 +1228,7 @@ export default function OperationsDashboard({
         </section>
         <section className={styles.analytics} aria-label="Actividad comercial">
           <OperationsTabs sales={commercialAvailable ? <PerformancePanel items={commercial.rendimientoPorSede} mostrarSoloVentas={modoSupervisorSinMontos} context={context} ingresos={commercial.ingresos} detailedRankings={detailedRankings} /> : unavailable}
-            evolution={commercialAvailable ? <><p className="mb-3 text-xs text-slate-500">{context} · Ventas{esAdmin ? " y utilidad" : ""} por día</p><SalesUtilityChart data={commercial.tendenciaDiaria} mostrarUtilidad={esAdmin} /></> : unavailable}
+            evolution={commercialAvailable ? <><p className="mb-3 text-xs text-slate-500">{context} · Ventas por día{esAdmin ? " y utilidad antes de notas crédito" : ""}</p><SalesUtilityChart data={commercial.tendenciaDiaria} mostrarUtilidad={esAdmin} /></> : unavailable}
             financial={commercialAvailable ? <FinancialTab financieras={commercial.topFinancieras} ocultarMonto={modoSupervisorSinMontos} /> : unavailable} />
           <div className={styles.leader}>{commercialAvailable ? <><LeadingFinancialPanel financieras={commercial.topFinancieras} ocultarMonto={modoSupervisorSinMontos} />{esAdmin && <PayJoyAdvisorsPanel asesores={commercial.topAsesoresPayJoy} context={context} />}</> : <><p className={styles.leaderLabel}>Financiera líder</p>{unavailable}</>}</div>
         </section>

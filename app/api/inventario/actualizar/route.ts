@@ -159,7 +159,7 @@ export async function POST(req: Request) {
     }
 
     if (Number(item.costo) !== costo) {
-      cambios.push(`costo: ${item.costo} -> ${costo}`);
+      return NextResponse.json({ error: "El costo de adquisición se conserva para mantener el historial." }, { status: 409 });
     }
 
     if ((item.distribuidor || "") !== distribuidor) {
@@ -182,7 +182,6 @@ export async function POST(req: Request) {
         referencia,
         tipoProducto,
         color: color || null,
-        costo,
         distribuidor,
         estadoFinanciero,
         deboA: estadoFinanciero === "DEUDA" ? deboA : null,

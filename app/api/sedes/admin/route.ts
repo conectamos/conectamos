@@ -7,6 +7,7 @@ import { puedeEliminarEntidadesCentrales } from "@/lib/admin-entity-removal-acce
 import { AdminEntityRemovalError, eliminarSedeAdministrativa } from "@/lib/admin-entity-removal";
 import { esAdministradorCentral } from "@/lib/access-control";
 import { ORDEN_CATALOGO_SEDES } from "@/lib/sedes";
+import { CODIGO_BIEN_IVA19 } from "@/lib/iva";
 
 function esAdmin(rolNombre: string) {
   return ["ADMIN", "AUDITOR"].includes(String(rolNombre || "").trim().toUpperCase());
@@ -412,6 +413,54 @@ async function reordenarSede(body: Record<string, unknown>) {
   });
 }
 
+async function autocompletarProductoSiigo(body: Record<string, unknown>, autorId: number) {
+  // El cliente indica qué valores vio. El producto de destino se decide en el servidor.
+  const invalidos = () => NextResponse.json({ error: "Revisa la lista de sedes de Siigo." }, { status: 400 });
+  if (Object.keys(body).length !== 2 || !Array.isArray(body.sedes) || !body.sedes.length) {
+    return invalidos();
+  }
+  const previos = new Map<number, string | null>();
+  for (const sede of body.sedes) {
+    if (!sede || Object.keys(sede).length !== 2 || !Number.isSafeInteger(sede.id) || sede.id <= 0 ||
+        previos.has(sede.id) || !(sede.siigoItemCode === null || typeof sede.siigoItemCode === "string")) {
+      return invalidos();
+    }
+    previos.set(sede.id, sede.siigoItemCode);
+  }
+
+  const cambios = await prisma.$transaction(async (tx) => {
+    const actuales = await tx.$queryRaw<Array<{ id: number; siigoItemCode: string | null }>>`
+      SELECT "id", "siigoItemCode" FROM "Sede"
+      WHERE "eliminadoEn" IS NULL ORDER BY "id" FOR UPDATE
+    `;
+    if (actuales.length !== previos.size ||
+        actuales.some(({ id, siigoItemCode }) => previos.get(id) !== siigoItemCode)) {
+      return null;
+    }
+    const pendientes = actuales.filter(sede => sede.siigoItemCode !== CODIGO_BIEN_IVA19);
+    if (pendientes.length) {
+      // Al igual que en el reordenamiento, conservar updatedAt y las sesiones de acceso financiero.
+      const cantidad = await tx.$executeRaw`
+        UPDATE "Sede" SET "siigoItemCode" = ${CODIGO_BIEN_IVA19}
+        WHERE "eliminadoEn" IS NULL AND "id" = ANY(${pendientes.map(sede => sede.id)}::int[])
+      `;
+      if (cantidad !== pendientes.length) throw new Error("Actualización incompleta del producto de telefonía");
+    }
+    return pendientes;
+  });
+  if (!cambios) {
+    return NextResponse.json({
+      error: "Cambió la lista de sedes o su producto de telefonía. Actualiza la página y revisa los cambios.",
+    }, { status: 409 });
+  }
+  if (cambios.length) {
+    console.info("SIIGO_PRODUCTO_SEDES", {
+      autorId, fecha: new Date().toISOString(), anteriores: cambios, producto: CODIGO_BIEN_IVA19,
+    });
+  }
+  return NextResponse.json({ ok: true, siigoItemCode: CODIGO_BIEN_IVA19, actualizadas: cambios.length });
+}
+
 export async function PATCH(req: Request) {
   try {
     const session = await requireAdmin();
@@ -421,6 +470,9 @@ export async function PATCH(req: Request) {
     }
 
     const body = (await req.json()) as Record<string, unknown>;
+    if (body?.accion === "autocompletarProductoSiigo") {
+      return await autocompletarProductoSiigo(body, session.user.id);
+    }
     if (body?.accion === "reordenar") {
       if (!esAdministradorCentral(session.user)) {
         return NextResponse.json({ error: "Solo el administrador central puede reordenar las sedes." }, { status: 403 });

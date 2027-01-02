@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { comprasPorEquipo } from "@/lib/iva-compras";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { puedeEliminarRegistros } from "@/lib/access-control";
@@ -122,6 +123,7 @@ export async function POST(req: Request) {
         .filter(Boolean)
     );
 
+    const compras = await comprasPorEquipo(prisma, "PRINCIPAL", items.map((item) => item.id));
     const eliminablesBodega: typeof items = [];
     const eliminablesCorreccion: Array<{
       item: (typeof items)[number];
@@ -131,6 +133,10 @@ export async function POST(req: Request) {
     const omitidos: typeof items = [];
 
     for (const item of items) {
+      if (compras.has(item.id)) {
+        omitidos.push(item);
+        continue;
+      }
       const estadoPrincipal = String(item.estado || "BODEGA").toUpperCase();
       const estadoCobro = String(item.estadoCobro || "").toUpperCase();
       const inventariosItem = inventarioSedeVinculado.filter(
@@ -194,7 +200,7 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           error:
-            "No hay equipos elegibles para eliminar. Solo se eliminan equipos en BODEGA o envios en PRESTAMO sin ventas, pagos ni movimientos posteriores.",
+            compras.size ? "Las adquisiciones registradas requieren un ajuste documentado." : "No hay equipos elegibles para eliminar. Solo se eliminan equipos en BODEGA o envios en PRESTAMO sin ventas, pagos ni movimientos posteriores.",
           omitidos: omitidos.length,
           detallesOmitidos: omitidos.map((item) => item.imei),
         },

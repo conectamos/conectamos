@@ -48,14 +48,12 @@ type VistaFiltro = "HOY" | "FECHA" | "TODAS";
 export default function VentasPage() {
   const [ventas, setVentas] = useState<Venta[]>([]);
   const [cajaNetaMovimientos, setCajaNetaMovimientos] = useState(0);
-  const [mensaje, setMensaje] = useState("");
   const [user, setUser] = useState<SessionUser | null>(null);
   const [sedesReporte, setSedesReporte] = useState<Sede[]>([]);
   const [busqueda, setBusqueda] = useState("");
   const [vista, setVista] = useState<VistaFiltro>("HOY");
   const [fechaFiltro, setFechaFiltro] = useState(() => getTodayBogotaDateKey());
   const [vistaSedeId, setVistaSedeId] = useState("TODAS");
-  const [eliminandoVentaId, setEliminandoVentaId] = useState<number | null>(null);
   const [cargandoVentas, setCargandoVentas] = useState(false);
   const [ventasCargadas, setVentasCargadas] = useState(false);
   const [cajaResumenCargada, setCajaResumenCargada] = useState(false);
@@ -71,7 +69,6 @@ export default function VentasPage() {
   const solicitudCaja = useRef(0);
   const rolActual = user?.rolNombre?.toUpperCase() || "";
   const esAdmin = ["ADMIN", "AUDITOR"].includes(rolActual);
-  const puedeEliminar = rolActual === "ADMIN";
   const consultaScope = esAdmin ? `admin:${vistaSedeId}` : `sede:${user?.sedeId ?? ""}`;
 
   const cargarUsuario = async () => {
@@ -262,40 +259,6 @@ export default function VentasPage() {
     });
   }, [busqueda, fechaFiltro, ventas, ventasHoy, vista]);
 
-  const eliminarVenta = async (ventaId: number) => {
-    const confirmado = window.confirm(
-      "Esta venta se eliminara y el equipo volvera a BODEGA. Deseas continuar?"
-    );
-
-    if (!confirmado) {
-      return;
-    }
-
-    try {
-      setEliminandoVentaId(ventaId);
-      setMensaje("");
-
-      const res = await fetch(`/api/ventas?id=${ventaId}`, {
-        method: "DELETE",
-        credentials: "same-origin",
-      });
-
-      const data = await res.json();
-
-      if (!res.ok) {
-        setMensaje(data.error || "No se pudo eliminar la venta");
-        return;
-      }
-
-      setMensaje(data.mensaje || "Venta eliminada correctamente");
-      await cargarVentas();
-    } catch {
-      setMensaje("Error eliminando la venta");
-    } finally {
-      setEliminandoVentaId(null);
-    }
-  };
-
   const navigationItems: NavigationItem[] = [
     { href: "/dashboard", icon: "home", label: "Inicio" },
     { href: "/ventas", icon: "sales", label: "Ventas" },
@@ -360,7 +323,6 @@ export default function VentasPage() {
               <SalesProfile name={user?.nombre || user?.usuario || "Cargando usuario"} role={user?.rolNombre || "Sesión activa"} />
             </div>
           </header>
-          {mensaje && <div className={styles.notice} role="status">{mensaje}</div>}
           {errores.length > 0 && <div className={styles.notice} role="alert"><div>{errores.map((error) => <p key={error}>{error}</p>)}{ventasDisponibles && errorVentas && <p>Se muestran las últimas ventas cargadas para esta cobertura.</p>}{cajaDisponible && errorCaja && <p>La caja acumulada conserva el último saldo cargado para esta cobertura.</p>}</div><button type="button" onClick={reintentar}>Reintentar</button></div>}
           <section className={styles.summary} aria-labelledby="resumen-dia">
             <div className={styles.summaryHeader}><h2 id="resumen-dia">Hoy · {fechaHoy}</h2><span>Cobertura: {coberturaActual}</span></div>
@@ -368,7 +330,7 @@ export default function VentasPage() {
               <SalesMetric icon="sales" label="Ventas" value={valorMetrica(ventasHoy.length)} primary />
               <SalesMetric icon="trend" label="Ingresos" value={valorMetrica(formatoPesos(totalIngresosHoy))} negative={totalIngresosHoy < 0} />
               <SalesMetric icon="cash" label="Caja" value={valorMetrica(formatoPesos(totalCajaHoy))} negative={totalCajaHoy < 0} />
-              <SalesMetric icon="reports" label="Utilidad" value={valorMetrica(formatoPesos(totalUtilidadHoy))} negative={totalUtilidadHoy < 0} />
+              <SalesMetric icon="reports" label="Utilidad antes de notas crédito" value={valorMetrica(formatoPesos(totalUtilidadHoy))} negative={totalUtilidadHoy < 0} />
             </div>
           </section>
           <section className={`${styles.summary} ${styles.accumulated}`} aria-labelledby="resumen-acumulado">
@@ -395,7 +357,7 @@ export default function VentasPage() {
                 <caption className="sr-only">Ventas de {coberturaActual}. {vista === "HOY" ? `Hoy, ${fechaHoy}` : vista === "FECHA" ? `Fecha: ${fechaFiltro}` : "Todas las fechas"}.</caption>
                 <thead><tr><th scope="col">Venta / Fecha</th><th scope="col">Equipo / IMEI</th><th scope="col">Asesores</th><th scope="col">Cobro</th><th scope="col">Financieras</th><th scope="col">Resultado</th><th scope="col">Sede</th><th scope="col"><span className="sr-only">Acciones</span></th></tr></thead>
                 <tbody>
-                  {ventasPaginadas.map((venta) => <SaleRows key={venta.id} sale={venta} expanded={detallesAbiertos.includes(venta.id)} esAdmin={esAdmin} puedeEliminar={puedeEliminar} deleting={eliminandoVentaId === venta.id} onToggle={() => alternarDetalle(venta.id)} onDelete={() => void eliminarVenta(venta.id)} />)}
+                  {ventasPaginadas.map((venta) => <SaleRows key={venta.id} sale={venta} expanded={detallesAbiertos.includes(venta.id)} esAdmin={esAdmin} onToggle={() => alternarDetalle(venta.id)} />)}
                   {!ventasPaginadas.length && <tr><td colSpan={8} className={styles.empty}>{!ventasDisponibles ? <><strong>{errorVentas || errorUsuario ? "No se pudo completar la consulta" : "Cargando ventas…"}</strong><span>{errorVentas || errorUsuario ? "Reintenta para consultar los datos de esta cobertura." : "Preparando el resumen y los registros de la cobertura autorizada."}</span></> : <><strong>Sin resultados</strong><span>No hay ventas que coincidan con los filtros aplicados.</span></>}</td></tr>}
                 </tbody>
               </table>

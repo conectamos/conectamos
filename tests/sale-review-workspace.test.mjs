@@ -31,7 +31,7 @@ const record = {
   financierasDetalle: [{ plataformaCredito: 'PAYJOY', creditoAutorizado: '1450583', cuotaInicial: '250000', tipoPagoInicial: 'TRANSFERENCIA', valorCuota: '196700', numeroCuotas: '12', frecuenciaCuota: 'QUINCENAL' }],
   createdAt: '2026-10-10T14:00:00.000Z', updatedAt: '2026-10-10T14:01:00.000Z',
 };
-const inventory = { id: 81001, imei: record.serialImei, referencia: record.referenciaEquipo, color: 'Plata', costo: 1350000, sedeId: 7, sedeNombre: 'SEDE QA', estadoActual: 'BODEGA', origen: 'INVENTARIO_SEDE' };
+const inventory = { regla: { id: 1, categoria: 'TELEFONIA', porcentaje: 0, tratamiento: 'EXCLUIDO' }, id: 81001, imei: record.serialImei, referencia: record.referenciaEquipo, color: 'Plata', costo: 1350000, sedeId: 7, sedeNombre: 'SEDE QA', estadoActual: 'BODEGA', origen: 'INVENTARIO_SEDE' };
 
 function load(file, imports = {}, injected = {}, transform = text => text) {
   const output = ts.transpileModule(transform(source(file)), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
@@ -368,10 +368,61 @@ test('respuestas tardías de otro IMEI no sustituyen equipo, disponibilidad ni d
   assert.equal(instance.state.referencia, nextRecord.referenciaEquipo); assert.equal(instance.state.registroVendedor.serialImei, nextImei);
 });
 
-test('contado oculta financiación sin alterar caja y permite ingreso cero registrado cuando corresponda', async () => {
+test('contado oculta financiación sin alterar caja y bloquea una factura en cero', async () => {
   const row = { ...record, plataformaCredito: 'CONTADO', financierasDetalle: [], medioPago1Tipo: 'EFECTIVO', medioPago1Valor: '0', cuotaInicial: '0' };
   const instance = probe({ row }); const tree = await instance.settle();
   assert.equal(instance.state.ingreso1Base, '0'); assert.equal(instance.view.mostrarFinancieras, false);
   assert.equal(instance.view.totalFinancierasNetas, 0); assert.equal(instance.view.totalIngresosNetos, 0); assert.equal(instance.view.cajaOficina, 0);
-  assert.equal(instance.view.utilidad, -inventory.costo); assert.equal(approve(tree).props.disabled, false);
+  assert.equal(instance.view.utilidad, null); assert.equal(approve(tree).props.disabled, true);
+});
+
+test('la aprobación separa automáticamente los $1.700.000 y usa solo el costo contable', async () => {
+  const row = { ...record, plataformaCredito: 'CONTADO', financierasDetalle: [], medioPago1Tipo: 'EFECTIVO', medioPago1Valor: '1700000', cuotaInicial: '1700000' };
+  const item = { ...inventory, costoContable: 1000000, regla: { ...inventory.regla, porcentaje: 19, tratamiento: 'GRAVADO', impuestoSiigoId: 7 } };
+  const instance = probe({ row, item });
+  const tree = await instance.settle();
+  const fiscal = instance.view.proyeccion.fiscal;
+  assert.equal(fiscal.total, 1700000);
+  assert.equal(fiscal.neto, 1428571.43);
+  assert.equal(fiscal.iva, 271428.57);
+  assert.equal(fiscal.utilidad, 428571.43);
+  assert.match(textOf(tree), /Base gravable \$ 1\.428\.571/);
+  assert.match(textOf(tree), /IVA 19 % · \$ 271\.429/);
+  control(tree, n => n.props?.id === 'invoice-price').props.onChange({ target: { value: '1750000' } });
+  const changed = await instance.settle();
+  assert.match(textOf(changed), /debe coincidir con los pagos/);
+  assert.equal(approve(changed).props.disabled, true);
+});
+
+test('NOTE 17 · al revisar la venta solo la intermediación cambia con la financiera', async () => {
+  for (const [nombre, tasa, cargo, costoContable, utilidad] of [
+    ['PAYJOY', 0, 0, 785000, 124369.75], ['PAYJOY', 3, 30000, 785000, 94369.75], ['ADDI', 5, 50000, 785000, 74369.75],
+    ['PAYJOY', 0, 0, 659663.87, 249705.88], ['PAYJOY', 3, 30000, 659663.87, 219705.88], ['ADDI', 5, 50000, 659663.87, 199705.88],
+  ]) {
+    const row = {
+      ...record, referenciaEquipo: 'NOTE 17 256GB', plataformaCredito: nombre, creditoAutorizado: '1000000',
+      cuotaInicial: '100000', medioPago1Tipo: 'EFECTIVO', medioPago1Valor: '100000',
+      financierasDetalle: [{ ...record.financierasDetalle[0], plataformaCredito: nombre,
+        creditoAutorizado: '1000000', cuotaInicial: '100000', tipoPagoInicial: 'EFECTIVO' }],
+    };
+    const item = { ...inventory, referencia: row.referenciaEquipo, costo: 785000,
+      ...(costoContable === 785000 ? {} : { costoContable }),
+      regla: { ...inventory.regla, porcentaje: 19, tratamiento: 'GRAVADO', codigoSiigo: '001', impuestoSiigoId: 2131 } };
+    const instance = probe({ row, item });
+    await instance.settle();
+    Object.assign(instance.state, {
+      financierasCatalogo: [{ id: 1, nombre, aplicaIntermediacion: tasa > 0, porcentajeIntermediacion: tasa }],
+      comision: '10000', salida: '5000', confirmoEfectivoRecibido: true,
+    });
+    const tree = await instance.settle();
+    const { fiscal } = instance.view.proyeccion;
+    assert.deepEqual([fiscal.total, fiscal.neto, fiscal.iva, fiscal.costoContable], [1100000, 924369.75, 175630.25, costoContable]);
+    assert.deepEqual([fiscal.comisionFinanciera, fiscal.utilidad, instance.view.utilidad], [cargo, utilidad, utilidad]);
+    assert.match(textOf(tree), /IVA 19 % · \$ 175\.630/);
+    await instance.view.guardar();
+    const payload = JSON.parse(instance.calls.find(c => c.url === '/api/ventas').options.body);
+    assert.deepEqual([payload.precioFinal, payload.ingreso1Base, payload.costoEquipoEsperado], [1100000, 100000, 785000]);
+    assert.equal(payload.costoContableEsperado, costoContable);
+    assert.deepEqual(payload.financierasDetalle, [{ nombre, valor: 1000000 }]);
+  }
 });

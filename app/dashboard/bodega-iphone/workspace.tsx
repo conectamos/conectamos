@@ -1,5 +1,7 @@
 "use client";
 
+import { DetalleCompra } from "@/app/inventario/_components/detalle-compra";
+
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_components/dashboard-icon";
@@ -418,6 +420,7 @@ export default function IphoneWarehouse() {
                     <th scope="row">
                       <strong>{item.referencia}</strong>
                       <small>{item.capacidad} · {formatoPesos(item.costo)}</small>
+                      <DetalleCompra compra={item.compra} />
                     </th>
                     <td><code className={styles.imei}>{item.imei}</code>
                       {item.fechaIngreso && <small>Ingreso <time dateTime={item.fechaIngreso}>{dateLabel(item.fechaIngreso)}</time></small>}

@@ -8,6 +8,8 @@ import {
   type PointerEvent,
 } from "react";
 import Link from "next/link";
+import { liquidarLinea, motivoPausaFactura, type TarifaVenta } from "@/lib/iva";
+import { observarTarifaVenta } from "@/lib/iva-vendedor";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   detalleFinancieraTieneDatos,
@@ -1249,6 +1251,8 @@ export default function VendedorRegistroWorkspace({
   const [imeiDetalle, setImeiDetalle] = useState("");
   const [equipoEncontrado, setEquipoEncontrado] =
     useState<EquipoEncontrado | null>(null);
+  const [reglaIva, setReglaIva] = useState<TarifaVenta | null>(null);
+  const [precioDeclarado, setPrecioDeclarado] = useState<string | null>(null);
   const [pasoActual, setPasoActual] = useState<PasoVenta>(1);
   const [erroresCampos, setErroresCampos] = useState<ErroresCampos>({});
   const [resumenMovilAbierto, setResumenMovilAbierto] = useState(false);
@@ -1287,6 +1291,21 @@ export default function VendedorRegistroWorkspace({
     ingresoContado2Visible
   );
 
+  const totalFinanciado = esServicioFinanciera(form.servicio) ? form.financierasDetalle.slice(0, financierasVisibles)
+    .reduce((suma, credito) => suma + moneyInputToNumber(credito.creditoAutorizado), 0) : 0;
+  const totalRegistrado = ingresosResumen.reduce((suma, pago) => suma + moneyInputToNumber(pago.valor), 0) + totalFinanciado;
+  const precioFinal = precioDeclarado === null ? totalRegistrado : moneyInputToNumber(precioDeclarado);
+  const errorPrecio = precioFinal !== totalRegistrado ? "El precio final debe coincidir con los pagos y créditos." :
+    precioFinal > 999999999999 ? "Revisa el precio final." : "";
+  const lineaIva = reglaIva?.categoria === form.tipoProducto && precioFinal > 0 && precioFinal <= 999999999999 ?
+    liquidarLinea(reglaIva, "Equipo", precioFinal) : null;
+  const pausaFacturacion = precioFinal > 0 && !errorPrecio ? motivoPausaFactura(precioFinal, totalFinanciado === 0) : null;
+
+  useEffect(() => {
+    if (registroEditandoConvertido || pasoActual < 3) return;
+    return observarTarifaVenta(form.tipoProducto, setReglaIva);
+  }, [form.tipoProducto, pasoActual, registroEditandoConvertido]);
+
   useEffect(() => {
     documentoActualRef.current = onlyDigits(form.documentoNumero, 15);
   }, [form.documentoNumero]);
@@ -1313,6 +1332,7 @@ export default function VendedorRegistroWorkspace({
     setRegistroDuplicadoAlerta(null);
     setDuplicadoModalCerrado(false);
     setSignaturePadKey((current) => current + 1);
+    setPrecioDeclarado(null);
     setFinancierasVisibles(1);
     setIngresoContado2Visible(false);
     setRegistroEditando(null);
@@ -3092,6 +3112,7 @@ export default function VendedorRegistroWorkspace({
         const mapped = mapRegistroToForm(registro, session);
 
         setRegistroEditando(registro);
+        setPrecioDeclarado(null);
         setForm(mapped.form);
         setPasoActual(1);
         setErroresCampos({});
@@ -3227,7 +3248,7 @@ export default function VendedorRegistroWorkspace({
           errores.fotoEntregaDataUrl = "La foto de entrega es obligatoria";
         }
         if (esServicioContado(form.servicio) && !form.facturaFotoDataUrl) {
-          errores.facturaFotoDataUrl = "La foto de la factura es obligatoria";
+          errores.facturaFotoDataUrl = "Adjunta el soporte de la venta de contado";
         }
       }
 
@@ -3324,10 +3345,11 @@ export default function VendedorRegistroWorkspace({
           }
         }
         if (!form.facturaFotoDataUrl) {
-          errores.facturaFotoDataUrl = "La foto de la factura es obligatoria";
+          errores.facturaFotoDataUrl = "Adjunta el soporte de la venta de contado";
         }
       }
 
+      if (errorPrecio && !registroEditandoConvertido) errores.precioFinal = errorPrecio;
       if (!esJaladorSeleccionable(form.jaladorNombre, opcionesJaladores, jaladores.length > 0)) {
         errores.jaladorNombre = "Selecciona el jalador";
       }
@@ -3359,6 +3381,7 @@ export default function VendedorRegistroWorkspace({
   };
 
   const validarFormularioVisible = () => {
+    if (errorPrecio && !registroEditandoConvertido) return errorPrecio;
     if (registroEditandoConvertido) {
       if (!isTextFilled(form.clienteNombre)) {
         return "El nombre del cliente es obligatorio";
@@ -3466,7 +3489,7 @@ export default function VendedorRegistroWorkspace({
         }
       }
       if (!form.facturaFotoDataUrl) {
-        return "Debes adjuntar la foto de la factura";
+        return "Adjunta el soporte de la venta de contado";
       }
     }
 
@@ -3663,6 +3686,7 @@ export default function VendedorRegistroWorkspace({
         const mapped = mapRegistroToForm(registro, session);
 
         setRegistroEditando(registro);
+        setPrecioDeclarado(null);
         setForm(mapped.form);
         setFinancierasVisibles(mapped.financierasVisibles);
         setIngresoContado2Visible(debeMostrarSegundoIngreso(mapped.form));
@@ -4121,12 +4145,12 @@ export default function VendedorRegistroWorkspace({
                 </div>
                 <div>
                   <span className="block text-[11px] font-black uppercase tracking-[0.18em] text-emerald-700">
-                    Factura contado
+                    Soporte de contado
                   </span>
                   <strong>
                     {esServicioContado(form.servicio)
                       ? form.facturaFotoDataUrl
-                        ? "Lista"
+                        ? "Listo"
                         : "Pendiente"
                       : "No aplica"}
                   </strong>
@@ -4655,6 +4679,38 @@ export default function VendedorRegistroWorkspace({
                 )}
               </div>
             </section>
+            )}
+
+            {pasoActual >= 3 && !registroEditandoConvertido && (
+              <section className={formSectionClass + " p-5"} aria-labelledby="precio-final-title">
+                <h2 id="precio-final-title" className="mb-4 text-lg font-bold">Precio de venta</h2>
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <label className={fieldLabelClass}>
+                    Precio final con IVA
+                    <input inputMode="numeric" className={inputClass(pasoActual === 4)}
+                      value={precioDeclarado ?? (precioFinal ? formatearPesoInput(precioFinal) : "")}
+                      readOnly={pasoActual === 4} placeholder="$ 0" aria-invalid={Boolean(errorPrecio)}
+                      onChange={event => {
+                        const valor = formatearPesoInput(event.target.value);
+                        setPrecioDeclarado(valor || null);
+                        if (esServicioContado(form.servicio) && !ingresoContado2Visible) setField("medioPago1Valor", valor);
+                      }} />
+                  </label>
+                  <div className={fieldLabelClass}>Pagos y créditos<strong>{formatMoney(totalRegistrado)}</strong></div>
+                  {lineaIva ? <>
+                    <div className={fieldLabelClass}>{lineaIva.regla.tratamiento === "EXCLUIDO" ? "Valor excluido" : "Base gravable"}
+                      <strong>{formatMoney(lineaIva.neto)}</strong></div>
+                    <div className={fieldLabelClass}>IVA incluido · {lineaIva.regla.porcentaje} %
+                      <strong>{formatMoney(lineaIva.total - Math.round(lineaIva.neto))}</strong></div>
+                  </> : <p className="text-sm text-slate-600 sm:col-span-2" role="status">
+                    {precioFinal ? "No hay tarifa disponible. Confirma con administración antes de la entrega." : "Ingresa el precio para consultar el IVA."}
+                  </p>}
+                </div>
+                <FieldError message={errorPrecio} />
+                {pausaFacturacion && <p role="status" className="mt-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+                  La factura quedará en pausa al aprobar la venta · {pausaFacturacion}.
+                </p>}
+              </section>
             )}
 
             {pasoActual === 3 && esServicioFinanciera(form.servicio) && !registroEditandoConvertido && (
@@ -5844,10 +5900,10 @@ export default function VendedorRegistroWorkspace({
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div>
                       <p className="text-sm font-black text-slate-950">
-                        Foto de la factura
+                        Soporte de la venta
                       </p>
                       <p className="mt-1 text-xs text-slate-600">
-                        Obligatoria para ventas de contado.
+                        Adjunta una foto del comprobante de pago o del soporte de la venta de contado.
                       </p>
                     </div>
                     <button
@@ -5855,7 +5911,7 @@ export default function VendedorRegistroWorkspace({
                       onClick={() => facturaInputRef.current?.click()}
                       className="rounded-2xl bg-slate-950 px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-800"
                     >
-                      {cargandoFoto ? "Procesando..." : "Subir factura"}
+                      {cargandoFoto ? "Procesando..." : "Subir soporte"}
                     </button>
                     <input
                       ref={facturaInputRef}
@@ -5865,7 +5921,7 @@ export default function VendedorRegistroWorkspace({
                         void cargarImagenCampo(
                           event,
                           "facturaFotoDataUrl",
-                          "la foto de la factura"
+                          "el soporte de la venta"
                         )
                       }
                       className="hidden"
@@ -5877,7 +5933,7 @@ export default function VendedorRegistroWorkspace({
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={form.facturaFotoDataUrl}
-                        alt="Foto de factura"
+                        alt="Soporte de la venta"
                         className="h-64 w-full rounded-2xl object-cover"
                       />
                     </div>

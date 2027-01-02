@@ -66,8 +66,8 @@ function pageProbe(initialState = {}, responses = {}, confirm = true) {
   const declaredNames = page.body.statements.flatMap((node) => ts.isVariableStatement(node)
     ? node.declarationList.declarations.filter((declaration) => ts.isIdentifier(declaration.name)).map((declaration) => declaration.name.text) : []);
   const captureNames = [
-    "esAdmin", "puedeEliminar", "ventasHoy", "ventasMostradas", "totalUtilidadHoy", "totalCajaHoy", "totalIngresosHoy",
-    "totalCajaGeneral", "totalCajaAcumulada", "totalIngresos", "cargarVentas", "cargarCajaResumen", "eliminarVenta", "navigationItems",
+    "esAdmin", "ventasHoy", "ventasMostradas", "totalUtilidadHoy", "totalCajaHoy", "totalIngresosHoy",
+    "totalCajaGeneral", "totalCajaAcumulada", "totalIngresos", "cargarVentas", "cargarCajaResumen", "navigationItems",
     "cargarUsuario", "cargarSedes", "ventasDisponibles", "cajaDisponible", "valorMetrica", "valorCajaAcumulada",
     "totalResultados", "totalPaginas", "paginaActual", "ventasPaginadas", "cambiarVista", "alternarDetalle", "reintentar", "consultaScope",
   ].filter((name) => declaredNames.includes(name));
@@ -243,7 +243,8 @@ test("filas reales conservan cobros, IMEI, financieras históricas, comisión, s
     const edit = nodes.find((node) => node?.type === "a" && node.props.href === "/ventas/editar/1");
     const deletion = nodes.find((node) => node?.type === "button" && node.props.children === "Eliminar");
     assert.equal(Boolean(edit), rolNombre !== "SUPERVISOR");
-    assert.equal(Boolean(deletion), rolNombre === "ADMIN");
+    if (edit) assert.match(text, /Consultar venta/);
+    assert.equal(Boolean(deletion), false);
     assert.equal(text.includes("Costo del equipo"), rolNombre !== "SUPERVISOR");
   }
   const profile = elements(salesParts.SalesProfile({ name: session.nombre, role: session.rolNombre }));
@@ -289,25 +290,8 @@ test("carga cliente mantiene sede sólo administrativa y caja histórica resumen
     assert.deepEqual(urls, rolNombre === "SUPERVISOR" ? ["/api/ventas", "/api/caja?resumen=1&limit=0"] : ["/api/ventas?sedeId=3", "/api/caja?sedeId=3&resumen=1&limit=0"]);
     assert.ok(probe.calls.some((call) => call.name === "refresh" && call.options.intervalMs === 30000));
     assert.equal(probe.view.esAdmin, rolNombre !== "SUPERVISOR");
-    assert.equal(probe.view.puedeEliminar, rolNombre === "ADMIN");
+    assert.equal(probe.view.puedeEliminar, undefined);
   }
-});
-
-test("eliminar cliente exige confirmación, usa DELETE por id, recarga ventas y conserva error del servidor", async () => {
-  const cancel = pageProbe({}, {}, false);
-  await cancel.view.eliminarVenta(1);
-  assert.equal(cancel.calls.filter((call) => call.name === "fetch").length, 0);
-  const success = pageProbe({}, { "/api/ventas?id=1": { ok: true, data: { mensaje: "Venta eliminada" } } });
-  await success.view.eliminarVenta(1);
-  const calls = success.calls.filter((call) => call.name === "fetch");
-  assert.equal(calls[0].url, "/api/ventas?id=1");
-  assert.deepEqual(calls[0].options, { method: "DELETE", credentials: "same-origin" });
-  assert.ok(calls.some((call) => call.url === "/api/ventas"));
-  assert.equal(success.state.eliminandoVentaId, null);
-  const rejected = pageProbe({}, { "/api/ventas?id=1": { ok: false, data: { error: "No se eliminó por nota crédito" } } });
-  await rejected.view.eliminarVenta(1);
-  assert.equal(rejected.state.mensaje, "No se eliminó por nota crédito");
-  assert.equal(rejected.calls.filter((call) => call.name === "fetch").length, 1);
 });
 
 test("detalle monetario preserva dos ingresos, financieras múltiples históricas y preferencia de JSON sobre columnas legacy", () => {
@@ -340,7 +324,7 @@ function apiProbe(user, row = { ...sales[3], sedeId: 2, inventarioSede: { id: 12
     "@/app/generated/prisma/client": { Prisma: { JsonNull: null } },
     "@/lib/ventas-financieras": financieras, "@/lib/ventas-personal": {},
     "@/lib/vendor-profile-schema": { ensureVendorProfilesSchema: record("ensure-schema", undefined) },
-    "@/lib/siigo": {}, "@/lib/siigo-attempt": {}, "@/lib/siigo-sales-billing": {},
+    "@/lib/iva": loadTypeScript("lib/iva.ts"), "@/lib/iva-server": {}, "@/lib/iva-compras": {}, "@/lib/siigo-fiscal": {}, "@/lib/siigo": {}, "@/lib/siigo-sales-billing": {},
   };
   let calculation;
   const ventasApi = loadTypeScript("app/api/ventas/route.ts", imports,
@@ -376,7 +360,7 @@ test("cálculo guardado distingue ingresos netos, caja y utilidad con voucher, t
     tipoIngreso2: "TRANSFERENCIA", ingreso2Base: 500.25, comision: 100.5, salida: 25.75,
     finanzas: [{ nombre: "PAYJOY", valor: 800 }, { nombre: "SUMASPAY", valor: 200 }],
   };
-  const result = calculation.buildVentaData(input, 3000, [
+  const result = calculation.buildVentaData(input, [
     { id: 1, nombre: "PAYJOY", aplicaIntermediacion: true, porcentajeIntermediacion: 10 },
     { id: 2, nombre: "SUMASPAY", aplicaIntermediacion: false, porcentajeIntermediacion: 50 },
   ]);
@@ -384,17 +368,17 @@ test("cálculo guardado distingue ingresos netos, caja y utilidad con voucher, t
   assert.equal(result.ingreso2Neto, 500.25);
   assert.equal(result.totalIngresosNetos, 1450.25);
   assert.equal(result.cajaOficina, 823.75);
-  assert.equal(result.utilidad, -756);
+  assert.equal(result.utilidad, undefined, "La utilidad requiere el desglose tributario completo");
   assert.deepEqual(result.detalleFinancieras.map(({ nombre, valorBruto, valorNeto }) => ({ nombre, valorBruto, valorNeto })), [
     { nombre: "PAYJOY", valorBruto: 800, valorNeto: 720 },
     { nombre: "SUMASPAY", valorBruto: 200, valorNeto: 200 },
   ]);
   assert.equal(result.payloadFinancieras.payjoy, 800);
   assert.equal(result.payloadFinancieras.sumaspay, 200);
-  const cash = calculation.buildVentaData({ ...input, servicio: "CONTADO", tipoIngreso1: "EFECTIVO", ingreso1Base: 500.25 }, 0, []);
+  const cash = calculation.buildVentaData({ ...input, servicio: "CONTADO", tipoIngreso1: "EFECTIVO", ingreso1Base: 500.25 }, []);
   assert.equal(cash.totalIngresosNetos, 1000.5);
   assert.equal(cash.cajaOficina, 374);
-  assert.equal(cash.utilidad, 874.25);
+  assert.equal(cash.utilidad, undefined);
   assert.deepEqual(cash.detalleFinancieras, []);
 });
 
@@ -465,7 +449,7 @@ test("API ADMIN/AUDITOR mantienen filtros reales de sede y contrato completo; su
   }
 });
 
-test("detalle de venta ajena no es visible para supervisor; ADMIN/AUDITOR pueden leerlo pero sólo ADMIN elimina", async () => {
+test("detalle de venta ajena no es visible para supervisor; ADMIN/AUDITOR pueden leerlo sin reescribirla", async () => {
   for (const rolNombre of ["ADMIN", "AUDITOR", "SUPERVISOR"]) {
     const probe = apiProbe({ ...session, rolNombre, perfilTipo: "OPERATIVO" }, { ...sales[3], sedeId: 3 });
     assert.equal((await probe.ventasApi.GET(new Request("http://qa.test/api/ventas?id=1"))).status, rolNombre === "SUPERVISOR" ? 404 : 200);
@@ -478,19 +462,12 @@ test("detalle de venta ajena no es visible para supervisor; ADMIN/AUDITOR pueden
   }
 });
 
-test("eliminación ADMIN sin factura externa conserva transacción, retorno BODEGA, IMEI literal y desvinculación del registro", async () => {
+test("las ventas confirmadas no se eliminan ni revalúan, tampoco por ADMIN", async () => {
   const probe = apiProbe(session);
-  const response = await probe.ventasApi.DELETE(new Request("http://qa.test/api/ventas?id=1", { method: "DELETE" }));
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).ok, true);
-  assert.ok(probe.calls.some((call) => call.name === "transaction"));
-  assert.deepEqual(probe.calls.find((call) => call.name === "delete").args, { where: { id: 1 } });
-  assert.equal(probe.calls.find((call) => call.name === "inventory-update").args.data.estadoActual, "BODEGA");
-  const movement = probe.calls.find((call) => call.name === "movement").args.data;
-  assert.equal(movement.imei, "001234567890123");
-  assert.equal(movement.tipoMovimiento, "VENTA_ELIMINADA");
-  const registration = probe.calls.find((call) => call.name === "registration-update").args;
-  assert.deepEqual(registration.where, { ventaIdRelacionada: 1 });
-  assert.equal(registration.data.estadoVentaRegistro, "PENDIENTE");
-  assert.equal(registration.data.ventaIdRelacionada, null);
+  for (const method of ["PUT", "DELETE"]) {
+    const response = await probe.ventasApi[method](new Request("http://qa.test/api/ventas?id=1", { method }));
+    assert.equal(response.status, 409);
+    assert.match((await response.json()).error, /nota crédito/);
+  }
+  assert.deepEqual(probe.calls, []);
 });

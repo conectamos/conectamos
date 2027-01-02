@@ -533,7 +533,7 @@ async function buildExcelCierreTabla(params: {
   worksheet.getCell(2, 3).value = "CIERRE DEL DIA";
   worksheet.getCell(3, 3).value = `${params.periodoKey} | ${params.cobertura}`;
   worksheet.getCell(4, 3).value =
-    "Cierre oficial con ventas, financieras utilizadas y flujo de caja del periodo.";
+    "Cierre con ventas, financieras y caja. La utilidad corresponde a las ventas antes de notas crédito.";
 
   [1, 2, 3, 4].forEach((rowNumber) => {
     const row = worksheet.getRow(rowNumber);
@@ -570,7 +570,7 @@ async function buildExcelCierreTabla(params: {
       items: [
         ["VENTAS", totals.ventas],
         ["INGRESOS", totals.ingresosAcumulados],
-        ["INGRESO VENTAS", totals.ingresosVentas],
+        ["COBROS DIRECTOS NETOS", totals.ingresosVentas],
         ["INGRESO CAJA", totals.ingresosCaja],
         ["CAJA ACUMULADA", params.cajaAcumulada],
       ],
@@ -619,7 +619,7 @@ async function buildExcelCierreTabla(params: {
       };
       valueCell.numFmt =
         label === "VENTAS" ? "0" : '"$"#,##0;[Red]-"$"#,##0';
-      labelCell.alignment = { horizontal: "center", vertical: "middle" };
+      labelCell.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
       valueCell.alignment = { horizontal: "center", vertical: "middle" };
       [labelCell, valueCell].forEach((cell) => {
         cell.border = {
@@ -725,7 +725,7 @@ async function buildExcelCierreTabla(params: {
     "",
     "",
     totals.ingresosAcumulados,
-    `Ventas: ${formatoPesos(totals.ingresosVentas)} | Caja: ${formatoPesos(
+    `Cobros directos netos: ${formatoPesos(totals.ingresosVentas)} | Caja: ${formatoPesos(
       totals.ingresosCaja
     )} | Transferencia: ${formatoPesos(
       totals.transferencia
@@ -1364,12 +1364,12 @@ async function buildPdfCierreTabla(params: {
       color: "#e30613",
     },
     {
-      label: "Ingresos comerciales",
+      label: "Cobros directos netos",
       value: formatoPesos(totals.ingresosVentas),
       color: "#1f6b4f",
     },
     {
-      label: "Utilidad del dia",
+      label: "Utilidad antes de notas crédito",
       value: formatoPesos(totals.utilidad),
       color: "#1f6b4f",
     },
@@ -2253,7 +2253,7 @@ export async function GET(req: Request) {
     let y = 142;
 
     drawMetric(doc, 36, y, columnWidth, "Ventas del dia", String(ventasDia._count.id || 0), fonts);
-    drawMetric(doc, 36 + columnWidth + 18, y, columnWidth, "Utilidad del dia", formatoPesos(n(ventasDia._sum.utilidad)), fonts, {
+    drawMetric(doc, 36 + columnWidth + 18, y, columnWidth, "Utilidad antes de notas crédito", formatoPesos(n(ventasDia._sum.utilidad)), fonts, {
       accent: "#047857",
     });
     y += 92;

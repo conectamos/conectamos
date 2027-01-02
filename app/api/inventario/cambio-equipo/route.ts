@@ -281,46 +281,32 @@ export async function POST(req: Request) {
 
     const now = new Date();
     const actor = actorNombre(user);
-    const ventaIds = ventasAnterior.map((venta) => venta.id);
-    const detalleVentas = ventasAnterior.length
-      ? ` Ventas actualizadas: ${ventasAnterior.map((venta) => venta.idVenta).join(", ")}.`
-      : " Sin venta historica relacionada.";
+    const facturado = await prisma.registroVendedorVenta.findFirst({
+      where: {
+        serialImei: imeiAnterior, eliminadoEn: null,
+        OR: [{ siigoInvoiceId: { not: null } }, { siigoInvoiceAttempt: { gt: 0 } }, { numeroFactura: { not: null } }],
+      },
+      select: { id: true },
+    });
+    if (ventasAnterior.length || facturado) {
+      return NextResponse.json({ error: "El IMEI ya tiene una venta o facturación registrada. Gestiona la devolución y su documento de ajuste antes del cambio." }, { status: 409 });
+    }
     const observacionBase = [
       `Cambio de equipo autorizado por ${actor}.`,
       `Anterior ${imeiAnterior}. Nuevo ${imeiNuevo}.`,
-      detalleVentas.trim(),
       observacionManual ? `Observacion: ${observacionManual}.` : "",
     ]
       .filter(Boolean)
       .join(" ");
 
     await prisma.$transaction(async (tx) => {
-      if (ventasAnterior.length > 0) {
-        await tx.venta.updateMany({
-          where: { id: { in: ventaIds } },
-          data: {
-            serial: nuevoItem.imei,
-            inventarioSedeId: nuevoItem.id,
-          },
-        });
-
-        await tx.registroVendedorVenta.updateMany({
-          where: {
-            OR: [
-              { serialImei: anteriorItem?.imei },
-              { ventaIdRelacionada: { in: ventaIds } },
-            ],
-          },
-          data: {
-            serialImei: nuevoItem.imei,
-            referenciaEquipo: nuevoItem.referencia,
-            color: nuevoItem.color || null,
-          },
-        });
-      } else if (anteriorItem) {
+      if (anteriorItem) {
         await tx.registroVendedorVenta.updateMany({
           where: {
             serialImei: anteriorItem.imei,
+            siigoInvoiceId: null,
+            siigoInvoiceAttempt: 0,
+            numeroFactura: null,
             eliminadoEn: null,
             ventaIdRelacionada: null,
           },
@@ -389,10 +375,8 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       ok: true,
-      mensaje: ventasAnterior.length
-        ? "Cambio registrado y ventas actualizadas correctamente"
-        : "Cambio registrado correctamente",
-      ventasActualizadas: ventasAnterior.length,
+      mensaje: "Cambio registrado correctamente",
+      ventasActualizadas: 0,
     });
   } catch (error) {
     console.error("ERROR CAMBIO EQUIPO:", error);

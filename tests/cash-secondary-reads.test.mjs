@@ -107,7 +107,7 @@ function harness({ esAdmin = true, sedeId = 1, authorized = true, saleRows = sal
     "@/app/generated/prisma/client": { Prisma: { JsonNull: null } },
     "@/lib/auth": { getSessionUser: async () => authorized ? { id: 1, sedeId, rolNombre: esAdmin ? "ADMIN" : "SUPERVISOR", perfilTipo: esAdmin ? "ADMINISTRADOR" : "SUPERVISOR_TIENDA", perfilId: 1 } : null },
     "@/lib/ventas-personal": {}, "@/lib/vendor-profile-schema": {},
-    "@/lib/siigo": {}, "@/lib/siigo-attempt": {}, "@/lib/siigo-sales-billing": {},
+    "@/lib/iva": {}, "@/lib/iva-server": {}, "@/lib/iva-compras": {}, "@/lib/siigo-fiscal": {}, "@/lib/siigo": {}, "@/lib/siigo-sales-billing": {},
     "@/lib/financial-access": { requireFinancialAccess: async () => authorized
       ? { ok: true, esAdmin, user: { id: 1, sedeId, rolNombre: esAdmin ? "ADMIN" : "SUPERVISOR", perfilTipo: esAdmin ? "ADMINISTRADOR" : "SUPERVISOR_TIENDA", perfilId: 1 } }
       : { ok: false, response: Response.json({ error: "No autorizado" }, { status: 403 }) } },

@@ -41,7 +41,7 @@ function isBatchEquipmentChange(type: WarehouseAction["type"]): type is BatchEqu
 }
 
 function financialFieldsLocked(item: IphoneItem) {
-  return item.enviado || item.deuda > 0 || Boolean(item.vencimiento);
+  return Boolean(item.compra) || item.enviado || item.deuda > 0 || Boolean(item.vencimiento);
 }
 
 function Dialog({ title, busy, wide, onClose, children }: {
@@ -186,10 +186,10 @@ function EquipmentFields({ item, today, intake = false }: { item?: IphoneItem; t
           {condition === "NUEVO" && <small>Deja el campo vacío para un equipo nuevo sellado.</small>}
         </label>
         <label>Color<input name="color" defaultValue={item?.color} maxLength={80} required /></label>
-        <CopAmountField label="Costo (COP)" name="costo" initialValue={item?.costo} readOnly={locked} />
+        <CopAmountField label="Costo total con IVA (COP)" name="costo" initialValue={item?.costo} readOnly={Boolean(item)} />
         <label>Fecha de ingreso<input name="fechaIngreso" type="date" defaultValue={item?.fechaIngreso ?? today} readOnly={locked} required /></label>
       </div>
-      {locked && <p className={styles.hint}>El costo y la fecha de ingreso se conservan después de un despacho o al registrar una obligación.</p>}
+      {locked && <p className={styles.hint}>El costo y la fecha de ingreso quedan fijos al registrar la compra, el despacho o la obligación.</p>}
       <label>Observaciones <span className={styles.hint}>(opcional)</span><textarea name="observaciones" rows={2} maxLength={1000} defaultValue={item?.observaciones ?? ""} /></label>
     </>
   );
@@ -257,7 +257,6 @@ function BatchEditFields({ items, selected, toggleField }: {
           {batteryCanBeEmpty && <small>Deja el campo vacío para equipos nuevos sellados.</small>}
         </label>)}
         {!locked && <>
-          {field("costo", "costo", <CopAmountField label="Nuevo costo (COP)" name="costo" />)}
           {field("fechaIngreso", "fecha de ingreso", <label>Nueva fecha de ingreso<input name="fechaIngreso" type="date" required /></label>)}
         </>}
         {field("observaciones", "observaciones", <label>Nuevas observaciones
@@ -267,7 +266,7 @@ function BatchEditFields({ items, selected, toggleField }: {
       </fieldset>
       {editingCondition && condition && condition !== "NUEVO" && !selected.includes("bateria") && items.some((item) => item.bateria == null) &&
         <p className={styles.hint}>Hay equipos sin porcentaje registrado. Selecciona también la batería.</p>}
-      {locked && <p className={styles.hint}>El costo y la fecha de ingreso se conservan si algún equipo tiene un despacho o una obligación registrada.</p>}
+      {locked && <p className={styles.hint}>El costo y la fecha de ingreso se conservan si algún equipo tiene una compra, despacho u obligación registrada.</p>}
     </>
   );
 }
@@ -298,6 +297,7 @@ function IntakeFields({ bulk, onModeChange, imei, setImei, preview, onPreview, r
   onPreview: () => void; reviewBusy: boolean; canPreview: boolean; today: string; supplierSelector: ReactNode;
 }) {
   const [financial, setFinancial] = useState("PENDIENTE");
+  const [tratamiento, setTratamiento] = useState("");
   const modeId = useId();
   const individual = useRef<HTMLButtonElement>(null);
   const multiple = useRef<HTMLButtonElement>(null);
@@ -369,6 +369,19 @@ function IntakeFields({ bulk, onModeChange, imei, setImei, preview, onPreview, r
             </select>
           </label>
           {supplierSelector}
+          <label>Soporte de compra<input name="soporte" maxLength={120} required /></label>
+          <label>Fecha de adquisición<input type="date" name="fechaAdquisicion" max={today} required /></label>
+          <label>Tratamiento de la compra
+            <select name="tratamiento" value={tratamiento} onChange={(e) => setTratamiento(e.target.value)} required>
+              <option value="">Selecciona el tratamiento</option>
+              <option value="GRAVADA">Gravada</option><option value="EXCLUIDA">Excluida</option><option value="EXENTA">Exenta</option><option value="NO_SUJETA">No sujeta</option>
+            </select>
+          </label>
+          {tratamiento === "GRAVADA" && <>
+            <label>IVA del proveedor por equipo<input name="ivaProveedor" inputMode="decimal" type="number" step="0.01" min="0.01" required /></label>
+            <label>IVA descontable por equipo<input name="ivaDescontable" inputMode="decimal" type="number" step="0.01" min="0" defaultValue="0" required /></label>
+            <p className={styles.hint}>Si no se puede recuperar el IVA, deja el descontable en cero.</p>
+          </>}
           {financial === "PENDIENTE" && (
             <>
               <CopAmountField label="Valor de la deuda por equipo (COP)" name="valorDeuda" />
@@ -551,6 +564,10 @@ export default function WarehouseDialog({ action, today, sedes, proveedores, onP
           }
           const result = await iphonePost<{ cantidad: number }>(withKey({
             accion: "ingresar", ...fields(), imeis: preview.imeisValidos, estadoFinanciero, proveedorCompraId,
+            compra: {
+              soporte: value("soporte"), fechaAdquisicion: value("fechaAdquisicion"), tratamiento: value("tratamiento"),
+              ivaProveedor: value("ivaProveedor") || "0", ivaDescontable: value("ivaDescontable") || "0",
+            },
             ...(estadoFinanciero === "PENDIENTE" ? {
               deuda: { valor: value("valorDeuda"), fecha: value("fechaDeuda"), vencimiento: value("vencimiento") },
             } : {}),

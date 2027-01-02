@@ -17,6 +17,9 @@ export function vistaFacturaInventario(factura?: InventoryInvoice | null): {
   switch (estado) {
     case "EMITIDA": return { estado, etiqueta: "Con factura", tono: "success" };
     case "PROCESANDO": return { estado, etiqueta: "En proceso", tono: "warning" };
+    case "PENDIENTE_DIAN": return { estado, etiqueta: "Pendiente DIAN", tono: "warning" };
+    case "RECHAZADA_DIAN": return { estado, etiqueta: "Rechazada DIAN", tono: "danger" };
+    case "POR_CONCILIAR": return { estado, etiqueta: "Por conciliar", tono: "warning" };
     case "ERROR": return { estado, etiqueta: "Error de factura", tono: "danger" };
     case "ANULADA": return { estado, etiqueta: "Anulada", tono: "danger" };
     default: return { estado: estado || "VINCULADA", etiqueta: estado ? estado.replaceAll("_", " ") : "Factura vinculada", tono: "neutral" };

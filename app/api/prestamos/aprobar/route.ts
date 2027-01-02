@@ -201,7 +201,9 @@ export async function POST(req: Request) {
         },
       });
 
+      let destinoId: number;
       if (existenteDestino) {
+        destinoId = existenteDestino.id;
         await tx.inventarioSede.update({
           where: { id: existenteDestino.id },
           data: {
@@ -220,7 +222,7 @@ export async function POST(req: Request) {
           },
         });
       } else {
-        await tx.inventarioSede.create({
+        const creado = await tx.inventarioSede.create({
           data: {
             imei: prestamo.imei,
             referencia: prestamo.referencia,
@@ -238,7 +240,13 @@ export async function POST(req: Request) {
             observacion: `Recibido por prestamo desde ${sedeOrigenNombre}`,
           },
         });
+        destinoId = creado.id;
       }
+
+      await tx.$executeRaw`
+        UPDATE "InventarioSede" d SET "ivaCompraId" = o."ivaCompraId", "tipoProducto" = o."tipoProducto"
+        FROM "InventarioSede" o WHERE d.id = ${destinoId} AND o.id = ${itemOrigen.id} AND d.imei = o.imei
+      `;
 
       if (trasladaDeudaExistente) {
         await tx.inventarioSede.update({

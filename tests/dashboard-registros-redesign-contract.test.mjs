@@ -135,7 +135,6 @@ test("el rediseño conserva los endpoints y las acciones operativas de registros
     "facturarPendientesSiigo",
     "consultarReporteSiigo",
     "emitirNotaCreditoSiigo",
-    "quitarFacturaBorradaSiigo",
     "guardarEdicion",
     "eliminarRegistro",
   ];
@@ -160,7 +159,6 @@ test("el rediseño conserva los endpoints y las acciones operativas de registros
     'modo: "REENVIAR_CORREO"',
     'modo: "FACTURAR_PENDIENTES"',
     'modo: "NOTA_CREDITO"',
-    'modo: "QUITAR_FACTURA_BORRADA"',
     'modo: "EDITAR"',
     'modo: "ELIMINAR"',
   ]) {
@@ -212,6 +210,7 @@ const record = {
   tipoDocumento: "CC", documentoNumero: "0012345678", correo: "cliente.qa.correo.completo@example.com", whatsapp: "3012345678",
   direccion: "Calle de prueba número 123", barrio: "Barrio de prueba", plataformaCredito: "PAYJOY", creditoAutorizado: 1_000_000,
   cuotaInicial: 200_000, medioPago1Tipo: null, medioPago1Valor: null, medioPago2Tipo: null, medioPago2Valor: null,
+  fiscal: [{ descripcion: "Equipo", porcentaje: 19, tratamiento: "GRAVADO", base: 1428571.43, iva: 271428.57, descuento: 0, total: 1700000 }],
   referenciaEquipo: "IPHONE REFERENCIA COMPLETA QA", serialImei: "001234567890123", tipoEquipo: "NUEVO", tipoProducto: "TELEFONIA",
   jaladorNombre: "Jalador QA", numeroFactura: null, estadoFacturacion: "PENDIENTE", siigoInvoiceId: null, siigoInvoiceName: null,
   siigoInvoiceStatus: null, siigoInvoiceUrl: null, siigoInvoiceError: null, siigoInvoiceCreatedAt: null, siigoCreditNoteId: null,
@@ -227,7 +226,7 @@ function probe({ initial = {}, user = session, responses = {}, confirm = false }
     return ts.isArrayBindingPattern(declaration.name) && declaration.initializer && ts.isCallExpression(declaration.initializer) && declaration.initializer.expression.getText(parsed.sourceFile) === "useState"
       ? [declaration.name.elements[0].name.getText(parsed.sourceFile)] : [];
   }) : []);
-  const captureNames = ["esAdmin", "esAdministrativo", "esFacturador", "puedeVerReporteSiigo", "puedeEliminar", "cargarRegistros", "conteosFiltro", "registrosFiltrados", "registrosPaginados", "totalPaginas", "paginasVisibles", "guardarFactura", "emitirFacturaSiigo", "reenviarCorreoSiigo", "facturarPendientesSiigo", "consultarReporteSiigo", "emitirNotaCreditoSiigo", "quitarFacturaBorradaSiigo", "guardarEdicion", "eliminarRegistro", "navigationItems"];
+  const captureNames = ["esAdmin", "esAdministrativo", "esFacturador", "puedeVerReporteSiigo", "puedeEliminar", "cargarRegistros", "conteosFiltro", "registrosFiltrados", "registrosPaginados", "totalPaginas", "paginasVisibles", "guardarFactura", "emitirFacturaSiigo", "reenviarCorreoSiigo", "facturarPendientesSiigo", "consultarReporteSiigo", "emitirNotaCreditoSiigo", "guardarEdicion", "eliminarRegistro", "navigationItems"];
   const returnNode = workspace.body.statements.find(ts.isReturnStatement);
   assert.ok(returnNode);
   const transformed = `${parsed.sourceText.slice(0, returnNode.getStart(parsed.sourceFile))}__capture({${captureNames.join(",")}});\n${parsed.sourceText.slice(returnNode.getStart(parsed.sourceFile))}`;
@@ -288,7 +287,8 @@ test("navegación real y perfil conservan módulos autorizados, cierre de sesió
     const routes = new Set(elements(tree).filter((node) => node?.type === "a").map((node) => node.props.href));
     assert.ok(routes.has("/dashboard"));
     if (role !== "FACTURADOR") {
-      for (const path of ["/ventas", "/inventario", "/prestamos", "/caja", "/cierre", "/dashboard/aprobaciones", "/dashboard/reportes", "/dashboard/sedes", "/ventas/aprobaciones"]) assert.ok(routes.has(path), `Falta ${path} para ${role}`);
+      for (const path of ["/ventas", "/inventario", "/prestamos", "/caja", "/dashboard/aprobaciones", "/dashboard/reportes", "/dashboard/sedes", "/ventas/aprobaciones"]) assert.ok(routes.has(path), `Falta ${path} para ${role}`);
+      assert.equal(routes.has("/cierre"), role !== "PERFIL_ADMINISTRATIVO", "El rol supervisor subyacente conserva su restricción de cierre");
     } else {
       assert.ok(routes.has("/facturador/registros"));
       assert.ok(!routes.has("/dashboard/sedes"));
@@ -342,7 +342,9 @@ test("acciones de fila mantienen restricciones de conversión, facturación, sop
     { ...record, id: 102, estadoVentaRegistro: "CONVERTIDO_EN_VENTA", ventaIdRelacionada: 7 },
     { ...record, id: 103, estadoVentaRegistro: "CONVERTIDO_EN_VENTA", ventaIdRelacionada: 8, numeroFactura: "FV-0000123", estadoFacturacion: "FACTURADO", siigoInvoiceId: "siigo-103", siigoInvoiceName: "FV-0000123", siigoInvoiceUrl: "https://qa.test/fv123" },
     { ...record, id: 104, estadoFacturacion: "NOTA_CREDITO", siigoCreditNoteId: "nc-104", siigoCreditNoteName: "NC-0000123" },
-    { ...record, id: 105, creditoAutorizado: 2_500_000, cuotaInicial: 100_000, ventaIdRelacionada: 9 },
+    { ...record, id: 106, fiscal: null, ventaIdRelacionada: 10 },
+    { ...record, id: 105, creditoAutorizado: 2_500_000, cuotaInicial: 100_000, ventaIdRelacionada: 9, pausaFacturacion: "Total superior a $2.500.000" },
+    { ...record, id: 107, ventaIdRelacionada: 11, pausaFacturacion: "Venta de contado" },
   ];
   for (const rolNombre of ["ADMIN", "AUDITOR", "FACTURADOR"]) {
     const current = probe({ user: { ...session, rolNombre, perfilTipo: rolNombre === "FACTURADOR" ? "FACTURADOR" : "", perfilTipoLabel: rolNombre }, initial: { registros: stock, modoSoporteSiigo: true, estadoFacturacionSiigo: true } });
@@ -353,19 +355,41 @@ test("acciones de fila mantienen restricciones de conversión, facturación, sop
     assert.equal(findButton(rowFor(tree, 103), "Emitida en Siigo").props.disabled, true);
     assert.ok(findButton(rowFor(tree, 103), "Reenviar correo"));
     assert.equal(Boolean(findButton(rowFor(tree, 103), "Emitir NC")), rolNombre !== "FACTURADOR");
-    assert.equal(Boolean(findButton(rowFor(tree, 103), "Quitar factura borrada")), rolNombre !== "FACTURADOR");
+    assert.equal(Boolean(findButton(rowFor(tree, 103), "Quitar factura borrada")), false);
     assert.equal(Boolean(findButton(rowFor(tree, 101), "Eliminar")), rolNombre === "ADMIN");
-    assert.equal(Boolean(findButton(rowFor(tree, 104), "Quitar del panel")), rolNombre === "ADMIN");
-    assert.equal(findButton(rowFor(tree, 105), "Supera tope").props.disabled, true);
+    assert.equal(Boolean(findButton(rowFor(tree, 104), "Quitar del panel")), false);
+    assert.equal(current.view.conteosFiltro.PAUSADAS, 2);
+    for (const id of [105, 107]) {
+      assert.equal(findButton(rowFor(tree, id), "Enviar a Siigo"), undefined);
+      assert.equal(findButton(rowFor(tree, id), "Corregir cliente").props.disabled, rolNombre === "FACTURADOR");
+      assert.match(textOf(rowFor(tree, id)), /En pausa/);
+      assert.match(textOf(rowFor(tree, id)), id === 105 ? /2\.500\.000/ : /contado/);
+    }
+    assert.equal(findButton(rowFor(tree, 106), "Solo consulta").props.disabled, true);
+    assert.match(textOf(rowFor(tree, 102)), /IVA 19%/);
     assert.equal(findButton(rowFor(tree, 104), "Modificar"), undefined);
     assert.equal(current.calls.length, 0);
   }
 });
 
+test("el aviso del envío masivo muestra el límite de venta y permite cancelar sin solicitudes", async () => {
+  const actual = probe({initial:{estadoFacturacionSiigo:true}});
+  actual.render();
+  await actual.view.facturarPendientesSiigo();
+  assert.equal(actual.calls.length, 1);
+  assert.equal(actual.calls[0].kind, "confirm");
+  assert.match(actual.calls[0].message, /más de \$2\.500\.000/);
+});
+
 test("la pausa bloquea las acciones de emision y solo el administrador puede cambiar el interruptor", () => {
   const stock = [{ ...record, ventaIdRelacionada: 7, siigoOmitidaPorPausa: true }];
   const paused = probe({ initial: { registros: stock, estadoFacturacionSiigo: false } }).render();
-  const active = probe({ initial: { registros: stock, estadoFacturacionSiigo: true } }).render();
+  const trasPausa = probe({ initial: { registros: stock, estadoFacturacionSiigo: true } });
+  const active = trasPausa.render();
+  assert.equal(trasPausa.view.conteosFiltro.PENDIENTES, 1);
+  assert.match(textOf(paused), /Omitida por pausa/);
+  assert.match(textOf(active), /Omitida por pausa/);
+  assert.equal(trasPausa.calls.length, 0);
   const auditor = probe({ user: { ...session, rolNombre: "AUDITOR", perfilTipo: "AUDITOR" }, initial: { estadoFacturacionSiigo: false } }).render();
   const billingSwitch = (tree) => elements(tree).find((node) => node.props?.role === "switch");
 
@@ -423,4 +447,19 @@ test("carga, ausencia y error permanecen diferenciados y modificar conserva el f
   assert.equal(current.state.editando.documentoNumero, record.documentoNumero);
   assert.equal(current.state.editando.serialImei, record.serialImei);
   assert.equal(current.calls.length, 0);
+});
+
+test("un documento sin aceptación DIAN se consulta por ID sin emitir otra factura, NC ni correo", async () => {
+  for (const estadoFacturacion of ["PENDIENTE_DIAN", "RECHAZADA_DIAN", "POR_CONCILIAR"]) {
+    const pendiente = { ...record, ventaIdRelacionada: 123, estadoVentaRegistro: "CONVERTIDO", siigoInvoiceId: "FV-AA", estadoFacturacion };
+    const current = probe({ initial: { registros: [pendiente], estadoFacturacionSiigo: true, modoSoporteSiigo: true } });
+    const row = rowFor(current.render(), 101);
+    assert.doesNotMatch(textOf(row), /Emitida en Siigo|Enviar a Siigo|Reenviar correo|Emitir nota/i);
+    findButton(row, "Consultar estado en Siigo").props.onClick();
+    await new Promise(resolve => setImmediate(resolve));
+    const requests = current.calls.filter(c => c.kind === "fetch");
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, "/api/facturador/siigo");
+    assert.deepEqual(JSON.parse(requests[0].options.body), { id: 101, modo: "CONSULTAR_ESTADO" });
+  }
 });

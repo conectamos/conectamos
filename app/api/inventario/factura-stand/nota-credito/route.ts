@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { auditarSiigo, guardarControlSiigo, leerControlSiigo, obtenerLoteFiscal, registrarIvaFacturado } from "@/lib/siigo-fiscal";
 import prisma from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { ensureVendorProfilesSchema } from "@/lib/vendor-profile-schema";
@@ -8,6 +9,8 @@ import {
   getSiigoCreditNoteLabel,
   getSiigoErrorMessage,
   getSiigoErrorStatus,
+  type ControlSiigo,
+  type DocumentoFiscalSiigo,
 } from "@/lib/siigo";
 
 const SIIGO_SEDE_SELECT = {
@@ -42,12 +45,18 @@ function pausa(ms: number) {
 }
 
 async function buscarNotaCreditoVerificada(input: {
+  fiscal: DocumentoFiscalSiigo;
+  controlFactura: ControlSiigo | null;
+  control: ControlSiigo | null;
   invoiceId: string;
   invoiceName: string;
   invoiceCreatedAt: Date;
 }) {
   for (let intento = 0; intento < 4; intento += 1) {
     const notaCredito = await findSiigoCreditNoteForInvoice({
+      fiscal: input.fiscal,
+      controlFactura: input.controlFactura,
+      control: input.control,
       invoiceId: input.invoiceId,
       invoiceName: input.invoiceName,
       invoiceCreatedAt: input.invoiceCreatedAt,
@@ -203,55 +212,17 @@ export async function POST(req: Request) {
       );
     }
 
-    const fiscal = {
-      nombre: texto(lote.sede.facturacionNombre),
-      tipoDocumento: texto(lote.sede.facturacionTipoDocumento).toUpperCase(),
-      documento: texto(lote.sede.facturacionDocumento),
-      correo: texto(lote.sede.facturacionCorreo),
-      telefono: texto(lote.sede.facturacionTelefono),
-      direccion: texto(lote.sede.facturacionDireccion),
-    };
-
-    if (
-      !fiscal.nombre ||
-      !['NIT', 'CC', 'CE', 'PPT'].includes(fiscal.tipoDocumento) ||
-      !fiscal.documento ||
-      !fiscal.correo ||
-      !fiscal.telefono ||
-      !fiscal.direccion
-    ) {
-      return NextResponse.json(
-        {
-          error: `Los datos fiscales de ${lote.sede.nombre} estan incompletos; no se genero una NC`,
-        },
-        { status: 409 }
-      );
+    const original = await obtenerLoteFiscal(lote.id);
+    if (original.total !== totalLote) {
+      return NextResponse.json({ error: "El total fiscal difiere del lote." }, { status: 409 });
     }
-
-    const sedeSiigo = usarConfiguracionOriginalOnline
-      ? await prisma.sede.findFirst({
-          where: {
-            OR: [
-              { nombre: { equals: "ONLINE", mode: "insensitive" } },
-              { codigo: { equals: "ONLINE", mode: "insensitive" } },
-            ],
-          },
-          select: SIIGO_SEDE_SELECT,
-        })
-      : await prisma.sede.findUnique({
-          where: { id: lote.sedeId },
-          select: SIIGO_SEDE_SELECT,
-        });
-
-    if (!sedeSiigo) {
-      return NextResponse.json(
-        { error: "No fue posible cargar la configuracion Siigo original" },
-        { status: 409 }
-      );
-    }
-
     const invoiceCreatedAt = lote.siigoInvoiceCreatedAt || lote.createdAt;
+    const claveNota = `CSTANDNC${lote.id}N1`;
+    const controlFactura = await leerControlSiigo(`CSTAND${lote.id}N1`);
+    const controlNota = await leerControlSiigo(claveNota);
     let notaCredito = await buscarNotaCreditoVerificada({
+      fiscal: original,
+      controlFactura, control: controlNota,
       invoiceId,
       invoiceName: facturaNombre,
       invoiceCreatedAt,
@@ -259,6 +230,60 @@ export async function POST(req: Request) {
     let notaCreadaEnEstaSolicitud = false;
 
     if (!notaCredito) {
+      if (controlNota) {
+        return NextResponse.json({
+          error: "La nota crédito ya se intentó enviar. Revisa el original en Siigo. Los IMEI siguen bloqueados.",
+        }, { status: 409 });
+      }
+      // La consulta usa los datos originales. Solo una emisión nueva
+      // necesita que la sede mantenga la configuración de envío.
+      const fiscal = {
+        nombre: texto(lote.sede.facturacionNombre),
+        tipoDocumento: texto(lote.sede.facturacionTipoDocumento).toUpperCase(),
+        documento: texto(lote.sede.facturacionDocumento),
+        correo: texto(lote.sede.facturacionCorreo),
+        telefono: texto(lote.sede.facturacionTelefono),
+        direccion: texto(lote.sede.facturacionDireccion),
+      };
+
+      if (
+        !fiscal.nombre ||
+        !['NIT', 'CC', 'CE', 'PPT'].includes(fiscal.tipoDocumento) ||
+        !fiscal.documento ||
+        !fiscal.correo ||
+        !fiscal.telefono ||
+        !fiscal.direccion
+      ) {
+        return NextResponse.json(
+          {
+            error: `Los datos fiscales de ${lote.sede.nombre} estan incompletos; no se genero una NC`,
+          },
+          { status: 409 }
+        );
+      }
+
+      const sedeSiigo = usarConfiguracionOriginalOnline
+        ? await prisma.sede.findFirst({
+            where: {
+              OR: [
+                { nombre: { equals: "ONLINE", mode: "insensitive" } },
+                { codigo: { equals: "ONLINE", mode: "insensitive" } },
+              ],
+            },
+            select: SIIGO_SEDE_SELECT,
+          })
+        : await prisma.sede.findUnique({
+            where: { id: lote.sedeId },
+            select: SIIGO_SEDE_SELECT,
+          });
+
+      if (!sedeSiigo) {
+        return NextResponse.json(
+          { error: "No fue posible cargar la configuracion Siigo original" },
+          { status: 409 }
+        );
+      }
+
       const creada = await createSiigoCreditNoteForRegistro(
         {
           id: lote.id,
@@ -278,13 +303,10 @@ export async function POST(req: Request) {
           referenciaEquipo: `${lote.cantidad} equipos para ${lote.sede.nombre}`,
           tipoEquipo: "NUEVO",
           tipoProducto: "MIXTO",
-          siigoItems: lote.items.map((item) => ({
-            referencia: item.referencia,
-            imei: item.imei,
-            price: Number(item.costo),
-            tipoProducto: item.tipoProducto,
-          })),
+          fiscal: original,
           siigoIdempotencyKey: `CSTANDNC${lote.id}N1`,
+          control: controlFactura,
+          guardarControl: (control: ControlSiigo) => guardarControlSiigo(claveNota, user.usuario, control),
           siigoObservaciones: [
             `Nota credito total de ${facturaNombre}`,
             `Lote CONECTAMOS #${lote.id}`,
@@ -305,11 +327,16 @@ export async function POST(req: Request) {
 
       notaCreadaEnEstaSolicitud = true;
       notaCredito = await buscarNotaCreditoVerificada({
+        fiscal: original,
+        controlFactura, control: await leerControlSiigo(claveNota),
         invoiceId,
         invoiceName: facturaNombre,
         invoiceCreatedAt,
       });
 
+      if (notaCredito && notaCredito.id !== creada.id) {
+        return NextResponse.json({ error: "La nota consultada difiere de la emitida." }, { status: 409 });
+      }
       if (!notaCredito) {
         return NextResponse.json(
           {
@@ -325,6 +352,9 @@ export async function POST(req: Request) {
       }
     }
 
+    if (notaCredito.total !== original.total) {
+      return NextResponse.json({ error: "Se requiere una nota crédito por el total original." }, { status: 409 });
+    }
     const notaCreditoVerificada = notaCredito;
     const itemsAnulados = lote.items.map((item) => ({
       inventarioSedeId: item.inventarioSedeId,
@@ -368,6 +398,10 @@ export async function POST(req: Request) {
           `Se esperaban ${cantidadEsperada} vinculos y se encontraron ${liberados.count}; la operacion fue revertida`
         );
       }
+      const confirmado = await registrarIvaFacturado(tx, { loteId: lote.id }, notaCreditoVerificada.documento, original, liberadoPor, "NC");
+      await auditarSiigo(tx, `CSTANDNC${lote.id}N1`, liberadoPor, "CONFIRMADO", {
+        loteId: lote.id, id: notaCreditoVerificada.id, total: original.total, estado: notaCreditoVerificada.status, ...confirmado,
+      });
     });
 
     return NextResponse.json({

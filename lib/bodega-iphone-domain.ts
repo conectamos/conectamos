@@ -39,6 +39,7 @@ export type IphoneFicha = {
   observaciones: string | null;
 };
 export type IphoneItem = IphoneFicha & {
+  compra?: import("@/lib/iva-compras").CompraInventario | null;
   id: number;
   imei: string;
   estadoFisico: IphoneEstadoFisico;

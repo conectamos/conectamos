@@ -56,6 +56,11 @@ export function esPerfilAuditor(perfilTipo: unknown) {
   return normalizarPerfilTipo(perfilTipo) === "AUDITOR";
 }
 
+export function puedeConsultarIva(user: { rolNombre?: unknown; perfilTipo?: unknown } | null | undefined) {
+  return Boolean(user && (esAdministradorCentral(user) ||
+    (esRolAuditor(user.rolNombre) && (!normalizarPerfilTipo(user.perfilTipo) || esPerfilAuditor(user.perfilTipo)))));
+}
+
 export function esPerfilBodega(perfilTipo: unknown) {
   return normalizarPerfilTipo(perfilTipo) === "BODEGA";
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { DetalleCompra } from "@/app/inventario/_components/detalle-compra";
+
 import Link from "next/link";
 import { Fragment, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_components/dashboard-icon";
@@ -16,6 +18,7 @@ export type InventoryItem = {
   tipoProducto: string;
   color: string | null;
   costo: number;
+  compra?: import("@/lib/iva-compras").CompraInventario | null;
   distribuidor: string | null;
   deboA: string | null;
   acreedorId?: number | null;
@@ -185,7 +188,7 @@ export function InventoryRow({ item, selected, onSelect, expanded, onToggle, des
         {debt && <span className={styles.equipmentCreditor}>Acreedor: {creditorLabel}</span>}
         {(item.pagoProveedorPendiente || (debt && item.prestamoEntrantePago?.estado === "PAGO_PENDIENTE_APROBACION")) && <span className={styles.equipmentCreditor}>Pago pendiente de aprobación</span>}
       </td>
-      <td className={`${styles.costCell} ${item.costo < 0 ? styles.negative : ""}`} data-label="Costo">{formatoPesos(item.costo)}</td>
+      <td className={`${styles.costCell} ${item.costo < 0 ? styles.negative : ""}`} data-label="Costo">{formatoPesos(item.costo)}<DetalleCompra compra={item.compra} /></td>
       <td className={styles.sedeCell} data-label="Sede">{item.sede?.nombre ?? "Sede sin configurar"}</td>
       {!debt && <td className={styles.creditorCell} data-label="Acreedor">{etiquetaAcreedorIphone(item.deboA ?? "-")}</td>}
       <td className={styles.stateCell} data-label={debt ? "Estado / Financiero" : "Estado"}><span className={`${styles.badge} ${stateAlert ? styles.alertBadge : ""}`}>{etiquetaEstadoInventario(item.estadoActual)}</span>{debt && <span className={`${styles.badge} ${normalizedFinancialState === "DEUDA" ? styles.alertBadge : ""}`}>{item.estadoFinanciero ?? "-"}</span>}</td>

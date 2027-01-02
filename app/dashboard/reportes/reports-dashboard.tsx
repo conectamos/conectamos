@@ -113,7 +113,7 @@ export default function ReportsDashboard({ view, includeCierre = false }: { view
         <span className={styles.srOnly} role="status">{pending ? "Consultando reportes…" : `Consulta de ${consulta.periodLabel}. ${consulta.cobertura}.`}</span>
 
         <section className={styles.summary} aria-label="Resumen del mes">
-          <Metric icon="trend" label="Utilidad del mes"><p className={`${styles.metricValue} ${mensual.utilidad >= 0 ? styles.positive : ""}`}><Money value={mensual.utilidad} /></p></Metric>
+          <Metric icon="trend" label="Utilidad antes de notas crédito"><p className={`${styles.metricValue} ${mensual.utilidad >= 0 ? styles.positive : ""}`}><Money value={mensual.utilidad} /></p></Metric>
           <Metric icon="sales" label="Ventas del mes"><p className={styles.metricValue}>{formatoNumero(mensual.ventas)}</p></Metric>
           <Metric icon="wallet" label="Caja acumulada"><p className={styles.metricValue}><Money value={financiero.cajaDisponible} /></p></Metric>
           <Metric icon="users" label="Financiera líder">
@@ -125,7 +125,11 @@ export default function ReportsDashboard({ view, includeCierre = false }: { view
           <h2 id="balance-title" className={styles.balanceHeading}>Balance financiero</h2>
           <div className={styles.netResult}>
             <DashboardIcon name="coins" className={styles.balanceIcon} />
-            <div><h3>Resultado neto</h3><p><Money value={totales.resultadoNeto} /></p></div>
+            <div>
+              <h3>Resultado neto</h3>
+              <p><Money value={totales.resultadoNeto} /></p>
+              <small className="block text-xs leading-4 text-slate-200">Antes de liquidar el IVA</small>
+            </div>
           </div>
           <div className={styles.balanceTotal}>
             <DashboardIcon name="pie" className={styles.balanceIcon} />

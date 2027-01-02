@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-test("electrodomesticos usan el producto Siigo 001 con IVA 19", async () => {
+test("la regla fiscal fija producto y tarifa en cada línea", async () => {
   const siigoSource = await readFile(
     new URL("../lib/siigo.ts", import.meta.url),
     "utf8",
@@ -12,15 +12,10 @@ test("electrodomesticos usan el producto Siigo 001 con IVA 19", async () => {
     "utf8",
   );
 
-  assert.match(siigoSource, /applianceItemCode:\s*"001"/);
-  assert.doesNotMatch(
-    siigoSource,
-    /SIIGO_APPLIANCE_ITEM_CODE[^\n]*\|\|\s*"002"/,
-  );
-  assert.match(
-    sedesSource,
-    /Electrodomestico siempre usa 001 con IVA 19%\./,
-  );
+  assert.match(siigoSource, /code: codigoSiigo\.trim\(\)/);
+  assert.match(siigoSource, /impuesto\.percentage !== regla\.porcentaje/);
+  assert.doesNotMatch(siigoSource, /applianceItemCode|buildSyntheticImei|exemptItemLimit|maxInvoiceTotal/);
+  assert.match(sedesSource, /regla fiscal de cada categoría/);
 });
 
 test("reporte identifica producto 002 con IVA 19 sin modificar Siigo", async () => {

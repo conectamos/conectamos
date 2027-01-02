@@ -99,7 +99,7 @@ test("editar y quitar referencias cambia el catálogo y conserva las fichas, env
   const { proveedor } = await altaProveedor.json();
 
   const altaEquipo = await post(api, {
-    accion: "ingresar", clave: "referencia-prueba-conservacion", imeis: ["001234567890148"],
+    accion: "ingresar", compra: { fechaAdquisicion: "2026-10-31", tratamiento: "EXCLUIDA", ivaProveedor: "0", ivaDescontable: "0", soporte: "CC-1022" }, clave: "referencia-prueba-conservacion", imeis: ["001234567890148"],
     referencia: nombreOriginal, capacidad: "128 GB", condicion: "USADO", bateria: 88,
     color: "Negro", costo: 1500000, fechaIngreso: "2026-12-04",
     proveedorCompraId: proveedor.id, estadoFinanciero: "CANCELADO",

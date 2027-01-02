@@ -1,5 +1,6 @@
 import type { Prisma } from "@/app/generated/prisma/client";
 import prisma from "@/lib/prisma";
+import { comprasPorEquipo, registrarCompras, validarCompra } from "@/lib/iva-compras";
 import {
   IPHONE_ANGIE, IphoneError, leerCentavosIphone, leerCuerpoIphone, leerFechaIphone,
   leerCambiosFichaIphone, leerIdIphone, leerIdsIphone, leerLoteIphone, leerTextoIphone, validarBateriaIphone,
@@ -143,9 +144,9 @@ export function leerProveedorCompraIphone(body: Record<string, unknown>) {
 
 export async function ingresarIphones(
   imeis: string[], ficha: IphoneFicha, deuda: ObligacionIphone | null, actor: IphoneActor, clave: string,
-  proveedorCompraId?: number,
+  proveedorCompraId?: number, datosCompra?: unknown,
 ) {
-  return registrarUnaVez(actor, "INGRESAR", clave, { imeis, ficha, deuda, proveedorCompraId }, async (tx) => {
+  return registrarUnaVez(actor, "INGRESAR", clave, { imeis, ficha, deuda, proveedorCompraId, datosCompra }, async (tx) => {
     const proveedorId = proveedorCompraId ?? deuda?.proveedorId;
     if (proveedorId === undefined) throw new IphoneError("Selecciona el proveedor de compra.");
     if (proveedorCompraId !== undefined && deuda?.proveedorId !== undefined && proveedorCompraId !== deuda.proveedorId) {
@@ -157,6 +158,7 @@ export async function ingresarIphones(
     const existentes = await imeisExistentesIphone(imeis, tx);
     if (existentes.length) throw new IphoneError(`Ya registrados en CONECTAMOS: ${existentes.join(", ")}.`, 409);
     const proveedor = await proveedorActivoIphone(tx, proveedorId);
+    const compra = validarCompra(datosCompra, ficha.costo);
 
     const equiposIngresados: { id: number; imei: string }[] = [];
     for (const imei of imeis) {
@@ -180,6 +182,7 @@ export async function ingresarIphones(
       equiposIngresados.push({ id, imei });
     }
 
+    await registrarCompras(tx, { origen: "IPHONE", usuarioId: actor.id, proveedor: proveedor.nombre, equipos: equiposIngresados, compra });
     // Marcar una compra nueva como pagada declara su costo completo satisfecho.
     // El ingreso a crédito solo registra la obligación; no presume un abono.
     const movimientoCajaId = deuda ? null : await registrarEgresoCajaCompraIphone(
@@ -188,7 +191,7 @@ export async function ingresarIphones(
     );
     for (const { id, imei } of equiposIngresados) {
       await agregarEventoIphone(tx, id, "INGRESO", actor, {
-        imei, ...ficha, estadoFinanciero: deuda ? "PENDIENTE" : "CANCELADO",
+        imei, ...ficha, compra, estadoFinanciero: deuda ? "PENDIENTE" : "CANCELADO",
         ...deuda, proveedorId: proveedor.id, proveedor: proveedor.nombre,
         ...(movimientoCajaId === null ? {} : { movimientoCajaId, valorPagado: ficha.costo }),
       });
@@ -273,8 +276,10 @@ function consultarIphones(db: QueryDb, incluirArchivados: boolean, equipoId: num
   `;
 }
 
-export function listarIphones(incluirArchivados = false) {
-  return consultarIphones(prisma, incluirArchivados);
+export async function listarIphones(incluirArchivados = false) {
+  const equipos = await consultarIphones(prisma, incluirArchivados);
+  const compras = await comprasPorEquipo(prisma, "IPHONE", equipos.map((equipo) => equipo.id));
+  return equipos.map((equipo) => ({ ...equipo, compra: compras.get(equipo.id) ?? null }));
 }
 
 export async function puedeArchivarIphone(db: QueryDb, equipoId: number) {
@@ -335,9 +340,9 @@ export async function historialIphone(id: number): Promise<IphoneEvento[]> {
 async function editarEquipoIphone(
   tx: Prisma.TransactionClient, id: number, campos: Partial<IphoneFicha>, actor: IphoneActor, proveedorCompraId?: number,
 ) {
-  const [actual] = await tx.$queryRaw<(IphoneFicha & { archivado: boolean })[]>`
+  const [actual] = await tx.$queryRaw<(IphoneFicha & { archivado: boolean; ivaCompraId: number | null })[]>`
     SELECT "referencia", "capacidad", "condicion", "bateria", "color", "costo"::float8 AS costo,
-      to_char("fechaIngreso", 'YYYY-MM-DD') AS "fechaIngreso", "observaciones", "archivado"
+      to_char("fechaIngreso", 'YYYY-MM-DD') AS "fechaIngreso", "observaciones", "archivado", "ivaCompraId"
     FROM "BodegaIphoneEquipo" WHERE "id" = ${id} FOR NO KEY UPDATE
   `;
   if (!actual) throw new IphoneError("Equipo no encontrado.", 404);
@@ -362,9 +367,9 @@ async function editarEquipoIphone(
   if (!equipo?.puedeEditar) {
     throw new IphoneError("El equipo no está disponible para editar. Revisa su venta, envío o devolución.", 409);
   }
-  if ((equipo.enviado || equipo.deuda > 0) &&
-    (actual.costo !== ficha.costo || actual.fechaIngreso !== ficha.fechaIngreso)) {
-    throw new IphoneError("El costo y la fecha de ingreso están vinculados a una obligación o a un envío.", 409);
+  if (actual.costo !== ficha.costo ||
+    ((actual.ivaCompraId || equipo.enviado || equipo.deuda > 0) && actual.fechaIngreso !== ficha.fechaIngreso)) {
+    throw new IphoneError("El costo histórico está protegido. La fecha de ingreso se conserva cuando existe una compra, obligación o envío.", 409);
   }
   const proveedorRegistradoId = equipo.proveedorId;
   if (proveedorCompraId !== undefined && proveedorRegistradoId !== null && proveedorCompraId !== proveedorRegistradoId) {
