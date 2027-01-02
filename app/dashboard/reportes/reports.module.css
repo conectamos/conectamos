@@ -56,11 +56,7 @@
 .leaderDetail { font-size: 14px; margin: 5px 0 0; color: #53637a; line-height: 1.4; }
 .noLeader { margin: 0; font-size: 18px; line-height: 1.4; color: #64748b; }
 .balance { display: grid; grid-template-columns: 1.34fr 1.04fr .9fr .9fr; align-items: center; gap: 22px; padding: 12px 18px; min-height: 126px; margin-bottom: 16px; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; }
-.balanceHeading { min-width: 0; }
-.balanceHeading h2 { font-size: 28px; line-height: 1.15; letter-spacing: -.8px; font-weight: 800; margin: 0; }
-.balanceHeading p { color: #334155; font-size: 14px; font-weight: 700; line-height: 1.4; margin: 6px 0 0; }
-.balanceHeading .review { color: #92400e; }
-.snapshot { display: grid; gap: 2px; color: #475569; font-size: 12px; line-height: 1.4; margin-top: 4px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.balanceHeading { min-width: 0; font-size: 28px; line-height: 1.15; letter-spacing: -.8px; font-weight: 800; margin: 0; }
 .netResult { min-width: 0; min-height: 98px; display: flex; align-items: center; gap: 17px; border-radius: 12px; padding: 18px 17px; background: #202731; color: #fff; box-shadow: 0 3px 7px #11161d0a; }
 .balanceIcon { width: 26px; height: 26px; flex-shrink: 0; }
 .netResult > div, .balanceTotal > div { min-width: 0; flex: 1; container-type: inline-size; }
@@ -119,7 +115,7 @@
   .metricValue .money { font-size: min(25px, calc(100cqw / var(--money-width))); }
   .leaderName { font-size: 23px; }
   .balance { grid-template-columns: 1.15fr 1.2fr 1fr 1fr; gap: 14px; }
-  .balanceHeading h2 { font-size: 24px; }
+  .balanceHeading { font-size: 24px; }
   .balanceTotal { padding-left: 12px; gap: 9px; }
   .netResult { gap: 9px; padding: 18px 12px; }
   .netResult p { font-size: 21px; }
@@ -160,8 +156,7 @@
   .metricIcon { margin-top: 18px; }
   .leaderName { font-size: 26px; }
   .balance { grid-template-columns: 1fr; gap: 18px; padding: 20px; margin-bottom: 16px; }
-  .balanceHeading h2 { font-size: 26px; }
-  .balanceHeading p { font-size: 14px; }
+  .balanceHeading { font-size: 26px; }
   .netResult { min-height: 94px; gap: 16px; padding: 18px; }
   .netResult p { font-size: 23px; }
   .balanceTotal { min-height: 76px; }

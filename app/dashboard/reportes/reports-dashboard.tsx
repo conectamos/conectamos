@@ -6,7 +6,7 @@ import { useEffect, useRef, useTransition, type CSSProperties, type FormEvent, t
 import { DashboardSidebar, type NavigationItem } from "@/app/dashboard/_components/operations-dashboard";
 import DashboardIcon, { type DashboardIconName } from "@/app/dashboard/_components/dashboard-icon";
 import LogoutButton from "@/app/dashboard/_components/logout-button";
-import { estadoCierreMensual, formatoNumero, formatoPesos, type MonthlyReportsView } from "@/lib/monthly-reports-view";
+import { formatoNumero, formatoPesos, type MonthlyReportsView } from "@/lib/monthly-reports-view";
 import ReportsRankingPanel from "./reports-ranking-panel";
 import styles from "./reports.module.css";
 
@@ -47,8 +47,7 @@ export default function ReportsDashboard({ view, includeCierre = false }: { view
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const userMenu = useRef<HTMLDetailsElement>(null);
-  const { usuario, consulta, sedes, mensual, financiero, totales, cierre, rankings } = view;
-  const detalleCierre = estadoCierreMensual(cierre);
+  const { usuario, consulta, sedes, mensual, financiero, totales, rankings } = view;
 
   useEffect(() => {
     function closeMenu(event: PointerEvent) {
@@ -111,7 +110,7 @@ export default function ReportsDashboard({ view, includeCierre = false }: { view
             <Link className={styles.backButton} href="/dashboard">Volver</Link>
           </form>
         </header>
-        <span className={styles.srOnly} role="status">{pending ? "Consultando reportes…" : `Consulta de ${consulta.periodLabel}. ${consulta.cobertura}. ${detalleCierre.estado}.`}</span>
+        <span className={styles.srOnly} role="status">{pending ? "Consultando reportes…" : `Consulta de ${consulta.periodLabel}. ${consulta.cobertura}.`}</span>
 
         <section className={styles.summary} aria-label="Resumen del mes">
           <Metric icon="trend" label="Utilidad del mes"><p className={`${styles.metricValue} ${mensual.utilidad >= 0 ? styles.positive : ""}`}><Money value={mensual.utilidad} /></p></Metric>
@@ -123,16 +122,7 @@ export default function ReportsDashboard({ view, includeCierre = false }: { view
         </section>
 
         <section className={styles.balance} aria-labelledby="balance-title">
-          <div className={styles.balanceHeading}>
-            <h2 id="balance-title">Balance financiero</h2>
-            <p className={cierre.needsReview ? styles.review : undefined}>{detalleCierre.estado}</p>
-            <div className={styles.snapshot}>
-              {detalleCierre.corte && <span>{detalleCierre.corte}</span>}
-              {detalleCierre.guardado && <span>{detalleCierre.guardado}</span>}
-              {detalleCierre.revision && <span>{detalleCierre.revision}</span>}
-              {detalleCierre.aviso && <span>{detalleCierre.aviso}</span>}
-            </div>
-          </div>
+          <h2 id="balance-title" className={styles.balanceHeading}>Balance financiero</h2>
           <div className={styles.netResult}>
             <DashboardIcon name="coins" className={styles.balanceIcon} />
             <div><h3>Resultado neto</h3><p><Money value={totales.resultadoNeto} /></p></div>
