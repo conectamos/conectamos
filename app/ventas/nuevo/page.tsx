@@ -348,7 +348,6 @@ export default function NuevaVentaPage() {
   const [referencia, setReferencia] = useState("");
   const [color, setColor] = useState("");
   const [costoEquipo, setCostoEquipo] = useState(0);
-  const [precioManual, setPrecioManual] = useState<string | null>(null);
   const [descuento, setDescuento] = useState("");
   const [valorServicio, setValorServicio] = useState("");
   const [detalleServicio, setDetalleServicio] = useState("");
@@ -626,7 +625,7 @@ export default function NuevaVentaPage() {
     { tipo: tipoIngreso2, valor: usarIngreso2 ? Number(ingreso2Base || 0) : 0 },
   ];
   const totalMedios = Math.round((pagos[0].valor + pagos[1].valor + totalFinancierasBrutas(creditos)) * 100) / 100;
-  const precioFinal = precioManual ?? String(totalMedios || "");
+  const precioFinal = totalMedios;
   const costoContable = equipoConsultado?.costoContable ?? costoEquipo;
   const proyeccion = (() => {
     if (!equipoConsultado?.regla)
@@ -985,7 +984,7 @@ export default function NuevaVentaPage() {
                 <div className={styles.equipmentFields}>
                   <div className={styles.field}><label htmlFor="sale-imei">IMEI</label><input id="sale-imei" value={serial} inputMode="numeric" autoComplete="off" maxLength={15} readOnly={bloqueoRegistroAsesor} className={inputBaseClass(bloqueoRegistroAsesor)} aria-invalid={Boolean(serial && !/^\d{15}$/.test(serial))} onChange={event => {
                     const value = limpiarNumero(event.target.value).slice(0, 15);
-                    setPrecioManual(null); setDescuento(""); setValorServicio(""); setDetalleServicio("");
+                    setDescuento(""); setValorServicio(""); setDetalleServicio("");
                     setSerial(value); setEquipoConsultado(null); ++consultaEquipoRef.current;
                     if (value.length === 15) void buscarIMEI(value);
                     else { setConsultandoEquipo(false); aplicarRegistroVendedor(null); setReferencia(""); setColor(""); setCostoEquipo(0); setDescripcion(""); }
@@ -1011,11 +1010,8 @@ export default function NuevaVentaPage() {
               <div className={styles.taxFields}>
                 <div className={styles.field}>
                   <label htmlFor="invoice-price">Precio final con IVA</label>
-                  <input id="invoice-price" inputMode="decimal" value={formatoPesos(precioFinal)}
-                    readOnly={bloqueoRegistroAsesor} aria-invalid={Boolean(proyeccion.error)}
-                    onChange={e => setPrecioManual(monedaEscrita(e.target.value))} />
-                  {precioManual !== null && <button type="button" className={styles.textButton}
-                    onClick={() => setPrecioManual(null)}>Usar total de los pagos</button>}
+                  <input id="invoice-price" value={formatoPesos(precioFinal)}
+                    readOnly className={inputBaseClass(true)} aria-invalid={Boolean(proyeccion.error)} />
                 </div>
                 <div><span>Pagos y créditos brutos</span><strong>{formatoPesos(totalMedios)}</strong></div>
                 <div><span>Costo contable</span><strong>{formatoPesos(costoContable)}</strong></div>

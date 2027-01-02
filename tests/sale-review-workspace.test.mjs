@@ -167,6 +167,7 @@ test('al aprobar se envían todas las financieras registradas sin truncar a cuat
   const payload = JSON.parse(request.options.body);
   assert.deepEqual(payload.financierasDetalle, row.financierasDetalle.map(fin => ({ nombre: fin.plataformaCredito, valor: Number(fin.creditoAutorizado) })));
   assert.equal(payload.ingreso1Base, 250000.25);
+  assert.equal(payload.precioFinal, 1750001.50);
 });
 
 test('administrador puede agregar financieras a un registro existente y sede conserva su restricción', async () => {
@@ -189,7 +190,7 @@ test('permisos de sede conservan sólo lectura de registro, contacto visible y j
     for (const name of ['IMEI', 'Descripción', 'Ingreso 1 valor']) assert.equal(Boolean(field(tree, name).props.readOnly), locked, name);
     for (const name of ['Servicio', 'Cerrador', 'Tipo ingreso 1']) assert.equal(Boolean(field(tree, name).props.disabled), locked, name);
     assert.equal(Boolean(field(tree, 'Jalador').props.disabled), false);
-    for (const name of ['Costo del equipo', 'Color']) assert.equal(field(tree, name).props.readOnly, true, name);
+    for (const name of ['Costo del equipo', 'Color', 'Precio final con IVA']) assert.equal(field(tree, name).props.readOnly, true, name);
     const paths = elements(tree).filter(node => node?.type === 'a').map(node => node.props.href);
     assert.equal(paths.includes('/dashboard/sedes'), !locked);
     assert.ok(paths.includes(locked ? '/dashboard/analitico' : '/dashboard/reportes'));
@@ -230,6 +231,7 @@ test('segundo ingreso efectivo y neto voucher permanecen completos sin sustituir
   instance.state.tipoIngreso2 = 'VOUCHER'; tree = instance.render().tree;
   assert.equal(field(tree, 'Ingreso 2 valor').props.value, '$ 100.000'); assert.equal(instance.view.ingreso2Neto, 95000);
   assert.equal(instance.view.totalIngresosNetos, 345000);
+  assert.equal(field(tree, 'Precio final con IVA').props.value, '$ 1.800.583');
 });
 
 test('escritura de importes conserva coma decimal y centavos sin perder la posición decimal', async () => {
@@ -388,10 +390,64 @@ test('la aprobación separa automáticamente los $1.700.000 y usa solo el costo 
   assert.equal(fiscal.utilidad, 428571.43);
   assert.match(textOf(tree), /Base gravable \$ 1\.428\.571/);
   assert.match(textOf(tree), /IVA 19 % · \$ 271\.429/);
-  control(tree, n => n.props?.id === 'invoice-price').props.onChange({ target: { value: '1750000' } });
+  const price = field(tree, 'Precio final con IVA');
+  assert.equal(price.props.readOnly, true);
+  assert.equal(price.props.onChange, undefined);
+  assert.equal(price.props.value, '$ 1.700.000');
+  field(tree, 'Ingreso 1 valor').props.onChange({ target: { value: '$ 1.190.000' } });
   const changed = await instance.settle();
-  assert.match(textOf(changed), /debe coincidir con los pagos/);
-  assert.equal(approve(changed).props.disabled, true);
+  assert.equal(field(changed, 'Precio final con IVA').props.value, '$ 1.190.000');
+  assert.deepEqual([instance.view.proyeccion.fiscal.neto, instance.view.proyeccion.fiscal.iva], [1000000, 190000]);
+});
+
+test('el precio de solo lectura sigue el crédito bruto y la inicial al editar y aprobar', async () => {
+  const item = { ...inventory, costo: 785000,
+    regla: { ...inventory.regla, porcentaje: 19, tratamiento: 'GRAVADO', impuestoSiigoId: 2131 },
+    reglaServicio: { ...inventory.regla, id: 2, categoria: 'SERVICIO' } };
+  const instance = probe({ item });
+  let tree = await instance.settle();
+  const edit = async (name, value) => {
+    const input = field(tree, name);
+    assert.ok(!input.props.readOnly && !input.props.disabled);
+    input.props.onChange({ target: { value } });
+    tree = await instance.settle();
+  };
+  const checkPrice = expected => {
+    const price = field(tree, 'Precio final con IVA');
+    assert.equal(price.props.readOnly, true);
+    assert.equal(price.props.onChange, undefined);
+    assert.equal(price.props.value, expected);
+    assert.doesNotMatch(textOf(tree), /Usar total de los pagos/);
+  };
+  checkPrice('$ 1.700.583');
+  await edit('Financiera 1', 'ADDI');
+  await edit('Crédito autorizado 1', '$ 1.000.000');
+  checkPrice('$ 1.250.000');
+  await edit('Ingreso 1 valor', '$ 100.000');
+  checkPrice('$ 1.100.000');
+  const { fiscal } = instance.view.proyeccion;
+  assert.deepEqual([fiscal.total, fiscal.iva, fiscal.comisionFinanciera, fiscal.utilidad],
+    [1100000, 175630.25, 80000, 59369.75]);
+
+  // El precio ya contiene el servicio y refleja el descuento aplicado.
+  await edit('Descuento aplicado al equipo, con IVA', '$ 11.900');
+  await edit('Servicio prestado al entregar', 'Servicio QA');
+  await edit('Valor final del servicio', '$ 100.000');
+  checkPrice('$ 1.100.000');
+  assert.deepEqual(instance.view.proyeccion.fiscal.lineas.map(l => [l.total, l.descuento, l.iva]),
+    [[1000000, 11900, 159663.87], [100000, 0, 0]]);
+  const confirm = control(tree, node => node.type === 'input' && node.props.type === 'checkbox');
+  confirm.props.onChange({ target: { checked: true } });
+  tree = await instance.settle();
+  assert.equal(approve(tree).props.disabled, false);
+  await instance.view.guardar();
+  const posts = instance.calls.filter(call => call.url === '/api/ventas');
+  assert.equal(posts.length, 1);
+  const payload = JSON.parse(posts[0].options.body);
+  assert.deepEqual(payload.financierasDetalle, [{ nombre: 'ADDI', valor: 1000000 }]);
+  assert.deepEqual([payload.precioFinal, payload.ingreso1Base, payload.ingreso2Base], [1100000, 100000, 0]);
+  assert.deepEqual([payload.descuento, payload.valorServicio, payload.detalleServicio, payload.reglaServicioId],
+    [11900, 100000, 'Servicio QA', 2]);
 });
 
 test('NOTE 17 · al revisar la venta solo la intermediación cambia con la financiera', async () => {
