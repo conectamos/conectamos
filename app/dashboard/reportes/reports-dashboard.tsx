@@ -114,7 +114,7 @@ export default function ReportsDashboard({ view, includeCierre = false }: { view
         <span className={styles.srOnly} role="status">{pending ? "Consultando reportes…" : `Consulta de ${consulta.periodLabel}. ${consulta.cobertura}.`}</span>
 
         <section className={styles.summary} aria-label="Resumen del mes">
-          <Metric icon="trend" label="Utilidad antes de notas crédito"><p className={`${styles.metricValue} ${mensual.utilidad >= 0 ? styles.positive : ""}`}><Money value={mensual.utilidad} /></p></Metric>
+          <Metric icon="trend" label="Utilidad"><p className={`${styles.metricValue} ${mensual.utilidad >= 0 ? styles.positive : ""}`}><Money value={mensual.utilidad} /></p></Metric>
           <Metric icon="sales" label="Ventas del mes"><p className={styles.metricValue}>{formatoNumero(mensual.ventas)}</p></Metric>
           <Metric icon="wallet" label="Caja acumulada"><p className={styles.metricValue}><Money value={financiero.cajaDisponible} /></p></Metric>
           <Metric icon="users" label="Financiera líder">

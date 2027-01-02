@@ -57,6 +57,8 @@ for (const [estado, cierre] of [
 ]) {
   test("Reportes muestra el balance sin letreros de cierre en " + estado, () => {
     const html = render(cierre);
+    assert.match(html, /<h2>Utilidad<\/h2>/);
+    assert.doesNotMatch(html, /Utilidad antes de notas crédito/i);
     assert.match(html, /role="status">Consulta de noviembre de 2026\. Todas las sedes\.?<\/span>/);
     assert.match(html, /<h2 id="balance-title">Balance financiero<\/h2>/);
     assert.match(html, /Resultado neto<\/h3>.*?\$ 12\.345\.678</);
